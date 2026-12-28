@@ -1,0 +1,99 @@
+Kerala Drive
+
+Map data © OpenStreetMap contributors, Open Database License.
+https://www.openstreetmap.org/copyright
+Road widths, grades, bridge profiles, building heights and vegetation include
+simulation estimates. Do not use the game for navigation.
+
+Elevation from Terrain Tiles on AWS, decoded from Terrarium tiles.
+https://registry.opendata.aws/terrain-tiles/
+Land cover from ESA WorldCover 2021 v200, CC BY 4.0, resampled for this map.
+https://esa-worldcover.org/en/data-access
+ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data
+(2021) processed by ESA WorldCover consortium. CC BY 4.0.
+RGBNIR annual median overview, reprojected, graded and sampled for
+terrain colour, vegetation indices and large roof colour estimates.
+https://registry.opendata.aws/esa-worldcover-vito-composites/
+Google Research Open Buildings 2.5D Temporal v1, 2023. CC BY 4.0.
+Height estimates reprojected at 4 m and quantized to half metres.
+https://sites.research.google/open-buildings/temporal/
+https://creativecommons.org/licenses/by/4.0/
+Meta and World Resources Institute (WRI), 2026. Version 2 High Resolution
+Canopy Height Maps (CHMv2). Source imagery for CHM © 2016 Vantor.
+Accessed 26 December 2026. CC BY 4.0. Overview sampled onto 4 m cells.
+https://registry.opendata.aws/dataforgood-fb-forestsv2/
+https://vantor.com/product/vivid/mosaic/
+Roof colour estimates from OpenAerialMap contributors via the Open Imagery
+Network. Catalogue licence CC BY 4.0. Source scenes retained offline.
+DigitalGlobe Open Data, Kerala India Floods Pre Event, WorldView-2
+https://api.openaerialmap.org/meta/5b799ed369e53ff195915182
+https://api.openaerialmap.org/meta/5b776c366175254d635dac7d
+https://api.openaerialmap.org/meta/5b777f8261752528015dac81
+https://api.openaerialmap.org/meta/5b79a6c669e53fb2c8915183
+WebODM, Chethukadavu Road Bridge
+https://api.openaerialmap.org/meta/69ccebf024c2567f4b6fc4bd
+Sree, paddyfield
+https://api.openaerialmap.org/meta/6561c04a3aa0a70001316b18
+ICFOSS WebODM, Sports Hub-1
+https://api.openaerialmap.org/meta/6215f2e58fbbdc0006332882
+https://creativecommons.org/licenses/by/4.0/
+Review original disaster-response use terms before any commercial release.
+Supplementary building outlines from Microsoft Global ML Building Footprints.
+https://github.com/microsoft/GlobalMLBuildingFootprints
+Supplementary building outlines from Google Research, Open Buildings v3
+(May 2023), CC BY 4.0. Filtered by Kerala boundary, area and confidence,
+reprojected, rounded and combined with the other sources at runtime.
+https://sites.research.google/open-buildings/
+https://creativecommons.org/licenses/by/4.0/
+
+School codes, names and geographic locations from KITE Kerala Maps and
+Sametham. Hospital locations from Kerala State Health Agency's published
+public and private hospital directories. Directory data is used locally.
+Verify reuse permissions before redistribution. School profile photos
+on linked sites remain with their respective rights holders.
+https://maps.kite.kerala.gov.in/
+https://sametham.kite.kerala.gov.in/
+https://sha.kerala.gov.in/?page_id=1507
+https://sha.kerala.gov.in/?page_id=1509
+
+Map photographs from Wikimedia Commons. Each image is an unmodified
+thumbnail with an author, source and licence link on its map pin.
+Photo inventory and credits in /places/index.json by coordinate, with the
+Commons page ID, file title, author, licence name and licence URL.
+https://commons.wikimedia.org/wiki/Special:Redirect/page/23657153
+https://commons.wikimedia.org/wiki/Special:Redirect/page/69975666
+Wikidata identifiers, coordinates and image associations under CC0.
+https://www.wikidata.org/wiki/Wikidata:Licensing
+
+Surface scans from Poly Haven, CC0.
+https://polyhaven.com/license
+asphalt_02, gravel_road, rock_face_03, concrete_wall_004,
+concrete_pavement_02, red_sand, brown_mud_02 and clay_roof_tiles_02.
+
+Vehicle credits
+
+3D bus model by Michael van Bonn, 3dcity.live, CC BY 4.0.
+https://3dcity.live  https://creativecommons.org/licenses/by/4.0/
+Adapted with simplified geometry, new surface materials, regional paint,
+lettering, passengers and lighting.
+
+Kenney Car Kit 3.1, CC0. Adapted vehicle scale, materials and geometry.
+https://kenney.nl/assets/car-kit
+
+Ferrari 458 Italia by vicent091036, from the Three.js car example.
+https://sketchfab.com/models/57bf6cc56931426e87494f554df1dab6
+Converted, simplified and adapted for paint, cockpit and wheel animation.
+
+The Mystery Machine by vegzavr, CC BY 4.0.
+https://sketchfab.com/3d-models/the-mystery-machine-9f6fd2e34eb1461a9f4e8925182ffc0e
+https://creativecommons.org/licenses/by/4.0/
+Adapted with texture compression, LODs, scale, lighting and materials.
+
+1985 DeLorean DMC-12 Time Machine BTTF by Ddiaz Design.
+https://sketchfab.com/3d-models/1985-delorean-dmc-12-time-machine-bttf-c6d865257d344523be373f543323ae18
+Model and its adaptations under CC BY-NC-SA 4.0. Non-commercial use only.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+Adapted with texture compression, LODs, scale, lighting and materials.
+
+Rendering by Three.js. Typefaces include Manrope, Barlow Condensed and
+Noto Sans Malayalam. Vehicle names and marks belong to their owners.

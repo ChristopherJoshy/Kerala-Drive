@@ -1,0 +1,158 @@
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"github.com/coder/websocket"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMotionSnapshot(t *testing.T) {
+	p := Peer{ID: "AAECAwQF", State: State{
+		Model: "bus", X: 44226.4, Z: -61470, Y: 9.5, A: 2.022, Speed: -3.25,
+		Steer: 1, Pitch: -.08, Roll: .12, Spin: 1.2, Yaw: -.23,
+	}}
+	// Same wire sample as the browser decoder test.
+	const wire = "0101e80387d6120000010203040504f07b43004834a2ff4704fc4ebbfe7ff80ce02e1aff"
+	got := snapshot(time.UnixMilli(1234567), capacity, []Peer{p})
+	if hex.EncodeToString(got) != wire {
+		t.Fatalf("unexpected motion snapshot %x", got)
+	}
+}
+
+func makeWorld() *world { return &world{members: make(map[string]*client)} }
+func add(w *world, now time.Time) *client {
+	c := w.join(new(websocket.Conn), "", now)
+	<-c.out
+	return c
+}
+
+func TestCapacityQueueAndReconnect(t *testing.T) {
+	w := makeWorld()
+	now := time.Now()
+	var wg sync.WaitGroup
+	for i := 0; i < capacity+3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.Lock()
+			defer w.Unlock()
+			w.join(new(websocket.Conn), "", now)
+		}()
+	}
+	wg.Wait()
+	if w.used != 1000 || len(w.queue) != 3 {
+		t.Fatalf("used %d queued %d", w.used, len(w.queue))
+	}
+	var active *client
+	for _, c := range w.members {
+		if c.active {
+			active = c
+			break
+		}
+	}
+	first, last := w.queue[0], w.queue[2]
+	w.leave(w.queue[1], now, true)
+	w.leave(active, now, false)
+	w.admit(now.Add(119 * time.Second))
+	if first.active {
+		t.Fatal("reassigned a held place")
+	}
+	back := w.join(new(websocket.Conn), active.token, now.Add(119*time.Second))
+	if back != active || w.used != capacity || back.ready {
+		t.Fatal("reconnect lost identity or retained pose")
+	}
+	w.leave(back, now, false)
+	w.admit(now.Add(120 * time.Second))
+	if !first.active || last.active || w.used != capacity {
+		t.Fatal("wrong promotion on expiry")
+	}
+	w.leave(first, now, true)
+	if !last.active || len(w.queue) != 0 || w.used != capacity {
+		t.Fatal("wrong promotion on exit")
+	}
+}
+
+func TestNearestPlayers(t *testing.T) {
+	w := makeWorld()
+	now := time.Now()
+	me := add(w, now)
+	me.X = 499
+	me.ready = true
+	for i := 1; i <= 115; i++ {
+		c := add(w, now)
+		c.X = me.X + float64(i)
+		c.ready = true
+	}
+	far := add(w, now)
+	far.ready = true
+	far.X = 999
+	w.frame(now)
+	var packet struct {
+		Online int
+		Peers  []Peer
+	}
+	if err := json.Unmarshal(<-me.out, &packet); err != nil {
+		t.Fatal(err)
+	}
+	if len(packet.Peers) != 99 || packet.Online != 117 {
+		t.Fatal("incorrect meet capacity")
+	}
+	for _, p := range packet.Peers {
+		if p.X < 500 || p.X > 598 {
+			t.Fatal("wrong nearest peers")
+		}
+	}
+}
+
+func TestProximityAndMute(t *testing.T) {
+	w := makeWorld()
+	now := time.Now()
+	a, b, c := add(w, now), add(w, now), add(w, now)
+	for _, p := range []*client{a, b, c} {
+		w.receive(p, message{Type: "move", State: State{Model: "gt"}})
+	}
+	b.X = 12.5
+	c.X = 25
+	w.receive(a, message{Type: "voice", Data: "invalid@@"})
+	if len(b.out) > 0 {
+		t.Fatal("invalid audio forwarded")
+	}
+	w.receive(a, message{Type: "voice", Data: "gICA"})
+	if len(b.out) != 1 || len(c.out) != 0 || len(a.out) != 0 {
+		t.Fatal("incorrect voice recipients")
+	}
+	var voice struct{ Gain float64 }
+	if err := json.Unmarshal(<-b.out, &voice); err != nil || voice.Gain != .5 {
+		t.Fatal("incorrect attenuation")
+	}
+	w.receive(a, message{Type: "say", Data: "Hello"})
+	if len(b.out) != 1 {
+		t.Fatal("continuous voice blocked text")
+	}
+	<-b.out
+	w.receive(a, message{Type: "say", Data: "Flood"})
+	w.receive(a, message{Type: "voice", Data: "gICA"})
+	if len(b.out) != 0 {
+		t.Fatal("voice or text rate limit ignored")
+	}
+	w.receive(b, message{Type: "mute", Data: a.ID})
+	a.lastText, a.lastVoice = time.Time{}, time.Time{}
+	w.receive(a, message{Type: "say", Data: "Muted"})
+	w.receive(a, message{Type: "voice", Data: "gICA"})
+	if len(b.out) > 0 || len(c.out) > 0 {
+		t.Fatal("mute or range violated")
+	}
+	w.receive(b, message{Type: "unmute", Data: a.ID})
+	a.lastVoice = time.Time{}
+	w.receive(a, message{Type: "voice", Data: "gICA"})
+	if len(b.out) != 1 || len(c.out) > 0 {
+		t.Fatal("unmute or range violated")
+	}
+	w.receive(a, message{Type: "move", State: State{X: 20000000, Model: "gt"}})
+	if a.X != 0 {
+		t.Fatal("invalid move accepted")
+	}
+}

@@ -1,0 +1,435 @@
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const capacity = 1000
+const hold = 120 * time.Second
+
+type State struct {
+	X     float64 `json:"x"`
+	Y     float64 `json:"y"`
+	Z     float64 `json:"z"`
+	A     float64 `json:"a"`
+	Model string  `json:"model"`
+	Speed float64 `json:"speed,omitempty"`
+	Steer float64 `json:"steer,omitempty"`
+	Spin  float64 `json:"spin,omitempty"`
+	Pitch float64 `json:"pitch,omitempty"`
+	Roll  float64 `json:"roll,omitempty"`
+	Yaw   float64 `json:"yaw,omitempty"`
+}
+type Peer struct {
+	ID string `json:"id"`
+	State
+}
+type client struct {
+	Peer
+	token               string
+	conn                *websocket.Conn
+	out                 chan []byte
+	until               time.Time
+	active, ready       bool
+	binary              bool
+	muted               map[string]bool
+	lastVoice, lastText time.Time
+}
+type world struct {
+	sync.Mutex
+	members map[string]*client
+	queue   []*client
+	used    int
+}
+
+func key() string {
+	var b [20]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+func send(c *client, msg any) {
+	b, _ := json.Marshal(msg)
+	select {
+	case c.out <- b:
+	default:
+	}
+}
+
+// A live socket and its reconnect hold share one admission. Only the current
+// socket can release the place, including when an older socket closes late.
+func (w *world) admit(now time.Time) {
+	for id, c := range w.members {
+		if c.conn == nil && !now.Before(c.until) {
+			delete(w.members, id)
+			w.used--
+		}
+	}
+	for w.used < capacity && len(w.queue) > 0 {
+		c := w.queue[0]
+		w.queue = w.queue[1:]
+		c.active = true
+		w.used++
+		send(c, map[string]any{"type": "welcome", "id": c.ID, "token": c.token})
+	}
+}
+func (w *world) join(conn *websocket.Conn, token string, now time.Time) *client {
+	w.admit(now)
+	if old := w.members[token]; old != nil && old.active && old.conn == nil && now.Before(old.until) {
+		old.conn = conn
+		old.out = make(chan []byte, 8)
+		old.until = time.Time{}
+		send(old, map[string]any{"type": "welcome", "id": old.ID, "token": token, "muted": old.muted})
+		return old
+	}
+	c := &client{Peer: Peer{ID: key()[:8]}, token: key(), conn: conn, out: make(chan []byte, 8), muted: map[string]bool{}}
+	w.members[c.token] = c
+	w.queue = append(w.queue, c)
+	w.admit(now)
+	return c
+}
+func (w *world) leave(c *client, now time.Time, intent bool) {
+	c.conn = nil
+	c.ready = false
+	if c.active && !intent {
+		c.until = now.Add(hold)
+		return
+	}
+	if c.active {
+		w.used--
+	} else {
+		for i, e := range w.queue {
+			if c == e {
+				w.queue = append(w.queue[:i], w.queue[i+1:]...)
+				break
+			}
+		}
+	}
+	delete(w.members, c.token)
+	w.admit(now)
+}
+func dist(a, b *client) float64 { x, z := a.X-b.X, a.Z-b.Z; return x*x + z*z }
+
+var models = []string{"gt", "time", "coast", "walk", "bus", "taxi", "van", "suv", "sedan", "truck"}
+
+func modelIndex(name string) int {
+	for i, m := range models {
+		if m == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// Each snapshot is independently decodable after packet loss or rejoining.
+// The six raw ID bytes expand back to the existing eight-character chat ID.
+func snapshot(now time.Time, online int, peers []Peer) []byte {
+	buf := make([]byte, 8+28*len(peers))
+	buf[0], buf[1] = 1, byte(len(peers))
+	le := binary.LittleEndian
+	le.PutUint16(buf[2:], uint16(online))
+	le.PutUint32(buf[4:], uint32(now.UnixMilli()))
+	for i, p := range peers {
+		r := buf[8+28*i:]
+		base64.RawURLEncoding.Decode(r[:6], []byte(p.ID))
+		r[6] = byte(modelIndex(p.Model))
+		le.PutUint32(r[7:], uint32(int32(math.Round(p.X*100))))
+		le.PutUint32(r[11:], uint32(int32(math.Round(p.Z*100))))
+		le.PutUint16(r[15:], uint16(math.Round((p.Y+100)*10)))
+		le.PutUint16(r[17:], uint16(int16(math.Round(math.Remainder(p.A, 2*math.Pi)*10000))))
+		le.PutUint16(r[19:], uint16(int16(math.Round(p.Speed*100))))
+		r[21] = byte(int8(math.Round(p.Steer * 127)))
+		r[22] = byte(int8(math.Round(p.Pitch * 100)))
+		r[23] = byte(int8(math.Round(p.Roll * 100)))
+		le.PutUint16(r[24:], uint16(int16(math.Round(math.Remainder(p.Spin, 2*math.Pi)*10000))))
+		le.PutUint16(r[26:], uint16(int16(math.Round(p.Yaw*1000))))
+	}
+	return buf
+}
+func (w *world) frame(now time.Time) {
+	w.Lock()
+	defer w.Unlock()
+	w.admit(now)
+	for i, c := range w.queue {
+		send(c, map[string]any{"type": "queue", "number": i + 1})
+	}
+	grid := map[[2]int][]*client{}
+	count := 0
+	for _, c := range w.members {
+		if c.active && c.conn != nil {
+			count++
+			if c.ready {
+				k := [2]int{int(math.Floor(c.X / 500)), int(math.Floor(c.Z / 500))}
+				grid[k] = append(grid[k], c)
+			}
+		}
+	}
+	for cell, list := range grid {
+		for _, c := range list {
+			var near []*client
+			for i := -1; i <= 1; i++ {
+				for j := -1; j <= 1; j++ {
+					for _, e := range grid[[2]int{cell[0] + i, cell[1] + j}] {
+						if e != c && dist(c, e) < 250000 {
+							near = append(near, e)
+						}
+					}
+				}
+			}
+			if len(near) > 99 {
+				sort.Slice(near, func(i, j int) bool { return dist(c, near[i]) < dist(c, near[j]) })
+				near = near[:99]
+			}
+			peers := make([]Peer, len(near))
+			for i, e := range near {
+				peers[i] = e.Peer
+			}
+			if c.binary {
+				select {
+				case c.out <- snapshot(now, count, peers):
+				default:
+				}
+			} else {
+				send(c, map[string]any{"type": "world", "online": count, "peers": peers})
+			}
+		}
+	}
+}
+
+type message struct {
+	Type  string `json:"type"`
+	Token string `json:"token"`
+	Data  string `json:"data"`
+	State
+}
+
+func (w *world) receive(c *client, m message) {
+	w.Lock()
+	defer w.Unlock()
+	if !c.active {
+		return
+	}
+	switch m.Type {
+	case "move":
+		if m.X < -160000 || m.X > 180000 || m.Z < -345000 || m.Z > 230000 || m.Y < -100 || m.Y > 4000 || math.Abs(m.A) > 1e6 {
+			return
+		}
+		if modelIndex(m.Model) < 0 || math.Abs(m.Speed) > 200 || math.Abs(m.Steer) > 1 || math.Abs(m.Pitch) > 1.27 || math.Abs(m.Roll) > 1.27 || math.Abs(m.Spin) > 1e6 || math.Abs(m.Yaw) > 30 {
+			return
+		}
+		c.State = m.State
+		c.ready = true
+	case "mute":
+		if len(m.Data) == 8 && len(c.muted) < capacity {
+			c.muted[m.Data] = true
+		}
+	case "unmute":
+		delete(c.muted, m.Data)
+	case "voice", "say":
+		if !c.ready || len(m.Data) == 0 {
+			return
+		}
+		wait := 40 * time.Millisecond
+		last := &c.lastVoice
+		if m.Type == "say" {
+			wait = 400 * time.Millisecond
+			last = &c.lastText
+			if len(m.Data) > 300 {
+				return
+			}
+		} else {
+			raw, err := base64.StdEncoding.DecodeString(m.Data)
+			if err != nil || len(raw) > 4096 {
+				return
+			}
+		}
+		if time.Since(*last) < wait {
+			return
+		}
+		*last = time.Now()
+		for _, e := range w.members {
+			if e != c && e.active && e.ready && e.conn != nil && !e.muted[c.ID] && dist(c, e) < 625 {
+				send(e, map[string]any{"type": m.Type, "id": c.ID, "data": m.Data, "gain": 1 - math.Sqrt(dist(c, e))/25})
+			}
+		}
+	}
+}
+func (w *world) socket(rw http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(rw, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	conn.SetReadLimit(7000)
+	timeout := time.AfterFunc(10*time.Second, func() { conn.CloseNow() })
+	_, data, err := conn.Read(ctx)
+	timeout.Stop()
+	var m message
+	if err != nil || json.Unmarshal(data, &m) != nil || m.Type != "join" {
+		return
+	}
+	w.Lock()
+	c := w.join(conn, m.Token, time.Now())
+	c.binary = m.Data == "motion-v1"
+	out := c.out
+	w.Unlock()
+	go func() {
+		pulse := time.NewTicker(20 * time.Second)
+		defer pulse.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pulse.C:
+				ping, stop := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(ping)
+				stop()
+				if err != nil {
+					conn.CloseNow()
+					return
+				}
+			case b := <-out:
+				writing, stop := context.WithTimeout(ctx, 5*time.Second)
+				kind := websocket.MessageText
+				if len(b) > 0 && b[0] == 1 {
+					kind = websocket.MessageBinary
+				}
+				err := conn.Write(writing, kind, b)
+				stop()
+				if err != nil {
+					conn.CloseNow()
+					return
+				}
+			}
+		}
+	}()
+	intent := false
+	defer func() {
+		w.Lock()
+		defer w.Unlock()
+		if conn == c.conn {
+			w.leave(c, time.Now(), intent)
+		}
+	}()
+	for {
+		_, data, err = conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		m = message{}
+		if json.Unmarshal(data, &m) != nil {
+			return
+		}
+		if m.Type == "exit" {
+			intent = true
+			return
+		}
+		w.receive(c, m)
+	}
+}
+func load(f string) []byte {
+	b, err := os.ReadFile(f)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return b
+}
+func serveCells(directory, dataset, route string) *os.File {
+	var index map[string][2]int64
+	if err := json.Unmarshal(load(filepath.Join(directory, dataset+".json")), &index); err != nil {
+		log.Fatal(err)
+	}
+	file, err := os.Open(filepath.Join(directory, dataset+".pack"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	http.HandleFunc("GET /"+route+"/{key}", func(rw http.ResponseWriter, r *http.Request) {
+		k := r.PathValue("key")
+		pos, ok := index[k]
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Header().Set("Vary", "Accept-Encoding")
+		rw.Header().Set("Cache-Control", "public,max-age=3600")
+		if !ok {
+			io.WriteString(rw, "[]")
+			return
+		}
+		s := io.NewSectionReader(file, pos[0], pos[1])
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			rw.Header().Set("Content-Encoding", "gzip")
+			io.Copy(rw, s)
+		} else {
+			gz, e := gzip.NewReader(s)
+			if e != nil {
+				http.Error(rw, "bad tile", 500)
+				return
+			}
+			defer gz.Close()
+			io.Copy(rw, gz)
+		}
+	})
+	return file
+}
+func main() {
+	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
+	worldPath := flag.String("world", "data", "directory containing world.pack and world.json")
+	flag.Parse()
+	defer serveCells(*worldPath, "world", "tiles").Close()
+	if _, err := os.Stat(filepath.Join(*worldPath, "infill.json")); os.IsNotExist(err) {
+		http.HandleFunc("GET /infill/{key}", func(rw http.ResponseWriter, r *http.Request) { io.WriteString(rw, "[]") })
+	} else {
+		defer serveCells(*worldPath, "infill", "infill").Close()
+	}
+	http.HandleFunc("GET /cover/{grid}", func(rw http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("grid")
+		if !strings.HasSuffix(name, ".gz") || filepath.Base(name) != name || strings.ContainsAny(name, "/\\:") {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Header().Set("Cache-Control", "public,max-age=86400")
+		rw.Header().Set("Content-Type", "application/gzip")
+		http.ServeFile(rw, r, filepath.Join("data", "cover", name))
+	})
+	for _, f := range []string{"elevation.bin", "hospitals.json"} {
+		http.HandleFunc("GET /"+f, func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Cache-Control", "public,max-age=86400")
+			http.ServeFile(rw, r, "data/"+f)
+		})
+	}
+	w := &world{members: make(map[string]*client)}
+	go func() {
+		for now := range time.Tick(50 * time.Millisecond) {
+			w.frame(now)
+		}
+	}()
+	http.HandleFunc("/world", w.socket)
+	http.Handle("/", http.FileServer(http.Dir("../frontend/dist")))
+	fmt.Println("Open http://" + *addr)
+	handler := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		rw.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
+		http.DefaultServeMux.ServeHTTP(rw, r)
+	})
+	log.Fatal((&http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}).ListenAndServe())
+}

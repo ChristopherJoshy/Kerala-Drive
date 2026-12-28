@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Kerala Drive · Free roam</title>
+<meta name="theme-color" content="#12191a">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<canvas id="world" aria-label="Driving view"></canvas>
+<div id="shade"></div>
+<main id="hud">
+ <div id="fps" aria-label="Frames per second">– FPS</div>
+ <div id="compass"><div id="directions"></div><div class="needle"></div><div id="road">Free roam</div><div id="landmark"></div></div>
+ <nav>
+  <button id="mic" aria-label="Enable microphone" title="Nearby voice · V" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/><path id="slash" d="M3 3l18 18"/></svg></button>
+  <button id="radio" title="Radio · R" aria-label="Toggle radio"><svg><use href="#sound"/></svg></button>
+  <button id="camera" title="Camera · C" aria-label="Switch camera"><svg><use href="#cam"/></svg></button>
+  <button id="menu" title="Garage and settings · Esc" aria-label="Garage and settings"><svg><use href="#cog"/></svg></button>
+ </nav>
+ <button id="map" title="Explore Kerala · M" aria-label="Open district map">
+  <div class="dial"><canvas id="radar" width="420" height="420"></canvas><span class="arrow"></span><strong id="north">N</strong></div>
+  <div id="town"><svg><use href="#pin"/></svg><span id="place">Kerala</span><kbd>M</kbd></div>
+ </button>
+ <div id="speedometer"><svg viewBox="0 0 248 218">
+  <path d="M33 186 A107 107 0 1 1 215 186" stroke="#ffffff43" stroke-width="8" fill="none"/>
+  <path id="rev" d="M33 186 A107 107 0 1 1 215 186" pathLength="100" stroke="var(--gold)" stroke-width="8" fill="none"/>
+  <path d="M33 186 A107 107 0 1 1 215 186" stroke="#141a2188" pathLength="90" stroke-dasharray=".25 1.75" stroke-width="9" fill="none"/>
+  <g id="ticks"></g>
+ </svg>
+ <em id="gear">1</em><strong id="speed">000</strong><small>KM/H</small><span id="distance">0.0 KM</span>
+ </div>
+ <div class="keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive</span><span><kbd>Space</kbd> Handbrake</span><span><kbd>C</kbd> Camera</span><span><kbd>E</kbd> Exit car</span><span><kbd>V</kbd> Mic</span></div>
+ <div class="touch">
+  <div><button data-key="KeyA" aria-label="Steer left">‹</button><button data-key="KeyD" aria-label="Steer right">›</button></div>
+  <div><button data-key="Space" aria-label="Handbrake">P</button><button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button></div>
+ </div>
+ <button id="action" hidden></button>
+ <div id="toast" role="status"></div>
+</main>
+<dialog id="panel"><button id="close" aria-label="Close">×</button><div id="content"></div></dialog>
+<div id="loading"><div class="brand">KERALA<span>DRIVE</span></div><p id="progress">Loading the Western Ghats</p><div class="line"></div></div>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs>
+ <symbol id="sound" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></symbol>
+ <symbol id="cam" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></symbol>
+ <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.7"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+ <symbol id="pin" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></symbol>
+ <symbol id="cog" viewBox="0 0 24 24"><path d="M3 6h7m4 0h7M3 12h11m4 0h3M3 18h3m4 0h11"/><circle cx="12" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+</defs></svg>
+<script type="module" src="/src/main.ts"></script>
+</body></html>

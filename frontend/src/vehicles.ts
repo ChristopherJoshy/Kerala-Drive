@@ -1,0 +1,370 @@
+import type {Sound} from './audio'
+import {chooseExit,curveSpeed,departure,follow,lane,type Exit} from './traffic'
+import {driftAfterImpact,type TrafficBody} from './contact'
+import {autoRickshaw,livery} from './trafficModels'
+import {seat} from './people'
+import {finishes,textureVehicle} from './materials'
+import * as T from 'three/webgpu'
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
+import {type Mode,Driver} from './drive'
+import {signalPhase,project,clamp,type Road,type Point,dist} from './map'
+import {type Scenery} from './scenery'
+const templates=new Map<string,T.Group>()
+const requests=new Map<string,Promise<void>>()
+const loader=new GLTFLoader()
+const headlight=new T.MeshStandardMaterial({color:0xadb5bd,emissive:0xffefd2,roughness:.14,roughnessMap:finishes.glass.roughnessMap})
+const tail=new T.MeshStandardMaterial({color:0x791405,emissive:0xf32009,roughness:.16,roughnessMap:finishes.glass.roughnessMap})
+const glass=new T.SphereGeometry(1,10,6)
+const projectors=new Set<T.MeshStandardMaterial>()
+const auto=autoRickshaw()
+lights(auto,'auto',1.12,2.1)
+templates.set('auto',auto)
+export function vehicleLights(strength:number){
+ for(const projector of projectors)projector.emissiveIntensity=.14+strength*12
+ headlight.emissiveIntensity=.28+strength*7
+ tail.emissiveIntensity=.25+strength*2.9
+}
+function lights(group:T.Group,id:string,width:number,length:number){
+ const bus=id==='bus'
+ group.userData.nose=length*.5
+ if(id==='gt')return
+ const front=[-1,1].map(side=>glass.clone().scale(bus?.145:id==='auto'?.102:.163,.071,.093)
+  .translate(side*width*.35,bus?.69:id==='auto'?.79:.61,-length*.495))
+ const back=[-1,1].map(side=>glass.clone().scale(.122,.079,.066)
+  .translate(side*width*.38,bus?.82:.72,id==='auto'?1.3:length*.499))
+ group.add(new T.Mesh(mergeGeometries(front)!,headlight),new T.Mesh(mergeGeometries(back)!,tail))
+}
+export function loadModel(key:string){
+ const id=key.replace('-lod','')
+ if(!requests.has(key))requests.set(key,loader.loadAsync('/'+key+'.glb').then(({scene})=>{
+  scene.rotation.y=id==='bus'?Math.PI/2:id==='coast'?-Math.PI/2:id==='gt'?0:Math.PI
+  const box=new T.Box3().setFromObject(scene)
+  const size=box.getSize(new T.Vector3())
+  const scale=id==='time'?100:id==='coast'?1.18:id==='bus'||id==='gt'?1:Math.min(1.36,4.25/size.z)
+  const center=box.getCenter(new T.Vector3())
+  scene.position.set(-center.x,-box.min.y,-center.z).multiplyScalar(scale)
+  scene.scale.multiplyScalar(scale)
+  const paint=new Map<T.Material,T.MeshPhysicalMaterial>()
+  let wheels:T.MeshStandardMaterial|undefined
+  scene.traverse(obj=>{
+   if(!(obj instanceof T.Mesh))return
+   let m=obj.material as T.MeshStandardMaterial
+   const wheel=m.name==='colormap'&&obj.name.startsWith('wheel')
+   if(wheel){
+    if(!wheels){
+     wheels=m.clone()
+     wheels.roughnessMap=null
+     wheels.roughness=.92;wheels.metalness=0
+    }
+    obj.material=m=wheels
+   }else if(m.name==='colormap'){
+    m.roughness=.39;m.metalness=.18
+   }
+   textureVehicle(obj.geometry,m,wheel)
+   if((id==='gt'&&m.name==='Body_Color')||m.name==='paint'||/body.?paint|car.?paint/i.test(m.name)){
+    let finish=paint.get(m)
+    if(!finish){
+     finish=new T.MeshPhysicalMaterial()
+     T.MeshStandardMaterial.prototype.copy.call(finish,m)
+     if(id==='gt')finish.color.set(0xa41307)
+     if(id==='bus')finish.color.set(0xa6160c)
+     finish.roughness=.29;finish.metalness=.39;finish.clearcoat=.74;finish.clearcoatRoughness=.16
+     finish.envMapIntensity=.94;paint.set(m,finish)
+    }
+    obj.material=finish
+   }
+   if(id==='gt'){
+    if(obj.name==='lights'){projectors.add(m);m.emissive.set(0xfff3dd)}
+    if(/Leather|Interior|Carpet|plastic|Carbon/.test(m.name)){m.metalness=.05;m.color.multiplyScalar(.22);m.roughness=.64}
+    if(m.name==='metal_chrome'){m.metalness=.92;m.roughness=.15}
+    if(m.name==='Tires'){m.roughness=.81;m.color.set(0x171a1c)}
+
+    if(obj.name==='body'&&!paint.has(m)){m.color.set(0xac1608);m.metalness=.42;m.roughness=.27}
+    if(obj.name==='glass'){m.color.set(0x243849);m.opacity=.5}if(obj.name==='lights_red'){m.emissive.set(0xe10400);m.emissiveIntensity=.6}
+    if(obj.name==='rim_fl'||obj.name.startsWith('rim_'))m.color.set(0x494947)
+   }
+   if(/^(glass|Glass_Windows)|:Window_Geo/.test(obj.name)){
+    m.color.set(0xaccce5);m.transparent=true;m.opacity=id==='gt'?.43:.17;m.depthWrite=false;m.roughness=.07
+   }
+   if(id==='bus'){
+    if(m.name==='glass'||m.name==='screen'){m.color.set(0x587586);m.transparent=true;m.opacity=.47;m.depthWrite=false;m.metalness=.23;m.roughness=.12}
+    if(m.name==='lamp'){m.emissive.set(0xffcb74);m.emissiveIntensity=1.35}
+    if(m.name==='band')m.color.set(0xffebad)
+   }
+   obj.castShadow=!m.transparent&&(!['gt','time'].includes(id)||/body|rim|tire|chassis/i.test(obj.name));obj.receiveShadow=true
+  })
+  // The dashboard column is fixed in the parent. Only the rim, spokes
+  // and hub rotate around the imported steering shaft's local Y axis.
+  const steering=scene.getObjectByName('steering_wheel')
+  const column=steering?.getObjectByName('steering_column')
+  if(steering?.parent&&column)steering.parent.attach(column)
+  const group=new T.Group();group.add(scene)
+  lights(group,id,size.x*scale,size.z*scale)
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=128
+  const ctx=canvas.getContext('2d')!
+  const shade=ctx.createRadialGradient(64,64,19,64,64,64)
+  shade.addColorStop(0,'#000e');shade.addColorStop(.68,'#000a');shade.addColorStop(1,'#0000')
+  ctx.fillStyle=shade;ctx.fillRect(0,0,128,128)
+  const shadow=new T.Mesh(new T.PlaneGeometry(size.x*scale*1.5,size.z*scale*1.42),new T.MeshBasicMaterial({map:new T.CanvasTexture(canvas),transparent:true,depthWrite:false}))
+  shadow.rotation.x=-Math.PI/2;shadow.position.y=.023;group.add(shadow)
+  templates.set(key,group)
+ }))
+ return requests.get(key)!
+}
+// Keep the driver outside the LOD so switching cameras cannot duplicate
+// occupants. Both levels keep their original pivots and cast shadows.
+export async function playerModel(id:string,low:boolean){
+ const key=low?id+'-lod':id
+ const chase=!low&&id==='gt'
+ await Promise.all([loadModel(key),chase&&loadModel(id+'-lod')])
+ const full=templates.get(key)!.clone()
+ const group=new T.Group()
+ group.userData.nose=full.userData.nose
+ if(chase){
+  const lod=new T.LOD()
+  lod.addLevel(full,0)
+  lod.addLevel(templates.get(id+'-lod')!.clone(),5.8,.12)
+  group.add(lod)
+ }else group.add(full)
+ seat(group,id)
+ return group
+}
+// Clones share their geometry and materials with the model templates.
+export function removeModel(group:T.Group){
+ group.removeFromParent()
+ group.traverse(object=>object.dispose())
+}
+export function model(id:string){
+ const full=templates.get(id)?.clone()
+ if(!full)return
+ const far=templates.get(id+'-lod')?.clone()
+ if(!far)return full
+ far.traverse(c=>{c.castShadow=false})
+ seat(full,id)
+ const group=new T.Group(),lod=new T.LOD()
+ group.userData.nose=full.userData.nose
+ lod.addLevel(full,0);lod.addLevel(far,id==='bus'?90:65,.16)
+ group.add(lod)
+ return group
+}
+export function setPose(g:T.Group,p:Point&{a:number,y?:number},land:Scenery){
+ const {x,z,a}=p
+ const dx=Math.sin(a),dz=-Math.cos(a),h=(x:number,z:number)=>land.atlas.surface(x,z,p.y)
+ const y=p.y??h(x,z)
+ g.position.set(x-land.origin.x,y+.04,z-land.origin.z)
+ const pitch=Math.atan((h(x+dx*2,z+dz*2)-h(x-dx*2,z-dz*2))/4)
+ g.rotation.set(pitch,-a,0,'YXZ')
+}
+const vertical=new T.Vector3(0,1,0),axle=new T.Vector3(1,0,0)
+const turn=new T.Quaternion(),roll=new T.Quaternion()
+const rests=new WeakMap<T.Object3D,T.Quaternion>()
+function rest(obj:T.Object3D){
+ let saved=rests.get(obj)
+ if(!saved){saved=obj.quaternion.clone();rests.set(obj,saved)}
+ return saved
+}
+export function wheels(car:T.Group,driver:Driver,braking:boolean){
+ if(driver.mode!=='gt')return
+ const body=car.children[0]
+ if(body instanceof T.LOD){
+  for(const {object} of body.levels)animateWheels(object,driver,braking)
+ }else animateWheels(body,driver,braking)
+}
+function animateWheels(car:T.Object3D,driver:Driver,braking:boolean){
+ for(const loc of ['fl','fr','rl','rr']){
+  const node=car.getObjectByName('wheel_'+loc)
+  if(!node)continue
+  // Ackermann geometry. Spin in the steered frame, never around world X.
+  const side=loc[1]==='r'?1:-1
+  const tangent=Math.tan(driver.steer)
+  const angle=loc[0]==='f'?Math.atan(tangent/(1-side*.84*tangent/2.65)):0
+  const initial=rest(node)
+  turn.setFromAxisAngle(vertical,-angle)
+  roll.setFromAxisAngle(axle,-driver.spin)
+  node.quaternion.copy(turn).multiply(roll).multiply(initial)
+ }
+ const wheel=car.getObjectByName('steering_wheel')
+ if(wheel){
+  const initial=rest(wheel)
+  wheel.quaternion.copy(initial).multiply(turn.setFromAxisAngle(vertical,driver.steer*5.3))
+ }
+ const lamp=car.getObjectByName('lights_red') as T.Mesh
+ if(lamp)(lamp.material as T.MeshStandardMaterial).emissiveIntensity=braking?3:.5
+}
+export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number}
+export class Traffic {
+ cars:NPC[]=[]
+ constructor(private scene:T.Scene,private land:Scenery,private sound:Sound){}
+ get shaderSamples(){
+  // Representative material layouts, including the secondary UV channel
+  // on the shared vehicle colour atlas. Templates never belong to a car.
+  return ['van','bus','auto'].map(id=>templates.get(id)!)
+ }
+ clear(){for(const c of [...this.cars])this.remove(c)}
+ populate(p:Point&{a:number,y?:number},initial=false){
+  const atlas=this.land.atlas
+  for(const [x,z,name,,kind,aliases] of atlas.nearSites(p.x,p.z,240)){
+   if(kind!=='Bus stand'||this.cars.length>=12)continue
+   const bay=departure(atlas,x,z)
+   if(!bay||dist(p,bay)<(initial?10:145)||this.cars.some(c=>c.track===bay.track||dist(c,bay)<20))continue
+   const vehicle=model('bus')!
+   const state=/k\.?s\.?r\.?t\.?c/i.test(name+' '+aliases)
+   livery(vehicle,state,atlas.locality(x,z)?.[3]??'')
+   this.scene.add(vehicle)
+   this.cars.push({...bay,vehicle,id:'bus',label:state?'KSRTC Fast Passenger':'Private bus',
+    dir:1,velocity:0,wait:22})
+  }
+  // Seed a vehicle ahead on the actual road the driver is using, including
+  // short segments. Keep to the left and respect one-way flags.
+  const s=atlas.road(p.x,p.z,p.y).s
+  if(s&&!(s.road[2]&40)&&s.road[1]>=5&&this.cars.length<12&&!this.cars.some(c=>dist(c,p)<85)){
+   const path=s.road[5]
+   const heading=Math.sin(p.a)*s.dx-Math.cos(p.a)*s.dz>=0?1:-1
+   let at=s.index+(heading<0?2:0)
+   let remaining=(initial?32:185)+(heading>0?project(s,p.x,p.z).t:s.length-project(s,p.x,p.z).t)
+   for(let j=0;j<path.length;j+=2){
+    const q=at+2*heading
+    if(q<0||q>=path.length)break
+    const len=Math.hypot(path[q]-path[at],path[q+1]-path[at+1])
+    if(remaining<=len){
+     const dir=s.road[2]&16?1:-heading
+     const pose=lane(s.road,at,heading,remaining)
+     if(!initial&&dist(p,pose)<145||this.cars.some(c=>dist(c,pose)<38))break
+     const id=s.road[1]>8?'bus':'taxi'
+     const vehicle=model(id)!
+     if(id==='bus')livery(vehicle,true,atlas.locality(p.x,p.z)?.[3]??'')
+     this.scene.add(vehicle)
+     this.cars.push({x:path[at],z:path[at+1],a:0,vehicle,id,label:id==='bus'?'KSRTC Fast Passenger':'Town taxi',track:s.road,at:dir===heading?at:q,dir,velocity:id==='bus'?7:8,wait:0,distance:dir===heading?remaining:len-remaining})
+     break
+    }
+    remaining-=len;at=q
+   }
+  }
+  if(this.cars.length>=11)return
+  const candidates=new Set<Road>()
+  for(let i=-320;i<=320;i+=32)for(let j=-320;j<=320;j+=32){
+   for(const {road} of atlas.at(p.x+i,p.z+j).roads)
+    if(!(road[2]&40)&&road[1]>=4.4&&road[5].length>=6)candidates.add(road)
+  }
+  const tracks=[...candidates].sort((a,b)=>Number(b[2]&1)-Number(a[2]&1)||b[5].length-a[5].length)
+  for(const track of tracks){
+   if(this.cars.length>=11)break
+   const points=track[5],n=this.cars.length
+   const id=(['bus','auto','sedan','suv','bus','truck','van','auto','taxi','truck','suv'] as Mode[])[n]
+   if((id==='bus'||id==='truck')&&track[1]<5.9)continue
+   for(let j=0;j<points.length-2;j+=2){
+    const x=points[j],z=points[j+1],d=Math.hypot(x-p.x,z-p.z)
+    if(d<(initial?28:145)||d>290||this.cars.some(c=>Math.hypot(c.x-x,c.z-z)<38))continue
+    const dir=track[2]&16||n%2===1?1:-1
+    if(dir<0&&j===0)continue
+     const vehicle=model(id)
+     if(!vehicle)break
+    const label=id==='bus'?(n===0?'KSRTC Fast Passenger':'Private bus'):id==='taxi'?'Town taxi':id==='auto'?'Auto-rickshaw':'Local lift'
+    if(id==='bus')livery(vehicle,n===0,atlas.locality(x,z)?.[3]??'')
+    this.cars.push({x,z,a:0,vehicle,id,label,track,at:j,dir,velocity:id==='bus'?7:10+n%3,wait:0,distance:0})
+    this.scene.add(vehicle)
+    break
+   }
+  }
+ }
+ update(dt:number,p:Point&{speed:number,a:number,y?:number},ride?:NPC,wet=0){
+  for(const c of [...this.cars]){
+   if(c!==ride&&dist(p,c)>450){this.remove(c);continue}
+   const path=c.track[5]
+   let k=c.at,q=k+2*c.dir
+   if(q<0||q>=path.length){
+    // Never flip a bus around in place at a dead end.
+    if(c===ride||dist(c,p)<75){c.velocity=0;continue}
+    this.remove(c);continue
+   }
+   const dx=path[q]-path[k],dz=path[q+1]-path[k+1],length=Math.hypot(dx,dz)||1
+   const heavy=c.id==='bus'||c.id==='truck',half=c.id==='bus'?6.1:c.id==='auto'?1.45:2.1
+   const tx=dx/length,tz=dz/length,remaining=length-c.distance
+   if(!c.turn&&remaining<Math.max(24,c.velocity*2)){
+    const waiting:Point[]=this.cars.filter(v=>v!==c&&v.velocity<2)
+    if(c!==ride&&Math.abs(p.speed)<2)waiting.push(p)
+    c.turn=chooseExit(this.land.atlas.at(path[q],path[q+1]).roads,path[q],path[q+1],tx,tz,heavy,waiting)
+   }
+   let gap=Infinity,leader=0
+   const watch=(other:Point&{y?:number},heading:number,speed:number,extent:number)=>{
+    if(other.y!==undefined&&c.y!==undefined&&Math.abs(c.y-other.y)>2.8)return
+    const sx=other.x-c.x,sz=other.z-c.z
+    const range=sx*tx+sz*tz
+    if(range<0||range>62||Math.abs(sx*tz-sz*tx)>(heavy?2.55:2.1))return
+    const clearance=range-half-extent
+    if(clearance<gap){
+     gap=clearance
+     leader=Math.max(0,speed*(Math.sin(heading)*tx-Math.cos(heading)*tz))
+    }
+   }
+   if(c!==ride)watch(p,p.a,p.speed,2.2)
+   const playerGap=gap
+   for(const v of this.cars)if(v!==c)watch(v,v.a,v.velocity,v.id==='bus'?6.1:2)
+   const vehicleGap=gap
+   for(const [x,z,kind] of this.land.atlas.at(c.x,c.z).stops){
+    const along=(x-c.x)*tx+(z-c.z)*tz
+    if(along<half||Math.abs((x-c.x)*tz-(z-c.z)*tx)>5.6)continue
+    if(kind==='bus_stop'){
+     if(c.id!=='bus'||c.lastStop===x)continue
+     if(along-half<2.1){c.wait=3.2;c.lastStop=x}
+    }else if(signalPhase(tx,tz)===2)continue
+    const toLine=along-half-(kind==='bus_stop'?0:5.5)
+    if(toLine<gap){gap=toLine;leader=0}
+   }
+   if(c.cruise===undefined)c.cruise=.91+.17*Math.abs(Math.sin(c.track[4]+c.at))
+   const max=c.id==='auto'?10.5:heavy?14.8:19.5
+   const urban=c.track[2]&1?max:Math.min(10,max)
+   const bend=c.turn?.turn??0
+   const limit=bend>.3?Math.sqrt((heavy?12:23)/bend+4*Math.max(0,remaining-4)):Infinity
+   const deadEnd=!c.turn&&(q+c.dir*2<0||q+c.dir*2>=path.length)
+   if(deadEnd&&remaining<24){gap=Math.min(gap,remaining-half);leader=0}
+   const desired=Math.min(urban*c.cruise,curveSpeed(c.track,k,c.dir,c.distance,heavy),limit)*(1-.21*wet)
+   // No horns at lights or boarding stops. Warn only on a closing gap
+   // or after the driver has been blocked by an idling player.
+   const impeded=c.wait<=0&&gap===vehicleGap&&gap<12
+   c.blocked=impeded&&leader<1?(c.blocked??0)+dt:0
+   c.hornDelay=Math.max(0,(c.hornDelay??0)-dt)
+   if(impeded&&!c.hornDelay&&(c.velocity-leader>3&&gap<(c.velocity-leader)*1.1||gap===playerGap&&c.blocked>2.6)){
+    const range=dist(c,p)
+    this.sound.horn(heavy,range,((c.x-p.x)*Math.cos(p.a)+(c.z-p.z)*Math.sin(p.a))/Math.max(1,range))
+    c.hornDelay=7+c.cruise*4
+   }
+   if(c.wait>0){c.wait=Math.max(0,c.wait-dt);gap=0}
+   c.velocity=follow(c.velocity,desired,gap,leader,heavy,wet,dt)
+   c.distance+=dt*c.velocity
+   const pose=lane(c.track,k,c.dir,c.distance)
+   if(c.turn&&bend>.12){
+    const preview=clamp((.52*c.velocity+2-remaining)/(.52*c.velocity+2),0,1)
+    if(preview){
+     const next=lane(c.turn.track,c.turn.at,c.turn.dir,0)
+     const delta=Math.atan2(Math.sin(next.angle-pose.angle),Math.cos(next.angle-pose.angle))
+     pose.angle+=delta*preview*.54
+    }
+   }
+   if(!c.initialized){
+    c.x=pose.x;c.z=pose.z;c.a=pose.angle;c.initialized=true
+   }else{
+    const turn=Math.atan2(Math.sin(pose.angle-c.a),Math.cos(pose.angle-c.a))
+    c.a+=turn*(1-Math.exp(-dt*(heavy?5.4:9.6)))
+    driftAfterImpact(c,dt)
+    const ex=pose.x-c.x,ez=pose.z-c.z
+    const parallel=clamp(ex*tx+ez*tz,0,(c.velocity+1.6)*dt)
+    const lateralSpeed=dt*Math.min(c.velocity*.84,1.45+c.velocity*.28)
+    const lateral=clamp(-ex*tz+ez*tx,-lateralSpeed,lateralSpeed)
+    c.x+=tx*parallel-tz*lateral;c.z+=tz*parallel+tx*lateral
+   }
+   c.y=this.land.atlas.roadHeight({road:c.track,index:Math.min(k,q),length,
+    x:path[Math.min(k,q)],z:path[Math.min(k,q)+1],dx:tx*c.dir,dz:tz*c.dir},c.x,c.z)
+   if(c.distance>=length){
+    c.at=q;c.distance-=length
+    if(c.turn){c.track=c.turn.track;c.at=c.turn.at;c.dir=c.turn.dir;c.turn=undefined}
+   }
+   setPose(c.vehicle,c,this.land)
+  }
+ }
+ remove(c:NPC){
+  removeModel(c.vehicle)
+  this.cars.splice(this.cars.indexOf(c),1)
+ }
+}

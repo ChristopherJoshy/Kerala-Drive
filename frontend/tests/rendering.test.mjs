@@ -1,0 +1,269 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as T from 'three/webgpu'
+import {NodeIO} from '@gltf-transform/core'
+import {ALL_EXTENSIONS} from '@gltf-transform/extensions'
+import sharp from 'sharp'
+import {readFile,readdir} from 'node:fs/promises'
+import {finishes,textureVehicle} from '../src/materials.ts'
+import {grove,trimGrove,woods} from '../src/grove.ts'
+import {finish} from '../encode.mjs'
+import {dispose,splitBlocks} from '../src/districtGeometry.ts'
+
+test('evicting a streamed tile releases render objects and only its owned geometry',()=>{
+ const scene=new T.Scene(),group=new T.Group()
+ const material=new T.MeshStandardMaterial()
+ const road=new T.Mesh(new T.BoxGeometry(),material)
+ const trees=new T.InstancedMesh(new T.BoxGeometry(),material,2)
+ group.add(road,trees);scene.add(group)
+ const released=[]
+ for(const [key,target] of Object.entries({road,trees,material,street:road.geometry,plant:trees.geometry}))
+  target.addEventListener('dispose',()=>released.push(key))
+ dispose(group)
+ assert.equal(group.parent,null)
+ assert.deepEqual(released.sort(),['road','street','trees'])
+})
+
+test('street block culling preserves triangles crossing a cell boundary and shares vertices',()=>{
+ const source=new T.BufferGeometry()
+ source.setAttribute('position',new T.Float32BufferAttribute([5,2,4,522,2,4,522,3,8,514,4,810],3))
+ source.setIndex(Array.from({length:9000},()=>[0,1,2,3,1,2]).flat())
+ const blocks=finish(splitBlocks(source))
+ assert.equal(blocks.length,2)
+ assert.equal(blocks.reduce((n,b)=>n+b.index.count,0),source.index.count)
+ for(const g of blocks){
+  assert.equal(g.attributes.position,source.attributes.position)
+  for(const i of g.index.array.slice(0,3))assert.ok(g.boundingBox.containsPoint(new T.Vector3().fromBufferAttribute(g.attributes.position,i)))
+ }
+})
+
+test('dense building batches preserve indices above the 16 bit range',()=>{
+ const source=new T.BufferGeometry()
+ const position=new T.BufferAttribute(new Float32Array(65538*3),3)
+ position.setXYZ(65537,999,2,999)
+ source.setAttribute('position',position)
+ const triangles=new Uint32Array(54000)
+ for(let i=0;i<triangles.length;i+=3)triangles.set([65537,65536,65535],i)
+ source.setIndex(new T.BufferAttribute(triangles,1))
+ const [block]=finish(splitBlocks(source))
+ assert.deepEqual(block.index.array,triangles)
+})
+
+test('both sets of scanned surfaces have complete KTX2 mip chains',async()=>{
+ const base=(await readdir('textures')).filter(n=>n.endsWith('.ktx2'))
+ assert.equal(base.length,25)
+ for(const name of base)for(const [dir,size] of [['textures',1024],['textures/2k',2048]]){
+  const data=await readFile(dir+'/'+name)
+  assert.equal(data.readUInt32LE(20),size,name)
+  assert.equal(data.readUInt32LE(24),size,name)
+  assert.equal(data.readUInt32LE(40),Math.log2(size)+1,name)
+ }
+})
+
+test('tea rows are tied to mapped tea, with close-range geometric leaves',()=>{
+ const atlas={
+  road:()=>({edge:9}),water:()=>false,landuse:()=>'t',blocked:()=>false,
+  surface:()=>1400,height:()=>1400,at:()=>({roads:[]})
+ }
+ for(const low of [false,true]){
+  const g=finish(grove(atlas,0,0,true,low))
+  const base=g.children.find(m=>m.geometry.userData.kind==='hedge')
+  const tips=g.children.find(m=>m.geometry.userData.kind==='shoots')
+  assert.ok(base.geometry.index.count>200)
+  assert.ok(tips.geometry.getAttribute('uv').count>800&&tips.material.roughnessNode)
+  assert.ok(tips.userData.radius<base.userData.radius)
+  assert.deepEqual(tips.instanceMatrix.array,base.instanceMatrix.array)
+  const farmland=finish(grove({...atlas,landuse:()=>'a'},0,0,true,low))
+  assert.ok(!farmland.children.some(m=>m.geometry.userData.kind==='hedge'))
+ }
+})
+
+test('procedural PBR maps are shared, linear and mipmapped with real roughness variation',()=>{
+ for(const pair of Object.values(finishes)){
+  for(const map of Object.values(pair)){
+   assert.equal(map.colorSpace,T.NoColorSpace)
+   assert.equal(map.generateMipmaps,true)
+   assert.equal(map.wrapS,T.RepeatWrapping)
+   assert.equal(map.wrapT,T.RepeatWrapping)
+  }
+  const g=pair.roughnessMap.image.data.filter((_,i)=>i%4===1)
+  assert.ok(Math.max(...g)>Math.min(...g))
+ }
+})
+
+test('the road shoulder roughness scan has a usable green channel',async()=>{
+ const {channels}=await sharp('public/gravel_road_Rough.jpg').toColourspace('srgb').stats()
+ const g=channels[1]??channels[0]
+ assert.ok(g.mean>180&&g.stdev>1)
+})
+
+test('vehicle PBR fallback covers every near and far primitive and retains authored data',async()=>{
+ const io=new NodeIO().registerExtensions(ALL_EXTENSIONS)
+ for(const name of ['gt','bus','time','coast','taxi','suv','sedan','truck','van']){
+  let original=0
+  for(const suffix of ['','-lod']){
+   const file='public/'+name+suffix+'.glb'
+   const doc=await io.read(file)
+   let tris=0
+   for(const mesh of doc.getRoot().listMeshes())for(const p of mesh.listPrimitives()){
+    const geometry=new T.BufferGeometry()
+    const positions=p.getAttribute('POSITION')
+    geometry.setAttribute('position',new T.BufferAttribute(positions.getArray(),3))
+    const uv=p.getAttribute('TEXCOORD_0')
+    if(uv)geometry.setAttribute('uv',new T.BufferAttribute(uv.getArray(),2))
+    const source=p.getMaterial(),mat=new T.MeshStandardMaterial()
+    mat.name=source.getName()
+    const authored=source.getMetallicRoughnessTexture()?new T.Texture():null
+    mat.roughnessMap=authored
+    textureVehicle(geometry,mat,mesh.getName().startsWith('wheel'))
+    if(authored)assert.equal(mat.roughnessMap,authored)
+    if(uv)assert.equal(geometry.getAttribute('uv').array,uv.getArray())
+    const channel=mat.roughnessMap.channel===1?'uv1':'uv'
+    const attr=geometry.getAttribute(channel)
+    assert.equal(attr.count,positions.getCount(),file)
+    assert.ok(attr.array.every(Number.isFinite))
+    tris+=(p.getIndices()?.getCount()??positions.getCount())/3
+   }
+   if(!suffix)original=tris
+   else if(name==='gt')assert.ok(tris>0&&tris<original*.5)
+  }
+ }
+})
+
+test('grove culling retains shadows and recovers hidden trees when the view rotates',()=>{
+ const atlas={
+  road:()=>({edge:9}),water:()=>false,landuse:()=>'f',blocked:()=>false,
+  surface:()=>310,height:()=>310,at:()=>({roads:[]})
+ }
+ const far=finish(grove(atlas,0,0,false,false)),near=finish(grove(atlas,0,0,true,false))
+ const trees=g=>g.children.filter(m=>m.geometry.userData.kind==='tree')
+ const count=g=>trees(g).reduce((n,m)=>n+m.count,0)
+ const hidden=new T.Frustum(new T.Plane(new T.Vector3(1,0,0),-1000))
+ for(const g of [near,far]){
+  g.userData.x=0;g.userData.z=0
+  for(const tree of trees(g)){
+   assert.ok(tree.material.isMeshStandardNodeMaterial&&tree.material.roughnessNode)
+   assert.ok(tree.geometry.index)
+  }
+  trimGrove(g,64,64)
+  const total=count(g)
+  assert.ok(total>0)
+  const versions=trees(g).map(m=>m.instanceMatrix.version)
+  trimGrove(g,64,64)
+  assert.deepEqual(trees(g).map(m=>m.instanceMatrix.version),versions)
+  trimGrove(g,64,64,hidden)
+  assert.equal(count(g),g===near?total:0)
+  trimGrove(g,64,64)
+  assert.equal(count(g),total)
+ }
+})
+
+test('canopy gaps, tree heights and mapped trees agree across both detail levels',()=>{
+ const atlas={
+  road:()=>({edge:12}),water:()=>false,landuse:()=>'f',blocked:()=>false,
+  surface:()=>2,height:()=>2,coverCode:()=>10,at:()=>({roads:[]}),
+  trees:{'0_0':[[12,48,'palm',6]]},
+  satellite:{canopy:(x)=>x<64?0:18,sample:()=>undefined}
+ }
+ const inspect=detail=>{
+  const instances=[]
+  for(const m of finish(grove(atlas,0,0,detail,false)).children){
+   if(!['palm','tree'].includes(m.geometry.userData.kind))continue
+   for(const v of m.userData.source.matrices){
+    const x=v.elements[12],size=v.elements[5]
+    if(x<64){assert.equal(x,12);assert.equal(size,.5)}
+    else assert.ok(size>1.5)
+    instances.push([x,v.elements[14],size])
+   }
+  }
+  return instances
+ }
+ const near=inspect(true)
+ assert.ok(near.length>1&&near.some(([x])=>x===12))
+ assert.deepEqual(near,inspect(false))
+ const distant=woods(atlas,0,0,false)
+ for(const m of distant.children)if(m.isInstancedMesh)
+  for(let i=0;i<m.count;i++)assert.ok(m.instanceMatrix.array[i*16+12]>=64)
+})
+
+
+test('mapped banana and coffee rows use crop geometry at both distances and clear public roads',()=>{
+ for(const [crop,kind] of [['banana','banana'],['coffee','bush']]){
+  const atlas={
+   hasPlot:(_x,_z,k)=>k===crop,
+   road:x=>({edge:x<10?0:12}),water:()=>false,landuse:(x,z)=>x<26&&z<24?crop:'yard',blocked:()=>false,
+   surface:()=>1,height:()=>1,at:()=>({roads:[]}),satellite:{canopy:()=>0}
+  }
+  const inspect=detail=>{
+   const points=[]
+   for(const mesh of finish(grove(atlas,0,0,detail,false)).children){
+    const g=mesh.geometry
+    assert.notEqual(g.userData.kind,'palm')
+    if(g.userData.kind!==kind)continue
+    assert.ok(g.attributes.position.array.every(Number.isFinite))
+    for(const {elements:m} of mesh.userData.source.matrices){
+     assert.ok(m[12]>=10&&m[12]<26&&m[14]<24)
+     points.push([m[12],m[14]])
+    }
+   }
+   return points
+  }
+  const rows=inspect(false)
+  assert.ok(rows.length>=48)
+  assert.deepEqual(rows,inspect(true))
+ }
+})
+
+test('canopy peaks guide tree placement without stacking several trunks in the same cell',()=>{
+ const atlas={
+  road:()=>({edge:12}),water:()=>false,landuse:()=>'f',blocked:()=>false,
+  surface:()=>2,height:()=>2,at:()=>({roads:[]}),
+  satellite:{canopy:(x,z)=>Math.floor(x/4)%3===1&&Math.floor(z/4)%3===1?16:5}
+ }
+ const cells=new Set()
+ for(const mesh of finish(grove(atlas,0,0,false,false)).children){
+  for(const {elements:m} of mesh.userData.source.matrices){
+   const x=m[12],z=m[14],cell=Math.floor(x/4)+32*Math.floor(z/4)
+   assert.equal(atlas.satellite.canopy(x,z),16)
+   assert.ok(!cells.has(cell))
+   cells.add(cell)
+  }
+ }
+ assert.ok(cells.size>30)
+})
+
+test('towns use measured crown width at both detail levels and avoid distant palms in yards',()=>{
+ const atlas={
+  road:()=>({edge:10}),water:()=>false,landuse:()=>'u',blocked:()=>false,
+  surface:()=>3,height:()=>3,at:()=>({roads:[]}),coverCode:()=>50,
+  satellite:{canopy:()=>14,sample:()=>undefined}
+ }
+ const collect=detail=>finish(grove(atlas,0,0,detail,false)).children
+  .filter(m=>['tree','palm'].includes(m.geometry.userData.kind))
+  .map(m=>[m.geometry.userData.kind,...m.instanceMatrix.array])
+ const near=collect(true)
+ assert.ok(near.some(([kind])=>kind==='tree')&&near.some(([kind])=>kind==='palm'))
+ assert.deepEqual(near,collect(false))
+ const blocked=woods({...atlas,landuse:()=>'yard'},0,0,false)
+ assert.ok(!blocked.children.some(m=>m.isInstancedMesh))
+})
+
+test('staged tree levels share placements and lowland forests have a distant silhouette',()=>{
+ const atlas={
+  road:()=>({edge:9}),water:()=>false,landuse:()=>'f',blocked:()=>false,
+  surface:()=>2,height:()=>2,coverCode:()=>10,at:()=>({roads:[]})
+ }
+ for(const low of [false,true]){
+  const placements=g=>g.children.filter(m=>!m.geometry.userData.lowPlant)
+   .map(m=>[m.geometry.userData.kind,...m.instanceMatrix.array])
+  const job=grove(atlas,128,-256,true,low)
+  assert.equal(job.next().done,false)
+  const near=placements(finish(job))
+  assert.ok(near.some(([kind])=>kind==='palm'))
+  assert.deepEqual(near,placements(finish(grove(atlas,128,-256,false,low))))
+  const coast=woods(atlas,0,0,low)
+  const palms=coast.children.find(m=>m.geometry.userData.kind==='skyline')
+  assert.ok(palms?.count&&palms.material.roughnessNode&&palms.material.maskNode)
+  assert.equal(woods({...atlas,coverCode:()=>80},0,0,low).children.length,0)
+ }
+})

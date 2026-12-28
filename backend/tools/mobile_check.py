@@ -1,0 +1,115 @@
+"""Check touch driving, landmark photographs and local voice using a fake device."""
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+origin = "http://127.0.0.1:8081"
+output = Path("backend/data")
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch(channel="chrome", headless=True,
+                                         args=["--use-fake-device-for-media-stream"])
+    page = browser.new_page(viewport={"width": 844, "height": 390}, is_mobile=True,
+                            has_touch=True, device_scale_factor=1)
+    page.context.grant_permissions(["microphone"], origin=origin)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text[:250]) if m.type == "error" else None)
+    page.add_init_script("""
+        localStorage.graphics='Fast'
+        localStorage.mic='on'
+        const send=WebSocket.prototype.send
+        WebSocket.prototype.send=function(data){
+            const m=JSON.parse(data)
+            if(this!==window.peer && m.type==='move')window.position=m
+            return send.call(this,data)
+        }
+    """)
+    page.goto(origin + "/?renderer=webgl")
+    page.locator("#loading").wait_for(state="hidden", timeout=60000)
+    page.wait_for_function("window.position!==undefined")
+    # Use an independent local client to check received frames, not just UI state.
+    page.evaluate("""async()=>{
+        window.heard=0
+        window.peer=new WebSocket('ws://'+location.host+'/world')
+        await new Promise(resolve=>{
+            peer.onopen=()=>peer.send(JSON.stringify({type:'join'}))
+            peer.onmessage=e=>{
+                if(typeof e.data!=='string')return
+                const m=JSON.parse(e.data)
+                if(m.type==='welcome'){
+                    window.peerID=m.id
+                    peer.send(JSON.stringify({...position,x:position.x+12}))
+                    resolve()
+                }
+                if(m.type==='voice')heard++
+            }
+        })
+    }""")
+    session = page.context.new_cdp_session(page)
+
+    def finger(code, n):
+        rect = page.locator(f'[data-key="{code}"]').bounding_box()
+        assert rect
+        return dict(id=n, x=rect["x"]+rect["width"]/2, y=rect["y"]+rect["height"]/2)
+
+    def touch(*points):
+        session.send("Input.dispatchTouchEvent", dict(type="touchStart" if points else "touchEnd",
+                                                     touchPoints=list(points)))
+
+    gas, brake = finger("KeyW", 1), finger("KeyS", 2)
+    touch(gas)
+    page.wait_for_function("position.speed>5")
+    touch(gas, brake)
+    page.wait_for_function("position.speed===0")
+    touch()
+    page.wait_for_function("heard>0", timeout=10000)
+    assert page.locator("#mic").get_attribute("aria-pressed") == "true"
+    page.locator("#mic").tap()
+    page.wait_for_timeout(250)
+    received = page.evaluate("heard")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("heard") == received
+    assert page.evaluate("localStorage.mic") == "muted"
+    page.locator("#mic").tap()
+    page.wait_for_function("n=>heard>n", arg=received, timeout=10000)
+    page.locator("#mic").tap()
+    page.screenshot(path=output / "touch-drive.jpg", quality=92)
+    page.locator("#menu").tap()
+    assert page.locator("#quality").input_value() == "Fast"
+    peer = page.locator('[data-mute="'+page.evaluate("peerID")+'"]')
+    peer.tap()
+    assert peer.inner_text().lower().startswith("unmute")
+    peer.tap()
+    assert peer.inner_text().lower().startswith("mute")
+    page.locator("#close").tap()
+    page.evaluate("peer.send(JSON.stringify({type:'exit'}));peer.close()")
+    page.locator("#map").tap()
+    page.locator("#search").fill("31085")
+    page.locator("#results button").first.tap()
+    assert "St. Thomas High School Pala" in page.locator("#locality").inner_text()
+    assert page.locator("#directory").get_attribute("href") == "https://maps.kite.kerala.gov.in/ui/map/school/31085"
+    page.locator('#photo img[src="/places/176198878.jpg"]').wait_for()
+    page.screenshot(path=output / "touch-school.jpg", quality=92)
+    page.locator("#search").fill("General Hospital, Kottayam")
+    page.locator("#results button").first.tap()
+    assert page.locator("#directory").get_attribute("href") == "https://sha.kerala.gov.in/?page_id=1507"
+    page.locator('#photo img[src="/places/131724605.jpg"]').wait_for()
+    page.locator("#search").fill("9.9676, 76.3202")
+    page.locator("#results button").first.tap()
+    assert page.locator("#directory").is_hidden()
+    assert page.locator("#photo").is_hidden()
+    assert "9.96760" in page.locator("#position").inner_text()
+    assert "Ernakulam" in page.locator("#region").text_content()
+    page.locator("#search").fill("Pala church")
+    page.locator("#results button").first.tap()
+    page.locator("#photo img").wait_for()
+    assert "Baburaj V" in page.locator("#photo").inner_text()
+    page.screenshot(path=output / "touch-map.jpg", quality=92)
+    page.locator("#travel").tap()
+    page.locator("#loading").wait_for(state="hidden", timeout=50000)
+    page.wait_for_function("document.querySelector('#landmark').textContent.includes('St. Thomas')")
+    page.screenshot(path=output / "touch-pala.jpg", quality=92)
+    browser.close()
+    assert not errors, errors
+    print("Touch pedals, local fake voice, both mute controls, school and hospital sources, GPS search and Pala photo/travel passed.")

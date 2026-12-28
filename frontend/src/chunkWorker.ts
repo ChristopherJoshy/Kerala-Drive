@@ -1,0 +1,74 @@
+import {decodeChunk} from './decodeChunk.ts'
+import type {Entry} from './chunkFormat.ts'
+
+type Access={read:(b:Uint8Array)=>number,write:(b:Uint8Array)=>number,getSize:()=>number,close:()=>void}
+type SyncFile=FileSystemFileHandle&{createSyncAccessHandle:()=>Promise<Access>}
+// Only compressed bytes are persisted. The cache is disposable and the
+// game can run with storage denied, out of quota or already open in a tab.
+const limit=96*1024*1024
+const files=new Map<string,number>()
+let used=0
+async function openStore(){
+ const root=await navigator.storage.getDirectory()
+ const dir=await root.getDirectoryHandle('kerala-meshes',{create:true})
+ for await(const [key,h] of dir.entries()){
+  if(h.kind!=='file')continue
+  const file=await h.getFile()
+  files.set(key,file.size);used+=file.size
+ }
+ return dir
+}
+const store=openStore().catch(()=>undefined)
+async function cache(name:string,bytes?:Uint8Array){
+ const dir=await store
+ if(!dir||!bytes&&!files.has(name))return
+ try{
+  if(bytes){
+   while(used+bytes.length>limit&&files.size){
+    const [old,size]=files.entries().next().value!
+    await dir.removeEntry(old)
+    files.delete(old);used-=size
+   }
+  }
+  const file=await dir.getFileHandle(name,{create:!!bytes}) as SyncFile
+  const handle=await file.createSyncAccessHandle()
+  try{
+   if(!bytes){
+    if(handle.getSize()>limit)return
+    const data=new Uint8Array(handle.getSize())
+    if(handle.read(data)===data.length)return data
+   }else if(handle.write(bytes)===bytes.length){
+    used+=bytes.length-(files.get(name)??0)
+    files.set(name,bytes.length)
+   }
+  }finally{handle.close()}
+ }catch{/* A storage error must never prevent a network read. */}
+}
+async function load(id:string,key:string,[offset,length,bytes]:Entry){
+ const name=id+'_'+key
+ async function decode(data:Uint8Array<ArrayBuffer>){
+  if(data.byteLength!==length)throw Error('Truncated map range')
+  const body=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))
+  return decodeChunk(key,await new Response(body).arrayBuffer(),bytes)
+ }
+ const hit=await cache(name)
+ if(hit)try{return await decode(hit)}catch{/* Retry corrupted local entries once. */}
+ const end=offset+length-1
+ const r=await fetch('/kerala-'+id+'.pak',{headers:{Range:'bytes='+offset+'-'+end},signal:AbortSignal.timeout(6000)})
+ if(r.status!==206||!r.headers.get('Content-Range')?.startsWith('bytes '+offset+'-'+end+'/')){
+  await r.body?.cancel()
+  throw Error('Range unavailable')
+ }
+ const data=new Uint8Array(await r.arrayBuffer())
+ const result=await decode(data)
+ await cache(name,data)
+ return result
+}
+self.onmessage=async ({data:{id,key,entry,token}}:MessageEvent<{id:string,key:string,entry:Entry,token:number}>)=>{
+ try{
+  const payload=await load(id,key,entry)
+  const transfer=new Set<ArrayBuffer>()
+  for(const part of payload.parts)for(const a of [part.index,...Object.values(part.attributes)])transfer.add(a.buffer as ArrayBuffer)
+  self.postMessage({token,payload},{transfer:[...transfer]})
+ }catch(e){self.postMessage({token,error:String(e)})}
+}

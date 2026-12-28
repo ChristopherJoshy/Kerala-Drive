@@ -1,0 +1,766 @@
+import {Barriers} from './contact.ts'
+import * as T from 'three/webgpu'
+import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
+import {paddy} from './terrain.ts'
+import {uniform,sin,normalView,normalViewGeometry,cameraPosition,positionGeometry,positionWorld,modelPosition,positionLocal,texture,texture3D,smoothstep,vec3,float,attribute,interleavedGradientNoise,screenCoordinate} from 'three/tsl'
+import {Atlas,clamp,roadWidth,type Segment} from './map.ts'
+
+export function random(seed:number){
+ let v=seed|0
+ return ()=>{v=(Math.imul(v,1664525)+1013904223)|0;return (v>>>0)/4294967296}
+}
+const V=T.Vector3
+const tau=Math.PI*2
+const up=new V(0,1,0)
+export const viewer=uniform(new V())
+export const reach=uniform(245)
+export const breeze=uniform(new V())
+export const plantWetness=uniform(0)
+export const sunDirection=uniform(new V(0,1,0))
+export const sunlight=uniform(1)
+const scatter=random(4137)
+const field=new T.Data3DTexture(Uint8Array.from({length:48**3},()=>255*scatter()),48,48,48)
+field.format=T.RedFormat
+field.wrapS=field.wrapT=field.wrapR=T.RepeatWrapping
+field.magFilter=field.minFilter=T.LinearFilter
+field.needsUpdate=true
+// Sample in undeformed object space so the grain and leaf edges move with the wind.
+const grain=texture3D(field,positionGeometry.mul(.34)).r
+// Scalar relief for the centre rib and secondary veins. Mipmaps integrate
+// fine ribs at distance. The leaf outline is entirely geometric.
+const veins=new Uint8Array(64*128)
+for(let y=0;y<128;y++)for(let x=0;x<64;x++){
+ const t=y/127,u=Math.abs(x-31.5)/32
+ const rib=Math.exp(-u*38)*(1-.62*t)
+ const branch=Math.max(0,Math.cos((t-.32*u-.12*u*u)*tau*10))**12
+ veins[y*64+x]=Math.round(255*(.31+.29*t+.31*rib+.14*branch*(1-u)))
+}
+const leafRelief=new T.DataTexture(veins,64,128,T.RedFormat)
+leafRelief.minFilter=T.LinearMipmapLinearFilter;leafRelief.magFilter=T.LinearFilter
+leafRelief.generateMipmaps=true;leafRelief.needsUpdate=true
+// Anchor stems at the root. The bend attribute uses the original height of
+// each vertex, before the instance transform raises it to mountain altitude.
+function sway(){
+ const base=positionLocal.add(modelPosition)
+ const phase=base.x.mul(.117).add(base.z.mul(.078)).add(breeze.z)
+ const gust=sin(phase.add(breeze.x)).add(sin(phase.mul(.37).sub(breeze.x.mul(.63))).mul(.44))
+ const flutter=sin(phase.mul(7).add(breeze.x.mul(3.3)).add(base.y)).mul(.17)
+ const bend=gust.add(flutter).mul(attribute('bend','float')).mul(breeze.y)
+ return positionLocal.add(vec3(bend,bend.abs().mul(-.16),bend.mul(.47)))
+}
+const distance=positionWorld.xz.sub(viewer.xz).length()
+// Complementary coverage in the overlap keeps the crown at its actual
+// elevation and avoids drawing both sets of leaves at full density.
+const treeRange=uniform(1)
+const fadeStart=27,fadeEnd=41
+export function setPlantRange(low:boolean){
+ treeRange.value=low?.66:1
+ reach.value=low?154:254
+}
+function trees(detail:boolean,skyline=false){
+ const mat=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+ mat.positionNode=sway()
+ const threshold=interleavedGradientNoise(screenCoordinate.xy)
+ const coarse=skyline?smoothstep(.68,1.04,distance.div(reach)):smoothstep(fadeStart,fadeEnd,distance.div(treeRange))
+ const horizon=skyline?smoothstep(2.65,3.5,distance.div(reach)):smoothstep(reach.mul(.78),reach,distance)
+ mat.maskNode=detail?threshold.greaterThanEqual(coarse):threshold.lessThan(coarse).and(threshold.greaterThanEqual(horizon))
+ // Grain runs along trunks. Leaf clusters use their own green vertex tint
+ // and a rougher finish on the underside. No alpha-tested shell up close.
+ const c=attribute('color','vec3')
+ const foliage=c.g.greaterThan(c.r)
+ // Both sides of a leaf use the shoot's canopy normal. The bark keeps its
+ // outward-facing normal, including the shaded side of each branch.
+ mat.normalNode=foliage.select(normalViewGeometry,normalView)
+ // All vertices of a triangle belong to one tissue. Select the grain
+ // coordinates first so bark and leaves share a single volume lookup.
+ const frequency=foliage.select(vec3(.34),vec3(.88,.085,.88))
+ const surface=texture3D(field,positionGeometry.mul(frequency)).r
+ const detailNoise=detail?foliage.select(surface.mul(.43).add(texture(leafRelief).r.mul(.57)),surface):surface
+ mat.colorNode=vec3(detailNoise.mul(.63).add(.69)).mul(float(1).sub(plantWetness.mul(.16)))
+ mat.aoNode=detailNoise.mul(.32).add(.64)
+ // Light transmitted through backlit foliage, strongest along the sun ray.
+ const view=cameraPosition.sub(positionWorld).normalize()
+ const transmission=view.dot(sunDirection).negate().max(0).pow(4).mul(sunlight)
+ mat.emissiveNode=foliage.select(c.mul(vec3(1.36,1.48,.47)).mul(transmission),vec3(0))
+ mat.roughnessNode=float(.98).sub(detailNoise.mul(.18)).sub(plantWetness.mul(.21))
+ return mat
+}
+function lowPlants(start:number,end:number,leaf=false){
+ const m=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+ const d=positionLocal.xz.add(modelPosition.xz).sub(viewer.xz).length()
+ const flatten=smoothstep(1.3,2.6,d).oneMinus().mul(positionGeometry.y.max(0)).mul(.8)
+ m.positionNode=sway().sub(vec3(0,smoothstep(start,end,d).mul(2.2).add(flatten),0))
+ m.normalNode=normalViewGeometry
+ const relief=leaf?texture(leafRelief).r.mul(.62).add(grain.mul(.38)):grain
+ m.colorNode=vec3(relief.mul(.63).add(.51).sub(plantWetness.mul(.15)))
+ m.aoNode=positionGeometry.y.mul(.48).add(.54).clamp()
+ m.roughnessNode=float(.97).sub(relief.mul(leaf?.33:.16)).sub(plantWetness.mul(.23)).sub(attribute('bend','float').mul(.19))
+ return m
+}
+const verge=lowPlants(48,82),blades=lowPlants(21,39),shortBlades=lowPlants(13,26)
+const shoots=lowPlants(15,26,true)
+const nearTree=trees(true),farTree=trees(false),skylineTree=trees(false,true)
+const shapes=new Map<string,T.BufferGeometry>()
+
+// All vegetation is geometry. Vary the crown, taper, branch angles and leaf
+// colours per seed. Nearby plants get individual leaflets and secondary limbs.
+function plant(kind:string,detail:boolean,variant:number){
+ const key=kind+detail+variant
+ const cached=shapes.get(key)
+ if(cached)return cached
+ const r=random((variant+7)*89135)
+ const xyz:number[]=[],colors:number[]=[],rounded:number[]=[],leaves:number[]=[]
+ function tri(a:T.Vector3,b:T.Vector3,c:T.Vector3,col:T.Color,shade=1){
+  xyz.push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z)
+  for(let i=0;i<3;i++)colors.push(col.r*shade,col.g*shade,col.b*shade)
+ }
+ function limb(a:T.Vector3,b:T.Vector3,w:number,t:number,col:T.Color){
+  const n=w>.18?(detail?10:6):detail?5:3
+  const direction=b.clone().sub(a).normalize()
+  // Overlap the rings inside the joint. Successive taper axes differ on
+  // leaning trunks, otherwise the gap between them exposes the sky.
+  const start=a.clone().addScaledVector(direction,-w*.46)
+  const end=b.clone().addScaledVector(direction,t*.46)
+  const side=new V().crossVectors(direction,Math.abs(direction.y)>.93?new V(0,0,1):up).normalize()
+  const across=new V().crossVectors(side,direction)
+  const ring=(i:number)=>side.clone().multiplyScalar(Math.cos(tau*i/n)).addScaledVector(across,Math.sin(tau*i/n))
+  for(let i=0;i<n;i++){
+   const u=ring(i),v=ring(i+1)
+   const A=start.clone().addScaledVector(u,w),B=start.clone().addScaledVector(v,w)
+   const C=end.clone().addScaledVector(v,t),D=end.clone().addScaledVector(u,t)
+   const first=xyz.length
+   tri(A,D,B,col);tri(B,D,C,col)
+   let offset=first
+   for(const s of [u,u,v,v,u,v]){rounded.push(offset,s.x,s.y,s.z);offset+=3}
+  }
+ }
+ const palm=kind==='palm'||kind==='skyline'
+ const bark=new T.Color(palm?0x80644a:0x544639)
+ const leaf=new T.Color().setHSL(.225+r()*.099,.41+r()*.23,.134+r()*.059)
+ if(kind==='hedge'||kind==='shoots')leaf.set(variant%2?0x375618:0x254414)
+ // Keep the same branching skeleton in both levels. Each tip carries
+ // its own rosette of pointed leaves. The distant version groups them
+ // into overlapping fans around that same axis.
+ function crown(center:T.Vector3,w:number,h:number){
+  const seed=random(Math.round((center.x+center.y*7+center.z*13+variant)*3719))
+  const count=kind==='tree'?8:6
+  for(let i=0;i<count;i++){
+   const theta=i*2.4+seed()*.75,rad=.35+seed()*.65
+   const out=new V(Math.cos(theta),0,Math.sin(theta)),side=new V(-out.z,0,out.x)
+   const arm=center.clone().addScaledVector(out,rad*w)
+   arm.y+=(i/count-.4)*h*1.43+(.5-seed())*.36
+   const fork=center.clone().lerp(arm,.48).addScaledVector(up,-.12)
+   const scale=(kind==='tree'?1.17:.76)*(.81+seed()*.38)
+   const exposure=(.48+.64*i/count+.21*seed())*(.78+.26*rad)
+   const rng=random((i+3)*47317+Math.floor(theta*11))
+   if(detail){
+    // Taper two crossed strips to the terminal bud.
+    for(const axis of [side,up]){
+     const a=center.clone().addScaledVector(axis,.036)
+     const b=center.clone().addScaledVector(axis,-.036)
+     const l=fork.clone().addScaledVector(axis,.018),r=fork.clone().addScaledVector(axis,-.018)
+     tri(a,b,l,bark);tri(l,b,r,bark);tri(l,r,arm,bark)
+    }
+   }else tri(center.clone().addScaledVector(side,-.037),center.clone().addScaledVector(side,.037),arm,bark)
+   const fine=detail
+   const bunches=fine?3:1
+   for(let j=0;j<bunches;j++){
+    const shoot=theta+j*2.4
+    const root=arm.clone().lerp(fork,j*.24)
+    const spread=new V(Math.cos(shoot),0,Math.sin(shoot))
+    const bud=root.clone().addScaledVector(spread,fine?.28*scale:0)
+    if(fine)tri(root.clone().addScaledVector(side,-.016),root.clone().addScaledVector(side,.016),bud,bark)
+    const amount=fine?5:3
+    for(let k=0;k<amount;k++){
+     const a=k*tau/amount+shoot+rng()*.57
+     const dir=new V(Math.cos(a),.46*rng()-.19,Math.sin(a))
+     const length=scale*(fine?.29+.25*rng():.63+.35*rng())
+     const breadth=length*(fine?.18+.116*rng():.47+.22*rng())
+     const edge=new V(-dir.z,rng()*.7-.35,dir.x).multiplyScalar(breadth)
+     const base=bud.clone().addScaledVector(dir,-length*.12)
+     const mid=bud.clone().addScaledVector(dir,length*(.38+.18*rng()))
+     mid.y+=length*(.07+.16*rng())
+     const tip=bud.clone().addScaledVector(dir,length)
+     tip.y-=length*(.06+rng()*.35)
+     const light=exposure*(.59+rng()*.64)
+     const first=xyz.length
+     if(fine){
+      leaves.push(first/3)
+      tri(base,mid.clone().sub(edge),tip,leaf,light)
+      tri(base,tip,mid.clone().add(edge),leaf,light)
+     }else{
+      // Three overlapping lobes per shoot. Keep the tip and coverage of
+      // the detailed cluster without drawing a second face per lobe.
+      base.y+=length*.10
+      tri(base.clone().sub(edge),base.add(edge),tip,leaf,light)
+     }
+     // A shared normal around the shoot softens the tiny leaf highlights.
+     for(let k=first;k<xyz.length;k+=3)rounded.push(k,out.x*.46+dir.x*.43,.62+.36*i/count,out.z*.46+dir.z*.43)
+    }
+   }
+  }
+ }
+ if(kind==='banana'){
+  // A short layered pseudostem and broad blades with drooping, split
+  // margins. Both distances use the same crown height and leaf axes.
+  const stalk=new T.Color(variant?0x8b9842:0x909051)
+  const joint=new V(.08,2.13,.03)
+  limb(new V(0,-.32,0),joint,.155,.083,stalk)
+  const count=detail?10:6
+  for(let k=0;k<count;k++){
+   const a=k*2.4+variant*.42,dir=new V(Math.cos(a),0,Math.sin(a)),side=new V(-dir.z,0,dir.x)
+   const angle=.47+.8*(k%5)/4
+   const col=new T.Color(k===0?0x77782d:k%3?0x599024:0x78a332)
+   const mid=(t:number)=>joint.clone().addScaledVector(dir,(2.06-angle*.62)*t).addScaledVector(up,t*(angle*2.3-1.47*t))
+   const n=detail?7:2
+   for(let j=0;j<n;j++){
+    const t=j/n,u=(j+1)/n
+    const edge=(s:number,v:number)=>{
+     const w=Math.sin(v*Math.PI)**.52*.36
+     return mid(v).addScaledVector(side,w*s).addScaledVector(up,-w*.42)
+    }
+    const p=mid(t),q=mid(u)
+    for(const side of [-1,1]){
+     const cut=detail&&j>2&&j%3===0?.024:0
+     const l=edge(side,t+cut),r=edge(side,u)
+     if(j)tri(p,l,q,col,.8+.1*side)
+     if(j<n-1)tri(q,l,r,col,.85+.1*side)
+    }
+   }
+  }
+ }else if(palm){
+  const lean=(r()-.5)*3
+  const stem=(t:number)=>new V(lean*t*t,11*t,.34*Math.sin(t*4))
+  const skyline=kind==='skyline'
+  const segments=skyline?1:detail?9:3
+  for(let i=0;i<segments;i++)limb(stem(i/segments),stem((i+1)/segments),.24-.12*i/segments,.24-.12*(i+1)/segments,bark)
+  const top=stem(1)
+  const count=skyline?11:18
+  for(let i=0;i<count;i++){
+   const r=random(variant*71831+i*98321+97)
+   const a=i*2.4+r()*.41,dir=new V(Math.cos(a),0,Math.sin(a)),side=new V(-dir.z,0,dir.x)
+   const slope=i/count,len=(3.6+1.9*r())*(1-.36*slope)
+   const col=new T.Color().setHSL(.206+r()*.05,.65,.12+.14*slope+r()*.04)
+   const spine=(t:number)=>top.clone().addScaledVector(dir,len*t).addScaledVector(up,len*t*(.2+1.35*slope-t*.98))
+   if(skyline){
+    const mid=spine(.46),left=mid.clone().addScaledVector(side,.91),right=mid.clone().addScaledVector(side,-.91)
+    tri(top,left,right,col,.82);tri(right,left,spine(1),col)
+    continue
+   }
+   const steps=detail?26:5
+   // Join adjacent distant frond sections along the exact same edge.
+   // Disconnected leaflets turn into flashing holes at subpixel sizes.
+   const rim=(t:number,s:number)=>{
+    const w=.89*Math.sin(t*Math.PI)**.69
+    return spine(t).addScaledVector(side,s*w).addScaledVector(dir,w*.49).addScaledVector(up,-.78*w)
+   }
+   for(let j=0;j<steps;j++){
+    const t=j/steps,mid=spine(t),next=spine((j+1)/steps)
+    const width=.85*Math.sin((j+.5)*Math.PI/steps)**.63
+    for(const s of [-1,1]){
+     if(!detail){
+      const p=rim(t,s),q=rim((j+1)/steps,s)
+      if(j)tri(mid,next,p,col,.85)
+      if(j<steps-1)tri(next,q,p,col,.96)
+      continue
+     }
+     const tip=mid.clone().addScaledVector(side,s*width).addScaledVector(dir,.4).addScaledVector(up,-width*(.63+r()*.37))
+     const end=tip.clone().addScaledVector(next.clone().sub(mid),.55)
+     tri(mid,next,tip,col,.83+r()*.37);tri(next,tip,end,col)
+    }
+   }
+  }
+ }else if(kind==='tree'){
+  const seed=random(7281+variant*647)
+  const fork=new V(seed()-.5,2.75+seed()*1.7,seed()-.5)
+  const top=new V(seed()*1.5-.75,9+seed()*4.2,seed()-.5)
+  const foot=new V(0,1.23,0)
+  limb(new V(0,-1,0),foot,.44,.29,bark);limb(foot,fork,.29,.21,bark);limb(fork,top,.215,.053,bark)
+  crown(top,1.47,1.33)
+  if(detail)for(let i=0;i<5;i++){
+   const a=i*1.26+variant
+   limb(new V(Math.cos(a)*1.24,-.83,Math.sin(a)*1.24),foot,.16,.118,bark)
+  }
+  const count=8+variant%3
+  for(let i=0;i<count;i++){
+   const f=i/count,theta=i*2.4+seed()*.85
+   const rad=(2.45+2.6*seed())*(1-.63*f*f)
+   const start=fork.clone().lerp(top,f*.89)
+   const end=new V(Math.cos(theta)*rad,top.y*(.48+.49*f)+seed()*1.58,Math.sin(theta)*rad)
+   const elbow=start.clone().lerp(end,.57).addScaledVector(up,.19-seed()*.86)
+   elbow.x+=.46*Math.sin(theta);elbow.z-=.46*Math.cos(theta)
+   limb(start,elbow,.152-.064*f,.086,bark);limb(elbow,end,.089,.025,bark)
+   const w=1.27+seed()*1.03
+   crown(end,w,1.05+seed()*1.18)
+   const offset=seed()-.83
+   if(i%2===0){
+    const twig=elbow.clone().lerp(end,.44)
+    twig.x+=Math.sin(theta)*w*.86;twig.z-=Math.cos(theta)*w*.86;twig.y+=offset
+    limb(elbow,twig,.063,.017,bark)
+    crown(twig,w*.61,.67+w*.22)
+   }
+  }
+ }else if(kind==='hedge'||kind==='shoots'){
+  // Pruned tea has a continuous, rounded plucking table. A separate
+  // close-range batch grows curled leaf pairs from that same surface.
+  const point=(theta:number,t:number)=>{
+   const rr=(.99-.14*t*t+.047*Math.sin(theta*5+variant)+.054*Math.cos(theta*3))*Math.sqrt(1-Math.max(0,t)**2)
+   return new V(Math.cos(theta)*rr,.63+.57*t+.049*Math.sin(theta*4+variant)*(1-t),Math.sin(theta)*rr*.84)
+  }
+  if(kind==='hedge'){
+   const rings=[-1.52,-.39,.25,.77,1]
+   for(let i=0;i<12;i++)for(let j=0;j<rings.length-1;j++){
+    const a=tau*i/12,b=tau*(i+1)/12
+    const p=point(a,rings[j]),q=point(b,rings[j]),u=point(a,rings[j+1]),v=point(b,rings[j+1])
+    const first=xyz.length,shade=.45+.16*j+r()*.22
+    tri(p,u,q,leaf,shade)
+    if(j<rings.length-2)tri(q,u,v,leaf,shade)
+    for(let k=first;k<xyz.length;k+=3)rounded.push(k,xyz[k],Math.max(.14,(xyz[k+1]-.52)*2),xyz[k+2])
+   }
+  }else for(let i=0;i<92;i++){
+   const a=i*2.4,t=.12+.88*r(),root=point(a,t)
+   const dir=new V(Math.cos(a)*.06,.11,Math.sin(a)*.08)
+   const bud=root.clone().add(dir)
+   tri(root.clone().addScaledVector(dir,-.58),root.clone().add(new V(.012,-.04,0)),bud,bark)
+   for(let j=0;j<3;j++){
+    const angle=a+j*2.18+r()*.62,dx=Math.cos(angle),dz=Math.sin(angle)
+    const base=bud.clone().addScaledVector(dir,-.24*j),length=.109+.068*r()
+    const mid=base.clone().add(new V(dx*.34,.37,dz*.54).multiplyScalar(length))
+    const tip=base.clone().add(new V(dx*.66,.66-j*.25,dz).multiplyScalar(length))
+    const cross=new V(-dz*.17,-.05,dx*.29).multiplyScalar(length)
+    const first=xyz.length,shade=(1.64-.31*j)*(.59+.81*r())
+    leaves.push(first/3)
+    tri(base,mid.clone().sub(cross),tip,leaf,shade)
+    tri(base,tip,mid.add(cross),leaf,shade)
+    for(let k=first;k<xyz.length;k+=3)rounded.push(k,dx*.6,.86,dz*.6)
+   }
+  }
+ }else if(kind==='grass'||kind==='rice'){
+  const rice=kind==='rice'
+  for(let i=0;i<11;i++){
+   const a=r()*tau,v=new V(Math.cos(a),0,Math.sin(a))
+   const base=v.clone().multiplyScalar(r()*(rice?.16:.38))
+   const len=rice?.54+r()*.26:.19+r()*.38,lean=rice?.09+r()*.09:.08+r()*.33
+   const side=new V(-v.z,0,v.x).multiplyScalar(.009+r()*.017)
+   const mid=base.clone().addScaledVector(v,lean*.29).addScaledVector(up,len*.63)
+   const tip=base.clone().addScaledVector(v,lean).addScaledVector(up,len)
+   const c=new T.Color().setHSL(.198+.074*r(),.37+.28*r(),.143+.102*r())
+   const left=mid.clone().addScaledVector(side,-.64),right=mid.clone().addScaledVector(side,.64)
+   const first=xyz.length
+   tri(base,left,right,c,.81)
+   tri(left,tip,right,c,1.08)
+   for(let k=first;k<xyz.length;k+=3)rounded.push(k,v.x*.53,.8,v.z*.53)
+  }
+ }else if(kind==='flowers'){
+  for(let i=0;i<7;i++){
+   const foot=new V((r()-.5)*.61,0,(r()-.5)*.61)
+   const top=foot.clone().add(new V(r()*.24-.12,.37+r()*.39,r()*.24-.12))
+   tri(foot,top,foot.clone().add(new V(.014,0,.01)),leaf)
+   const petal=new T.Color([0xfff3ce,0xffc735,0xf49086][variant%3])
+   for(let j=0;j<5;j++){
+    const q=j*tau/5
+    const edge=(angle:number)=>top.clone().add(new V(.047*Math.cos(angle),.022,.047*Math.sin(angle)))
+    tri(top,edge(q-.53),edge(q+.53),petal,1.36)
+   }
+  }
+ }else{
+  crown(new V(0,.49,0),1.02,.78)
+  crown(new V(.52,.51,.34),.71,.62)
+ }
+ let g=new T.BufferGeometry()
+ g.setAttribute('position',new T.Float32BufferAttribute(xyz,3))
+ const short=kind==='grass'||kind==='rice'||kind==='flowers'
+ const bend=new Float32Array(xyz.length/3)
+ for(let i=0;i<bend.length;i++){
+  const y=Math.max(0,xyz[i*3+1])
+  bend[i]=short?y*y*.34:kind==='shoots'||kind==='hedge'?y*y*.043:Math.min(1,y*y/115)*(kind==='palm'?1.05:.68)
+ }
+ g.setAttribute('bend',new T.BufferAttribute(bend,1))
+ if(detail&&!short){
+  const uv=new Float32Array(bend.length*2)
+  for(const start of leaves)uv.set([.5,0,0,.5,.5,1,.5,0,.5,1,1,.5],start*2)
+  g.setAttribute('uv',new T.BufferAttribute(uv,2))
+ }
+ g.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+ g.computeVertexNormals()
+ const normals=g.getAttribute('normal')
+ for(let i=0;i<rounded.length;i+=4)normals.setXYZ(rounded[i]/3,rounded[i+1],rounded[i+2],rounded[i+3])
+ if(rounded.length){
+  const unindexed=g
+  g=mergeVertices(unindexed)
+  unindexed.dispose()
+ }
+ g.userData.lowPlant=short||kind==='hedge'||kind==='shoots'||kind==='vergeBush'
+ g.userData.kind=kind
+ shapes.set(key,g)
+ return g
+}
+
+// A city spawn can have no meadow in view until the far side of a flyover.
+// Compile with the same instance attributes and shadow settings as real grass.
+export function grassSamples(low:boolean){
+ return [verge,low?shortBlades:blades,shoots].map(material=>{
+  const mesh=new T.InstancedMesh(material===shoots?plant('shoots',true,0):plant('grass',false,0),material,1)
+  mesh.setColorAt(0,new T.Color())
+  mesh.layers.set(1);mesh.receiveShadow=true
+  return mesh
+ })
+}
+
+export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolean){
+ const r=random(ox*537+oz*7183)
+ const g=new T.Group(),m=new T.Matrix4(),q=new T.Quaternion(),v=new V()
+ const trunks=new Barriers();g.userData.barriers=trunks
+ const sets=new Map<T.BufferGeometry,{matrices:T.Matrix4[],tints:T.Color[]}>()
+ function add(kind:string,x:number,z:number,y:number,size:number,angle:number,ratio=1,height=size){
+  if(!detail&&(kind==="tree"||kind==="palm"))trunks.add(x,z,x,z,kind==="tree"?.31:.19)
+  const geo=plant(kind,detail,Math.abs(Math.floor(x+z))%(kind==='tree'?4:kind==='flowers'?3:2))
+  let set=sets.get(geo)
+  if(!set){set={matrices:[],tints:[]};sets.set(geo,set)}
+  q.setFromAxisAngle(up,angle)
+  m.compose(v.set(x-ox,y,z-oz),q,new V(size*ratio,height,size*(.86+Math.abs(Math.sin(x))*.28)))
+  set.matrices.push(m.clone())
+  const shade=.7+.4*Math.abs(Math.sin(z*7))
+  set.tints.push(new T.Color(shade,shade,shade*.87))
+ }
+ const mapped=atlas.trees?.[Math.floor(ox/128)+'_'+Math.floor(oz/128)]??[]
+ // Palai forecourt. The palms and flowering borders flank the steps
+ // in the street photograph. Their precise positions are estimates.
+ if(Math.abs(ox-74636)<150&&Math.abs(oz-32425)<150){
+  for(const side of [-1,1])for(let i=0;i<12;i++){
+   const d=1.6+i*.61,u=side*(6.95+i*.25)
+   const x=74635.75+.289*u-.957*d,z=32424.65+.957*u+.289*d
+   if(x<ox||x>=ox+128||z<oz||z>=oz+128||atlas.blocked(x,z)||atlas.road(x,z).edge<1)continue
+   const y=atlas.surface(x,z)-.22
+   add('bush',x,z,y,1.18+.19*Math.cos(i),i)
+   if(detail)add('flowers',x,z,y+.38,1.6,i)
+   if(i===9)add('palm',x,z,y,1.17+.14*side,i)
+  }
+ }
+ // The Palai college photograph shows low flowering beds beyond the
+ // entrance canopy. Follow the mapped wall and leave a clear door approach.
+ if(Math.abs(ox-79652)<150&&Math.abs(oz-30253)<150){
+  for(const side of [-1,1])for(let k=0;k<9;k++){
+   const u=side*(3.45+k*.65),d=6.55+.13*(k-4)**2
+   const x=79652.25+.982*u-.188*d,z=30246.45+.188*u+.982*d
+   if(x<ox||x>=ox+128||z<oz||z>=oz+128||atlas.blocked(x,z)||atlas.water(x,z)||atlas.road(x,z).edge<1.35)continue
+   const y=atlas.surface(x,z)-.18
+   add('bush',x,z,y,.81+.14*Math.cos(k),k)
+   if(detail)add('flowers',x,z,y+.27,1.43,k)
+  }
+ }
+ // Research Square, Amal Jyothi. The photograph shows bushes either
+ // side of the covered entry and tall trees towards the ends of the wings.
+ if(Math.abs(ox-90323)<155&&Math.abs(oz-52242)<155){
+  for(const side of [-1,1])for(let j=0;j<=9;j++){
+   const u=side*(4.6+j*.87),d=3.8+Math.sin(j*.39)*1.2
+   const x=90322.65+.806*u-.591*d,z=52242.55-.591*u-.806*d
+   if(x<ox||x>=ox+128||z<oz||z>=oz+128||atlas.blocked(x,z)||atlas.water(x,z)||atlas.road(x,z).edge<1.25)continue
+   const y=atlas.surface(x,z)-.21
+   if(j===9){
+    if(!mapped.some(([X,Z])=>Math.hypot(X-x,Z-z)<4))add('tree',x,z,y,.93,j,1,1.32)
+   }else{
+    add('bush',x,z,y,.82+.17*Math.sin(j),j)
+    if(detail)add('flowers',x,z,y+.39,1.12,j)
+   }
+  }
+ }
+ for(const [x,z,kind,height] of mapped){
+  if(atlas.road(x,z).edge<.85||atlas.blocked(x,z)||atlas.water(x,z))continue
+  const observed=height||atlas.satellite?.canopy(x,z)
+  add(kind,x,z,atlas.surface(x,z)-.5,1,variation(x,z)*tau,1,observed?clamp(observed/12,.38,2.3):1)
+ }
+ // Orchard rows are aligned to the world grid across streaming boundaries.
+ for(let i=4;i<128;i+=8)for(let j=4;j<128;j+=8){
+  const x=ox+i+variation(ox+i,oz+j)*1.8,z=oz+j+variation(oz+j,ox+i)*1.8
+  const use=atlas.landuse(x,z)
+  if(!['palm','rubber'].includes(use)||atlas.road(x,z).edge<2||atlas.water(x,z)||atlas.blocked(x,z))continue
+  const kind=use==='rubber'?'tree':'palm'
+  const scale=.88*(.85+.31*variation(x,z)),canopy=atlas.satellite?.canopy(x,z)
+  add(kind,x,z,atlas.surface(x,z)-.42,scale,variation(z,x)*tau,1,canopy&&canopy>=4?clamp(canopy/12,.4,2.3):scale)
+ }
+ // Rows retain the same origin across 128 m tiles. The crop is mapped,
+ // but the row direction and spacing are estimates. Fast mode thins rows.
+ for(const crop of ['banana','coffee']){
+  if(!atlas.hasPlot?.(ox,oz,crop))continue
+  const banana=crop==='banana',step=(banana?2:2.5)*(low?2:1),stride=(banana?3:2.5)*(low?2:1)
+  let count=0
+  for(let X=Math.ceil(ox/step)*step;X<ox+128;X+=step)
+   for(let Z=Math.ceil(oz/stride)*stride;Z<oz+128;Z+=stride){
+    if(++count%128===0)yield
+    if(atlas.landuse(X,Z)!==crop||atlas.road(X,Z).edge<2||atlas.water(X,Z)||atlas.blocked(X,Z))continue
+    const scale=(banana?1:1.36)*(.85+.31*variation(X,Z))
+    add(banana?'banana':'bush',X,Z,atlas.surface(X,Z)-.24,scale,variation(Z,X)*tau)
+   }
+ }
+ // The strongest height near a candidate better locates the crown than
+ // a random point at its edge. Keep the same budget and cell ownership
+ // on both detail levels. Mapped trees and plantations were placed above.
+ const occupied=new Uint8Array(32*32),peaks=atlas.satellite?.crowns?.(ox,oz)??[]
+ for(let i=0;i<=(low?98:156);i++){
+  if(i%64===63)yield
+  let x=ox+128*r(),z=oz+128*r()
+  const choice=r(),size=.65+r()*.65,theta=r()*tau
+  const peak=peaks[i]
+  if(peak){x=peak.x;z=peak.z}
+  let canopy=peak?.height??atlas.satellite?.canopy(x,z),cell=-1
+  if(canopy!==undefined){
+   if(canopy<2)continue
+   const u=Math.floor((x-ox)/4),v=Math.floor((z-oz)/4)
+   let a=u,b=v
+   if(!peak&&canopy>=4){
+    for(let col=Math.max(0,u-1);col<=Math.min(31,u+1);col++)
+     for(let row=Math.max(0,v-1);row<=Math.min(31,v+1);row++){
+      if(col===u&&row===v)continue
+      const y=atlas.satellite.canopy(ox+4*col+2,oz+4*row+2)
+      if(y!==undefined&&y>canopy){canopy=y;a=col;b=row}
+     }
+    x+=4*(a-u);z+=4*(b-v)
+   }
+   cell=a+32*b
+   if(occupied[cell])continue
+  }
+  const edge=atlas.road(x,z).edge
+  if(edge<1.9||atlas.water(x,z))continue
+  const use=atlas.landuse(x,z)
+  if(atlas.blocked(x,z)||!['','u','f','scrub'].includes(use)||mapped.some(([a,b])=>(a-x)**2+(b-z)**2<20))continue
+  const forest=use==='f'
+  // Mapped trees take priority. For infill, vary density with measured
+  // vegetation, especially coconut gardens inside residential polygons.
+  const pixel=canopy===undefined?atlas.satellite?.sample(x,z):undefined
+  const green=pixel?clamp((pixel.ndvi-.22)/.5,0,1):undefined
+  const density=canopy!==undefined?(forest?.92:use==='u'?.52:.73):
+   forest?.46+.54*(green??1):use==='u'?.025+.33*(green??.1):.13+.52*(green??.4)
+  if(!peak&&choice<1-density)continue
+  const y=atlas.surface(x,z)
+  const short=canopy!==undefined?canopy<4:choice>.82&&use!=='u'
+  // Tall, connected crowns in a town should not all become coconut
+  // palms. Use the surrounding height cells as a crown-width estimate.
+  // Keep isolated peaks slender and retain the existing broadleaf budget.
+  let broad=false
+  if(use==='u'&&y<110&&canopy!==undefined&&canopy>=7&&i<=39&&edge>=4.7){
+   const threshold=canopy*.67
+   const high=(u:number,v:number)=>Number((atlas.satellite.canopy(u,v)??0)>=threshold)
+   broad=high(x-4,z)+high(x+4,z)+high(x,z-4)+high(x,z+4)>=3
+  }
+  const kind=use==='scrub'||edge<(peak?2.7:4)||short?'bush':!broad&&y<110&&(peak||choice<.72||use==='u')?'palm':'tree'
+  if(kind==='tree'&&(i>(forest?86:39)||edge<4.7))continue
+  if(kind==='bush'&&i>94)continue
+  const scale=size*(kind==='bush'?1.35:.96)
+  const height=canopy!==undefined&&kind!=='bush'?clamp((canopy+.65)/12,.4,2.4):scale
+  if(cell>=0)occupied[cell]=1
+  add(kind,x,z,y-(kind==='bush'?.36:.75),scale,theta,1,height)
+ }
+ if(detail){
+  // Sample both verges in metres along each mapped segment. A common seed
+  // for each segment preserves plant positions as the next block streams in.
+  const roads=new Set<Segment>()
+  for(let i=-32;i<=160;i+=32)for(let j=-32;j<=160;j+=32)
+   for(const s of atlas.at(ox+i,oz+j).roads)if(!(s.road[2]&12))roads.add(s)
+  for(const s of roads){
+   const rng=random(s.road[4]^Math.round(s.x*10)^Math.round(s.z*10))
+   for(let t=0;t<s.length;t+=low?1.3:.58)for(const sign of [-1,1]){
+    if(sign===-1&&t%32<(low?1.3:.58))yield
+    const along=Math.min(s.length,t+rng()*.38),gap=.83+rng()*1.46
+    const side=sign*(roadWidth(s.road,s.index,along/s.length)*.5+gap)
+    const x=s.x+s.dx*along-s.dz*side,z=s.z+s.dz*along+s.dx*side
+    const n=rng(),theta=rng()*tau
+    if(x<ox||x>=ox+128||z<oz||z>=oz+128)continue
+    const use=atlas.landuse(x,z)
+    if(use==='yard'||use==='pitch'||use==='u'||atlas.road(x,z).edge<.69||atlas.water(x,z)||atlas.blocked(x,z))continue
+    const y=atlas.surface(x,z)-.21
+    const bloom=Math.sin(x*.45+Math.sin(z*.8))+Math.sin(z*.32)>.34
+    if(bloom&&n<.72)add('flowers',x,z,y,.83+n*.68,theta)
+    if(gap>1.7&&n<.38)add('vergeBush',x,z,y-.11,.42+n*1.7,theta)
+    add('grass',x,z,y,.9+n*.82,theta)
+   }
+  }
+  // Plant staggered contour rows on cultivated upland plots.
+  for(let i=0;i<128;i+=low?6:4)for(let j=0;j<128;j+=low?5:3){
+   if(j===0&&i%16===0)yield
+   const x=ox+i,z=oz+j+Math.sin(x*.065)*2
+   const use=atlas.landuse(x,z)
+   if(use!=='t'||atlas.road(x,z).edge<(low?3.4:2.4)||atlas.blocked(x,z)||atlas.water(x,z))continue
+   const y=atlas.surface(x,z)-.31,size=1+.14*r(),angle=.12*Math.cos(x*.065),ratio=low?2.5:1.78
+   add('hedge',x,z,y,size,angle,ratio)
+   add('shoots',x,z,y,size,angle,ratio)
+  }
+  for(let i=0;i<(low?540:1640);i++){
+   if(i%96===95)yield
+   const x=ox+128*r(),z=oz+128*r(),edge=atlas.road(x,z).edge
+   if(edge<1.05||edge>8&&i%2!==0||atlas.water(x,z)||atlas.blocked(x,z)||['u','e','yard','pitch'].includes(atlas.landuse(x,z)))continue
+   const y=atlas.surface(x,z)
+   if(edge<5&&r()<.22)add('flowers',x,z,y-.2,.87+r()*.51,r()*tau)
+   for(let k=0;k<(low?1:2);k++)add('grass',x+r()*.7,z+r()*.6,y-.23,.6+r()*.85,r()*tau)
+  }
+ }
+ for(const [geo,set] of sets){
+  const tips=geo.userData.kind==='shoots'
+  const mat=tips?shoots:geo.userData.lowPlant?verge:detail?nearTree:farTree
+  const mesh=new T.InstancedMesh(geo,mat,set.matrices.length)
+  set.matrices.forEach((m,i)=>{mesh.setMatrixAt(i,m);mesh.setColorAt(i,set.tints[i])})
+  mesh.castShadow=detail&&!low&&!geo.userData.lowPlant;mesh.receiveShadow=detail
+  if(geo.userData.lowPlant)mesh.layers.set(1)
+  // Compact both levels before submission. Exclude the middle of the
+  // coarse ring where the detailed model completely covers it.
+  const range=low?.66:1
+  mesh.userData.radius=tips?31:detail?geo.userData.lowPlant?90:fadeEnd*range+13:reach.value+13
+  mesh.userData.inner=detail?0:Math.max(0,fadeStart*range-13)
+  // Track the last compacted order so a tiny camera turn does not cause
+  // a full matrix and colour upload for every unchanged batch.
+  mesh.userData.source={...set,indices:Uint32Array.from(set.matrices,(_,i)=>i)}
+  g.add(mesh)
+ }
+ g.position.set(ox,0,oz)
+ g.userData.detail=detail
+ return g
+}
+
+
+const bounds=new T.Sphere()
+export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.Frustum){
+ const ox=x-g.userData.x,oz=z-g.userData.z
+ for(const mesh of g.children){
+  if(!(mesh instanceof T.InstancedMesh)||!mesh.userData.source)continue
+  const {matrices,tints,indices}=mesh.userData.source
+  // Compute the full bounds once, before compacting the instance buffer.
+  // Three must still be able to rediscover instances when the camera turns.
+  if(!mesh.boundingSphere){
+   mesh.computeBoundingSphere()
+   mesh.boundingSphere!.radius+=3
+  }
+  const shape=mesh.geometry.boundingSphere!
+  const cull=view&&!mesh.castShadow
+  const outer=mesh.userData.radius**2,inner=mesh.userData.inner**2
+  let count=0,dirty=false
+  for(let i=0;i<matrices.length;i++){
+   const m=matrices[i],v=m.elements
+   const d=(v[12]-ox)**2+(v[14]-oz)**2
+   if(d>outer||d<inner)continue
+   if(cull){
+    bounds.copy(shape).applyMatrix4(m)
+    bounds.center.add(g.position)
+    // Margin for wind, the distance fade, and camera movement between checks.
+    bounds.radius+=mesh.geometry.userData.lowPlant?6:12
+     if(!view.intersectsSphere(bounds)&&(mesh.geometry.userData.lowPlant||!mirror?.intersectsSphere(bounds)))continue
+   }
+   if(indices[count]!==i){
+    indices[count]=i;dirty=true
+    mesh.setMatrixAt(count,m);mesh.setColorAt(count,tints[i])
+   }
+   count++
+  }
+  mesh.count=count;mesh.visible=count>0
+  if(dirty){
+   mesh.instanceMatrix.needsUpdate=true
+   if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true
+  }
+ }
+}
+
+// The distant forest is a continuous, world-aligned canopy. Its small-scale
+// relief comes from a 3D scalar field even where triangles are several metres
+// across. Overlapping samples at tile boundaries keep lighting continuous.
+const distantMaterial=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+const farLimit=reach.mul(7)
+const groundDistance=positionLocal.xz.add(modelPosition.xz).sub(viewer.xz).length()
+const forestCoverage=smoothstep(reach.mul(.5),reach.mul(.88),groundDistance)
+ .mul(smoothstep(farLimit.mul(.7),farLimit,groundDistance).oneMinus())
+// Sink the forest surface under the hillside at both edges. A screen-space
+// discard produces a conspicuous repeating dot pattern after upscaling.
+distantMaterial.positionNode=positionLocal.sub(vec3(0,forestCoverage.oneMinus().mul(31),0))
+distantMaterial.maskNode=attribute("density","float").greaterThan(.29)
+const canopyNoise=texture3D(field,positionLocal.mul(.012)).r
+ .add(texture3D(field,positionLocal.mul(.051)).r.mul(.64))
+distantMaterial.colorNode=vec3(canopyNoise.mul(.87).add(.15))
+distantMaterial.aoNode=canopyNoise.mul(.22).add(.55)
+distantMaterial.roughnessNode=float(.99).sub(canopyNoise.mul(.1)).sub(plantWetness.mul(.16))
+function variation(i:number,j:number){
+ let n=Math.imul(i,1597334677)^Math.imul(j,3812015801)
+ n=Math.imul(n^(n>>>16),0x21f0aaad)
+ return ((n^(n>>>15))>>>0)/4294967296
+}
+export function woods(atlas:Atlas,ox:number,oz:number,low:boolean){
+ const group=new T.Group(),n=low?24:48,spacing=512/n
+ const points:number[]=[],colors:number[]=[],cover:number[]=[],indices:number[]=[]
+ const palms:T.Matrix4[]=[]
+ const stride=low?2:3
+ for(let i=0;i<=n;i++)for(let j=0;j<=n;j++){
+  const x=ox+i*spacing,z=oz+j*spacing
+  const noise=variation(x,z),h=atlas.height(x,z)
+  const use=atlas.coverCode(x,z)
+  // WorldCover also maps coconut groves on the low coastal plain. Dropping
+  // every forest below 6 m left the horizon bare beyond the last palm.
+  const pixel=atlas.satellite?.sample(x,z)
+  const measured=atlas.satellite?.canopy(x,z)
+  const dense=(measured===undefined?use===10&&(pixel?.ndvi??1)>.23:measured>=4&&use!==80)&&!['yard','pitch'].includes(atlas.landuse(x,z))
+  const upland=clamp((h-4)/21,0,1)
+  const crown=6.8+noise*7.1+2.4*Math.sin(x*.17+Math.cos(z*.083))
+  // Limit lowland canopy height where individual palm crowns are drawn.
+  const height=measured===undefined?crown:clamp(measured,0,28)
+  const y=h+(dense?2+noise*2.4+upland*(height-2-noise*2.4):-3.7)
+  if(dense&&upland<1&&i<n&&j<n&&i%stride===0&&j%stride===0){
+   const px=(i+noise*stride)*spacing,pz=(j+variation(z,x)*stride)*spacing
+   const tree=atlas.satellite?.canopy(ox+px,oz+pz)
+   const X=ox+px,Z=oz+pz
+   if((tree===undefined?atlas.coverCode(X,Z)===10:tree>=5)&&atlas.coverCode(X,Z)!==80&&
+      !atlas.water(X,Z)&&!atlas.blocked(X,Z)&&!['yard','pitch'].includes(atlas.landuse(X,Z))&&atlas.road(X,Z).edge>1.9){
+    const m=new T.Matrix4().makeRotationY(noise*tau)
+    m.scale(new V(1.12,tree===undefined?.73+.57*variation(x+17,z):clamp(tree/12,.45,2.25),1.1))
+    m.setPosition(px,atlas.height(ox+px,oz+pz)-.46,pz)
+    palms.push(m)
+   }
+  }
+  points.push(i*spacing,y,j*spacing)
+  const light=.55+noise*.44+variation(z,x)*.37
+  colors.push((.018+(pixel?.r??.04)*.26)*light,(.038+(pixel?.g??.08)*.59)*light,(.019+(pixel?.b??.04)*.31)*light)
+  cover.push(dense?1:0)
+  const k=i*(n+1)+j
+  if(i*j&&(cover[k]||cover[k-1]||cover[k-n-1]||cover[k-n-2])){
+   indices.push(k-n-2,k-n-1,k,k-n-2,k,k-1)
+  }
+ }
+ if(indices.length){
+  const geo=new T.BufferGeometry()
+  geo.setAttribute('position',new T.Float32BufferAttribute(points,3))
+  geo.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+  geo.setAttribute('density',new T.Float32BufferAttribute(cover,1))
+  geo.setIndex(indices);geo.computeVertexNormals()
+  group.add(new T.Mesh(geo,distantMaterial))
+ }
+ if(palms.length){
+  const mesh=new T.InstancedMesh(plant('skyline',false,1),skylineTree,palms.length)
+  palms.forEach((m,i)=>mesh.setMatrixAt(i,m))
+  group.add(mesh)
+ }
+ return group
+}
+
+// Clump geometry is shared. Only the 16 m squares near the driver carry
+// individual blades, so the cost stays bounded for long drives.
+export function meadow(atlas:Atlas,ox:number,oz:number,low:boolean){
+ const g=new T.Group(),r=random(ox*53+oz*385+47),transform=new T.Object3D()
+ const n=low?98:250
+ const meshes=['grass','rice'].map(k=>new T.InstancedMesh(plant(k,false,0),low?shortBlades:blades,n))
+ for(const mesh of meshes)mesh.count=0
+ for(let i=0;i<n;i++){
+  const x=ox+r()*16,z=oz+r()*16
+  const use=atlas.landuse(x,z)
+  if(use==='yard'||use==='pitch'||use==='e'||use==='u'||use==='t'||use==='wetland'||atlas.road(x,z).edge<1.25||atlas.blocked(x,z)||atlas.water(x,z))continue
+  const h=atlas.surface(x,z),rice=paddy(use,h)
+  const height=rice?1.4+.25*r():.63+.18*Math.sin(x*.58+z*.35)+r()*.37
+  if(rice){
+   const u=x+z*.24,v=z-x*.24
+   if(Math.abs(u-43*(Math.floor(u/43)+.5))<1.2||Math.abs(v-68*(Math.floor(v/68)+.5))<1.2)continue
+   const row=Math.round(u*1.91)/1.91
+   transform.position.set(row-z*.24-ox,h-.33,z-oz)
+  }else transform.position.set(x-ox,h-.22,z-oz)
+  transform.rotation.set(0,r()*tau,0);transform.scale.set(rice?.6:1.25,height,rice?1:1.25);transform.updateMatrix()
+  const mesh=meshes[rice?1:0],count=mesh.count++
+  mesh.setMatrixAt(count,transform.matrix)
+  const light=.72+r()*.51
+  mesh.setColorAt(count,new T.Color(light*(rice?1.51:.93),light*(rice?1.66:1.05),light*.87))
+ }
+ for(const mesh of meshes)if(mesh.count){mesh.layers.set(1);mesh.receiveShadow=true;g.add(mesh)}
+ return g
+}

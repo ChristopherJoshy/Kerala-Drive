@@ -1,0 +1,18 @@
+frontend/node_modules/
+frontend/dist/
+frontend/baked/
+frontend/public/kerala-*.pak
+backend/.venv/
+backend/data/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.ppk
+.vercel/
+car  models/

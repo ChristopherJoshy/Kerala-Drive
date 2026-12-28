@@ -1,0 +1,37 @@
+{
+  "name": "frontend",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "bake": "node --experimental-strip-types bake.mjs",
+    "textures": "node textures.mjs",
+    "validate:bake": "node --experimental-strip-types validate-bake.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^6.0.0",
+    "@fontsource/manrope": "^6.0.0",
+    "@fontsource/noto-sans-malayalam": "^6.0.0",
+    "polygon-clipping": "^0.15.7",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "@types/three": "^0.188.0",
+    "basis_universal": "^1.16.4-1",
+    "draco3dgltf": "^1.5.9",
+    "meshoptimizer": "^1.0.1",
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "type": "module"
+}
