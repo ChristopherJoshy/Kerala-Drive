@@ -26,7 +26,9 @@ In settings you can switch between petrol, turbo and electric powertrains, recor
 
 The Vercel project root is `frontend`. Its [vercel.json](frontend/vercel.json) installs the locked dependencies and builds the Vite client with cross-origin isolation. Use Node.js 24. The Go process, spatial packs, generated archives and local credentials stay outside Vercel.
 
-For a separate frontend deployment, set `VITE_GAME_ORIGIN` in Vercel before building. Use the public HTTPS origin serving the game data, with no path or trailing slash. On the game server set `KERALA_FRONTEND_ORIGIN` to the exact production HTTPS origin assigned by Vercel. The server permits its own host by default and rejects wildcards. Same-origin hosting requires neither variable.
+The Vercel build command in `frontend/vercel.json` already sets `VITE_GAME_ORIGIN=https://13.233.150.90`. No Vercel environment variable setup is needed. If the VPS address changes, update the command and redeploy. Local `npm run build` still uses the current host by default.
+
+On the game server set `KERALA_FRONTEND_ORIGIN` to the exact production HTTPS origin assigned by Vercel. The server permits its own host by default and rejects wildcards.
 
 On the VPS, run `sudo systemctl edit kerala-drive` and add the following lines, replacing the example URL with the deployed frontend origin.
 
