@@ -39,6 +39,7 @@ export class Driver {
   if(walk){
    this.a+=input.turn*step*2.4
    this.speed=damp(v,(input.gas-input.brake)*(input.boost?6.8:3.2),14)
+   this.spin=(this.spin+this.speed*step*4.85)%(2*Math.PI)
    this.side=this.yaw=this.roll=this.pitch=0
   }else{
    // A held pedal must first arrest forward motion. Releasing and pressing

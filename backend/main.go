@@ -43,12 +43,14 @@ type State struct {
 	Yaw   float64 `json:"yaw,omitempty"`
 }
 type Peer struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	stamp int64
 	State
 }
 type client struct {
 	Peer
+	trafficClient
 	token               string
 	conn                *websocket.Conn
 	out                 chan []byte
@@ -62,6 +64,7 @@ type client struct {
 }
 type world struct {
 	sync.Mutex
+	trafficWorld
 	origins []string
 	members map[string]*client
 	queue   []*client
@@ -141,6 +144,7 @@ func (w *world) join(conn *websocket.Conn, token, name string, now time.Time) *c
 	return c
 }
 func (w *world) leave(c *client, now time.Time, intent bool) {
+	c.trafficClient = trafficClient{}
 	c.conn = nil
 	c.ready = false
 	if c.active && !intent {
@@ -176,13 +180,20 @@ func modelIndex(name string) int {
 // Each snapshot is independently decodable after packet loss or rejoining.
 // The six raw ID bytes expand back to the existing eight-character chat ID.
 func snapshot(now time.Time, online int, peers []Peer) []byte {
-	buf := make([]byte, 8+28*len(peers))
-	buf[0], buf[1] = 1, byte(len(peers))
+	return motionSnapshot(now, online, peers, false)
+}
+func motionSnapshot(now time.Time, online int, peers []Peer, timed bool) []byte {
+	stride, version := 28, byte(1)
+	if timed {
+		stride, version = 30, 2
+	}
+	buf := make([]byte, 8+stride*len(peers))
+	buf[0], buf[1] = version, byte(len(peers))
 	le := binary.LittleEndian
 	le.PutUint16(buf[2:], uint16(online))
 	le.PutUint32(buf[4:], uint32(now.UnixMilli()))
 	for i, p := range peers {
-		r := buf[8+28*i:]
+		r := buf[8+stride*i:]
 		base64.RawURLEncoding.Decode(r[:6], []byte(p.ID))
 		r[6] = byte(modelIndex(p.Model))
 		le.PutUint32(r[7:], uint32(int32(math.Round(p.X*100))))
@@ -195,6 +206,9 @@ func snapshot(now time.Time, online int, peers []Peer) []byte {
 		r[23] = byte(int8(math.Round(p.Roll * 100)))
 		le.PutUint16(r[24:], uint16(int16(math.Round(math.Remainder(p.Spin, 2*math.Pi)*10000))))
 		le.PutUint16(r[26:], uint16(int16(math.Round(p.Yaw*1000))))
+		if timed {
+			le.PutUint16(r[28:], uint16(min(65535, max(0, now.UnixMilli()-p.stamp))))
+		}
 	}
 	return buf
 }
@@ -216,6 +230,7 @@ func (w *world) frame(now time.Time) {
 			}
 		}
 	}
+	w.shareTraffic(now, grid)
 	for cell, list := range grid {
 		for _, c := range list {
 			var near []*client
@@ -258,7 +273,7 @@ func (w *world) frame(now time.Time) {
 					}
 				}
 				select {
-				case c.out <- snapshot(now, count, peers):
+				case c.out <- motionSnapshot(now, count, peers, c.trafficEnabled):
 				default:
 				}
 			} else {
@@ -269,10 +284,15 @@ func (w *world) frame(now time.Time) {
 }
 
 type message struct {
-	Type  string `json:"type"`
-	Name  string `json:"name"`
-	Token string `json:"token"`
-	Data  string `json:"data"`
+	Stamp   int64         `json:"stamp"`
+	Traffic []trafficPose `json:"traffic"`
+	Retired []string      `json:"retired"`
+	Seq     uint32        `json:"seq"`
+	Ride    string        `json:"ride"`
+	Type    string        `json:"type"`
+	Name    string        `json:"name"`
+	Token   string        `json:"token"`
+	Data    string        `json:"data"`
 	State
 }
 
@@ -283,6 +303,18 @@ func (w *world) receive(c *client, m message) {
 		return
 	}
 	switch m.Type {
+	case "listeners":
+		w.listeners(c, time.Now())
+	case "clock":
+		now := time.Now()
+		if now.Sub(c.lastClock) >= 250*time.Millisecond {
+			c.lastClock = now
+			send(c, map[string]any{"type": "clock", "seq": m.Seq, "stamp": now.UnixMilli()})
+		}
+	case "hail", "board", "impact":
+		w.trafficAction(c, m, time.Now())
+	case "traffic":
+		w.acceptTraffic(c, m, time.Now())
 	case "rename":
 		if validName(m.Name) {
 			c.Name = m.Name
@@ -316,6 +348,12 @@ func (w *world) receive(c *client, m message) {
 		}
 		c.State = m.State
 		c.ready = true
+		c.moved = time.Now()
+		c.stamp = sampleTime(c.moved, m.Stamp)
+		c.riding = ""
+		if car := w.fleet[m.Ride]; car != nil && car.rangeSq(c) < 20*20 && math.Abs(car.Y-c.Y) < 3 && (car.Kind == c.Model || car.Kind == "ksrtc" && c.Model == "bus" || car.Kind == "auto" && c.Model == "taxi") {
+			c.riding = m.Ride
+		}
 	case "mute":
 		if len(m.Data) == 8 && len(c.muted) < capacity {
 			c.muted[m.Data] = true
@@ -323,32 +361,7 @@ func (w *world) receive(c *client, m message) {
 	case "unmute":
 		delete(c.muted, m.Data)
 	case "voice", "say":
-		if !c.ready || len(m.Data) == 0 {
-			return
-		}
-		wait := 40 * time.Millisecond
-		last := &c.lastVoice
-		if m.Type == "say" {
-			wait = 400 * time.Millisecond
-			last = &c.lastText
-			if len(m.Data) > 300 {
-				return
-			}
-		} else {
-			raw, err := base64.StdEncoding.DecodeString(m.Data)
-			if err != nil || len(raw) > 4096 {
-				return
-			}
-		}
-		if time.Since(*last) < wait {
-			return
-		}
-		*last = time.Now()
-		for _, e := range w.members {
-			if e != c && e.active && e.ready && e.conn != nil && !e.muted[c.ID] && dist(c, e) < 625 {
-				send(e, map[string]any{"type": m.Type, "id": c.ID, "name": c.Name, "data": m.Data, "gain": 1 - math.Sqrt(dist(c, e))/25})
-			}
-		}
+		w.relayConversation(c, m, time.Now())
 	}
 }
 
@@ -383,7 +396,8 @@ func (w *world) socket(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.Lock()
 	c := w.join(conn, m.Token, m.Name, time.Now())
-	c.binary = m.Data == "motion-v1"
+	c.trafficEnabled = m.Data == "motion-v2"
+	c.binary = m.Data == "motion-v1" || c.trafficEnabled
 	out := c.out
 	w.Unlock()
 	go func() {
@@ -404,7 +418,7 @@ func (w *world) socket(rw http.ResponseWriter, r *http.Request) {
 			case b := <-out:
 				writing, stop := context.WithTimeout(ctx, 5*time.Second)
 				kind := websocket.MessageText
-				if len(b) > 0 && b[0] == 1 {
+				if len(b) > 0 && (b[0] == 1 || b[0] == 2) {
 					kind = websocket.MessageBinary
 				}
 				err := conn.Write(writing, kind, b)

@@ -11,6 +11,9 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {type Mode,Driver} from './drive'
 import {signalPhase,project,clamp,type Road,type Point,dist} from './map'
 import {type Scenery} from './scenery'
+import {MotionTrack,type Peer} from './snapshot'
+import {worldClock} from './clock'
+import {download} from './downloads'
 const templates=new Map<string,T.Group>()
 const requests=new Map<string,Promise<void>>()
 const retryAt=new Map<string,number>()
@@ -40,7 +43,10 @@ function lights(group:T.Group,id:string,width:number,length:number){
 }
 export function loadModel(key:string){
  const id=key.replace('-lod','')
- if(!requests.has(key))requests.set(key,loader.loadAsync('/'+key+'.glb').then(({scene})=>{
+ const pending=requests.get(key)
+ if(pending)return pending
+ const job=download()
+ requests.set(key,loader.loadAsync('/'+key+'.glb',job.progress).then(({scene})=>{
   scene.rotation.y=id==='bus'?Math.PI/2:id==='coast'?-Math.PI/2:id==='gt'?0:Math.PI
   const box=new T.Box3().setFromObject(scene)
   const size=box.getSize(new T.Vector3())
@@ -116,7 +122,7 @@ export function loadModel(key:string){
   requests.delete(key)
   retryAt.set(key,performance.now()+10000)
   throw error
- }))
+ }).finally(job.finish))
  return requests.get(key)!
 }
 // Never block a frame or attach a late download to a player who switched
@@ -243,11 +249,102 @@ function animateWheels(car:T.Object3D,steer:number,spin:number,braking?:boolean)
   brakeLight.emissiveIntensity=braking?3:.5
  }
 }
-export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number}
+export type TrafficPose={id:string,kind:string,owner:string,x:number,y:number,z:number,a:number,v:number,road:number,dir:number,wait?:number,sign?:string,stamp:number,horn?:number}
+export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number,uid?:string,sent?:number,horn?:number,remote?:{motion:MotionTrack,pos:Peer}}
 export class Traffic {
  cars:NPC[]=[]
  distant=new DistantTraffic()
  private parked=new Map<string,T.Group[]>()
+ private serial=0
+ private seq=0
+ shared=false
+ private retired=new Set<string>()
+ publish(self:string){
+  const seq=++this.seq
+  const traffic=[]
+  for(const c of this.cars){
+   if(c.remote||!c.initialized)continue
+   c.uid??=self+'-'+(++this.serial).toString(16).padStart(8,'0')
+   c.sent??=seq
+   traffic.push({id:c.uid,kind:c.label==='KSRTC Fast Passenger'?'ksrtc':c.id,
+    x:+c.x.toFixed(2),z:+c.z.toFixed(2),y:+(c.y??0).toFixed(2),a:+c.a.toFixed(4),v:+c.velocity.toFixed(2),
+    road:c.track[4],dir:c.dir,wait:+c.wait.toFixed(2),sign:c.vehicle.userData.destination,horn:c.horn})
+  }
+  return {type:'traffic',seq,traffic,retired:[...this.retired]}
+ }
+ // Recover the actual mapped lane from the world-space position. Local
+ // array indices are unreliable across streamed map tile boundaries.
+ private locate(p:TrafficPose){
+  let best=Infinity,route
+  for(const s of this.land.atlas.at(p.x,p.z).roads){
+   if(s.road[4]!==p.road)continue
+   const hit=project(s,p.x,p.z)
+   if(hit.d>=best)continue
+   best=hit.d
+   route={track:s.road,at:s.index+(p.dir<0?2:0),dir:p.dir,distance:p.dir>0?hit.t:s.length-hit.t}
+  }
+  return route
+ }
+ action(uid:string,type:string,x:number,z:number){
+  const c=this.cars.find(v=>v.uid===uid)
+  if(!c||c.remote)return
+  if(type==='impact'){
+   c.slideX=(c.slideX??0)+x;c.slideZ=(c.slideZ??0)+z
+  }else c.wait=type==='hail'?25:0
+ }
+ private honk(c:NPC,p:Point&{a:number}){
+  const range=dist(c,p)
+  this.sound.horn(c.id==='bus'||c.id==='truck',range,((c.x-p.x)*Math.cos(p.a)+(c.z-p.z)*Math.sin(p.a))/Math.max(1,range))
+ }
+ sync(self:string,ack:number,cars:TrafficPose[],player:Point&{a:number}){
+  const seen=new Set(cars.map(p=>p.id))
+  for(const id of this.retired)if(!seen.has(id))this.retired.delete(id)
+  for(const c of [...this.cars]){
+   if(c.uid&&seen.has(c.uid))continue
+   if(c.remote||c.sent!==undefined&&c.sent<=ack||!this.shared&&cars.length)this.remove(c)
+  }
+  this.shared=true
+  for(const p of cars){
+   if(this.retired.has(p.id)){
+    if(p.owner===self)continue
+    this.retired.delete(p.id)
+   }
+   if(dist(p,player)>470)continue
+   let c=this.cars.find(v=>v.uid===p.id)
+   if(!c){
+    const route=this.locate(p)
+    if(!route)continue
+    const state=p.kind==='ksrtc',id=(state?'bus':p.kind) as Mode
+    const vehicle=this.acquire(id)
+    if(!vehicle)continue
+    if(id==='bus')livery(vehicle,state,p.sign??'')
+    const label=state?'KSRTC Fast Passenger':id==='bus'?'Private bus':id==='taxi'?'Town taxi':id==='auto'?'Auto-rickshaw':'Local lift'
+    c={...route,uid:p.id,vehicle,id,label,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,initialized:true,horn:p.horn}
+    setPose(vehicle,c,this.land)
+    this.scene.add(vehicle)
+    this.cars.push(c)
+   }
+   if(p.owner===self){
+    if(c.remote){
+     const route=this.locate(p)
+     if(!route)continue
+     Object.assign(c,route,{turn:undefined,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,remote:undefined})
+    }
+    c.sent=ack
+   }else{
+    if(p.horn&&c.horn!==p.horn)this.honk(c,player)
+    c.horn=p.horn;c.wait=p.wait??0
+    const pose={id:p.id,model:c.id,x:p.x,y:p.y,z:p.z,a:p.a,speed:p.v}
+    c.remote??={motion:new MotionTrack(),pos:{...pose}}
+    c.remote.motion.push(pose,p.stamp)
+    if(c.track[4]!==p.road)Object.assign(c,this.locate(p))
+   }
+  }
+ }
+ resetNetwork(){
+  this.shared=false;this.retired.clear()
+  for(const c of this.cars){c.uid=undefined;c.sent=undefined;c.remote=undefined}
+ }
  constructor(private scene:T.Scene,private land:Scenery,private sound:Sound){
   void this.distant.load(scene).catch(()=>console.warn('Using 3D traffic at all distances'))
  }
@@ -261,7 +358,7 @@ export class Traffic {
   // on the shared vehicle colour atlas. Templates never belong to a car.
   return ['van','bus','auto'].map(id=>templates.get(id)!)
  }
- clear(){for(const c of [...this.cars])this.remove(c)}
+ clear(){this.shared=false;this.retired.clear();for(const c of [...this.cars])this.remove(c)}
  populate(p:Point&{a:number,y?:number},initial=false){
   const atlas=this.land.atlas
   for(const [x,z,name,,kind,aliases] of atlas.nearSites(p.x,p.z,240)){
@@ -291,7 +388,7 @@ export class Traffic {
      const dir=s.road[2]&16?1:-heading
      const pose=lane(s.road,at,heading,remaining)
      if(!initial&&dist(p,pose)<145||this.cars.some(c=>dist(c,pose)<38))break
-     const id=s.road[1]>8?'bus':'taxi'
+     const id=s.road[1]>=6.4&&(/highway|state road/i.test(s.road[3])||s.road[1]>8)?'bus':'taxi'
      const vehicle=this.acquire(id)!
      if(id==='bus')livery(vehicle,true,atlas.locality(p.x,p.z)?.[3]??'')
      this.scene.add(vehicle)
@@ -320,22 +417,31 @@ export class Traffic {
     if(dir<0&&j===0)continue
     const vehicle=this.acquire(id)
     if(!vehicle)break
-    const label=id==='bus'?(n===0?'KSRTC Fast Passenger':'Private bus'):id==='taxi'?'Town taxi':id==='auto'?'Auto-rickshaw':'Local lift'
-    if(id==='bus')livery(vehicle,n===0,atlas.locality(x,z)?.[3]??'')
+    const state=id==='bus'&&!this.cars.some(c=>c.label==='KSRTC Fast Passenger')
+    const label=id==='bus'?(state?'KSRTC Fast Passenger':'Private bus'):id==='taxi'?'Town taxi':id==='auto'?'Auto-rickshaw':'Local lift'
+    if(id==='bus')livery(vehicle,state,atlas.locality(x,z)?.[3]??'')
     this.cars.push({x,z,a:0,vehicle,id,label,track,at:j,dir,velocity:id==='bus'?7:10+n%3,wait:0,distance:0})
     this.scene.add(vehicle)
     break
    }
   }
  }
- update(dt:number,p:Point&{speed:number,a:number,y?:number},ride?:NPC,wet=0){
+ update(dt:number,p:Point&{speed:number,a:number,y?:number},ride?:NPC,wet=0,peers:Peer[]=[],at=worldClock.now()){
   for(const c of [...this.cars]){
    if(c!==ride&&dist(p,c)>450){this.remove(c);continue}
+   if(c.remote){
+    const {motion,pos}=c.remote
+    motion.sample(pos,at-65)
+    c.x=pos.x;c.z=pos.z;c.y=pos.y;c.a=pos.a;c.velocity=pos.speed??0
+    setPose(c.vehicle,c,this.land)
+    continue
+   }
    const path=c.track[5]
    let k=c.at,q=k+2*c.dir
    if(q<0||q>=path.length){
     // Never flip a bus around in place at a dead end.
     if(c===ride||dist(c,p)<75){c.velocity=0;continue}
+    if(c.uid)this.retired.add(c.uid)
     this.remove(c);continue
    }
    const dx=path[q]-path[k],dz=path[q+1]-path[k+1],length=Math.hypot(dx,dz)||1
@@ -359,6 +465,7 @@ export class Traffic {
     }
    }
    if(c!==ride)watch(p,p.a,p.speed,2.2)
+   for(const other of peers)if(other.model==='gt'||other.model==='time'||other.model==='coast'||other.model==='walk')watch(other,other.a,other.speed??0,other.model==='walk'?.3:2.2)
    const playerGap=gap
    for(const v of this.cars)if(v!==c)watch(v,v.a,v.velocity,v.id==='bus'?6.1:2)
    const vehicleGap=gap
@@ -386,8 +493,8 @@ export class Traffic {
    c.blocked=impeded&&leader<1?(c.blocked??0)+dt:0
    c.hornDelay=Math.max(0,(c.hornDelay??0)-dt)
    if(impeded&&!c.hornDelay&&(c.velocity-leader>3&&gap<(c.velocity-leader)*1.1||gap===playerGap&&c.blocked>2.6)){
-    const range=dist(c,p)
-    this.sound.horn(heavy,range,((c.x-p.x)*Math.cos(p.a)+(c.z-p.z)*Math.sin(p.a))/Math.max(1,range))
+    c.horn=(c.horn??0)+1
+    this.honk(c,p)
     c.hornDelay=7+c.cruise*4
    }
    if(c.wait>0){c.wait=Math.max(0,c.wait-dt);gap=0}

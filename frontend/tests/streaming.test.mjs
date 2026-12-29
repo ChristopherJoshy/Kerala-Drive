@@ -3,10 +3,55 @@ import assert from 'node:assert/strict'
 import {Atlas,bridgeDeck,station,deckHeight,valiyazheekkal} from '../src/map.ts'
 import {Barriers,contact,strike,driftAfterImpact} from '../src/contact.ts'
 import {Driver} from '../src/drive.ts'
-import {daylight,daySeconds,lunarDays} from '../src/daylight.ts'
+import {atmosphere,daylight,daySeconds,lunarDays,rayleighDepth} from '../src/daylight.ts'
 import {paddy,parentGrid,terrainSample,tileDistance} from '../src/terrain.ts'
 import {standingWater,traction,period} from '../src/surface.ts'
 import {gameURL} from '../src/gameOrigin.ts'
+import {Resolution} from '../src/resolution.ts'
+import {readFile} from 'node:fs/promises'
+import {existsSync} from 'node:fs'
+
+test('native pixels survive slow frames at 30 FPS, and recover after sustained headroom',()=>{
+ const quality=new Resolution()
+ for(const fps of [120,45,35,30,29,30,23,37,30,30,30])assert.equal(quality.measure(fps),false)
+ assert.equal(quality.scale,1)
+ quality.measure(29);quality.measure(29)
+ assert.equal(quality.scale,.9)
+ for(let i=0;i<10;i++)quality.measure(19)
+ assert.equal(quality.scale,.6)
+ for(let i=0;i<16;i++)quality.measure(42)
+ assert.equal(quality.scale,1)
+})
+
+const original='../backend/data/elevation.bin'
+test('streamed heights agree with the offline raster on both sides of tile seams',{skip:!existsSync(original)},async()=>{
+ const read=async path=>new Response(await readFile(path==='/elevation.bin'?original:'public'+path))
+ const full=new Atlas(read),local=new Atlas(read,true)
+ for(const atlas of [full,local]){
+  const grid=await atlas.raster(atlas===full?'/elevation.bin':'/elevation/state.gz')
+  atlas.left=grid[0]*256;atlas.top=grid[1]*256;atlas.width=grid[2];atlas.elevation=grid.subarray(4)
+ }
+ for(const [i,j] of [[3,8],[6,11],[7,12]]){
+  const at=(u,v)=>{
+   const lat=Math.atan(Math.sinh(Math.PI*(1-(local.top+j*512+.5+v)/262144)))
+   const lon=(local.left+i*512+.5+u)*360/524288-180
+   return [(lon-76)*111330*Math.cos(lat),(10-lat*180/Math.PI)*110610]
+  }
+  await local.elevationsAround(...at(0,0),local.generation)
+  for(const u of [-.25,.25,220.3])for(const v of [-.8,.8,60.07]){
+   const pos=at(u,v)
+   assert.ok(Math.abs(full.height(...pos)-local.height(...pos))<1e-7)
+  }
+ }
+})
+
+test('Rayleigh extinction deepens toward blue and through a longer horizon path',()=>{
+ const high=atmosphere(1,0),low=atmosphere(0,0),hill=atmosphere(0,1800)
+ assert.ok(rayleighDepth[2]>rayleighDepth[1]&&rayleighDepth[1]>rayleighDepth[0])
+ assert.ok(low.red>low.green&&low.green>low.blue&&low.blue>0)
+ assert.ok(high.blue>low.blue&&hill.blue>low.blue&&hill.density<low.density)
+ assert.deepEqual(atmosphere(-.1,0),low)
+})
 
 test('split hosting keeps frontend assets on Vercel and streams game data from the VPS',()=>{
  const origin='https://game.example'

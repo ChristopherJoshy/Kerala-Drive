@@ -1,6 +1,7 @@
 import clip,{type Polygon,type Ring} from 'polygon-clipping'
 import {Satellite} from './satellite.ts'
 import {gameURL} from './gameOrigin.ts'
+import {worldClock} from './clock.ts'
 export type Town=[x:number,z:number,name:string,ml:string,rank:number]
 export type Site=[x:number,z:number,name:string,ml:string,kind:string,aliases:string,district:string,source?:string,directoryPin?:boolean]
 export function directoryLink(source?:string){
@@ -140,7 +141,7 @@ export type Segment={x:number,z:number,dx:number,dz:number,length:number,road:Ro
 type Edge={x:number,z:number,dx:number,dz:number,length:number}
 type Area={shape:Poly|House,minX:number,maxX:number,minZ:number,maxZ:number}
 export type Stop=[number,number,string,string]
-export function signalPhase(dx:number,dz:number,now=Date.now()){
+export function signalPhase(dx:number,dz:number,now=worldClock.now()){
  const phase=(now/1000+(Math.abs(dx)>Math.abs(dz)?24:0))%48
  return phase<20?2:phase<23?1:0
 }
@@ -280,7 +281,10 @@ export function downhill(map:Atlas,x:number,z:number){
 }
 export class Atlas{
  readonly read:(path:string)=>Promise<Response>
- constructor(read:(path:string)=>Promise<Response>=path=>fetch(gameURL(path))){this.read=read}
+ private tiled=false
+ constructor(read:(path:string)=>Promise<Response>=path=>fetch(gameURL(path)),tiled=false){
+  this.read=read;this.tiled=tiled
+ }
  private grades=new Int32Array(0)
  private elevations=new WeakMap<Road,number[]>()
  private vertexHeight(x:number,z:number){
@@ -435,13 +439,13 @@ export class Atlas{
    }
   }
  }
- private indexStops(k:string){
+ private indexStops(k:string,buckets=this.buckets){
   for(const stop of this.stops.get(k)??[]){
    if(stop[2]!=='traffic_signals'&&stop[2]!=='bus_stop')continue
    for(let i=bin(stop[0]-35);i<=bin(stop[0]+35);i++)for(let j=bin(stop[1]-35);j<=bin(stop[1]+35);j++){
     const bucket=key(i,j)
-    if(!this.buckets.has(bucket))this.buckets.set(bucket,{stops:[],roads:[],areas:[],streams:[]})
-    this.buckets.get(bucket)!.stops.push(stop)
+    if(!buckets.has(bucket))buckets.set(bucket,{stops:[],roads:[],areas:[],streams:[]})
+    buckets.get(bucket)!.stops.push(stop)
    }
   }
  }
@@ -615,18 +619,46 @@ export class Atlas{
   return x-(this.offshore.get(Math.round(z/16))??-Infinity)
  }
  private elevation!:Int16Array
+ private grids=new Map<number,Int16Array>()
  private left=0;private top=0;private width=0
+ private async raster(path:string){
+  const r=await this.read(path)
+  if(!r.ok||!r.body)throw Error('Elevation unavailable')
+  const raw=path.endsWith('.gz')?new Response(r.body.pipeThrough(new DecompressionStream('gzip'))):r
+  const bytes=new Int16Array(await raw.arrayBuffer()),w=bytes[2]
+  if(w<2||bytes[3]<2||bytes.length!==4+w*bytes[3])throw Error('Invalid terrain grid')
+  for(let i=4;i<bytes.length;i+=w)for(let j=i+1;j<i+w;j++)bytes[j]+=bytes[j-1]
+  return bytes
+ }
+ private async elevationsAround(x:number,z:number,id:number){
+  if(!this.tiled)return
+  const lat=(10-z/110610)*rad
+  const a=(x/(111330*Math.cos(lat))+256)*524288/360-this.left-.5
+  const b=(1-Math.asinh(Math.tan(lat))/Math.PI)*262144-this.top-.5
+  const wanted=new Set<number>(),jobs=[]
+  // 416 samples cover over 30 km including the farthest terrain corners.
+  for(let i=Math.max(0,Math.floor((a-416)/512));i*512<=a+416&&i*512<this.width*4;i++)
+   for(let j=Math.max(0,Math.floor((b-416)/512));j*512<=b+416&&j*512<this.elevation.length/this.width*4;j++){
+    const k=key(i,j)
+    wanted.add(k)
+    if(!this.grids.has(k))jobs.push(this.raster('/elevation/'+i+'_'+j+'.gz').then(data=>{
+     if(data[2]!==513||data[3]!==513)throw Error('Invalid elevation tile')
+     if(id===this.generation)this.grids.set(k,data.subarray(4))
+    }))
+   }
+  await Promise.all(jobs)
+  if(id!==this.generation)return
+  for(const k of this.grids.keys())if(!wanted.has(k))this.grids.delete(k)
+ }
  async load(){
-  const [r,h,o]=await Promise.all([this.read('/elevation.bin'),this.read('/hospitals.json'),this.read('/kerala.gz'),this.optionalData(),this.loadHorizon(),this.loadGrades(),this.roadSurveys(),this.buildingSurveys(),this.loadParts(),this.loadComplexes(),this.loadBoundaries(),this.satellite.load(this.read)])
+  const [bytes,h,o]=await Promise.all([this.raster(this.tiled?'/elevation/state.gz':'/elevation.bin'),this.read('/hospitals.json'),this.read('/kerala.gz'),this.optionalData(),this.loadHorizon(),this.loadGrades(),this.roadSurveys(),this.buildingSurveys(),this.loadParts(),this.loadComplexes(),this.loadBoundaries(),this.satellite.load(this.read)])
   if(!o.ok||!o.body)throw Error('Missing Kerala map')
   this.overview=await new Response(o.body.pipeThrough(new DecompressionStream('gzip'))).json()
   this.indexCoast()
   this.falls=this.falls.filter(([x,z])=>this.district(x,z))
-  if(!r.ok||!h.ok)throw Error('Map data unavailable')
+  if(!h.ok)throw Error('Map data unavailable')
   this.hospitals=await h.json()
-  const bytes=new Int16Array(await r.arrayBuffer())
   this.left=bytes[0]*256;this.top=bytes[1]*256;this.width=bytes[2];this.elevation=bytes.subarray(4)
-  for(let i=0;i<this.elevation.length;i+=this.width)for(let j=i+1;j<i+this.width;j++)this.elevation[j]+=this.elevation[j-1]
  }
  district(x:number,z:number){
   return Object.entries(this.overview.districts).find(([,polys])=>polys.some(p=>inside(p,x,z)))?.[0]
@@ -641,8 +673,15 @@ export class Atlas{
  }
  height(x:number,z:number){
   const lat=(10-z/110610)*rad,lon=x/(111330*Math.cos(lat))+76
-  const a=(lon+180)*524288/360-this.left-.5,b=(1-Math.asinh(Math.tan(lat))/Math.PI)*262144-this.top-.5
-  const i=Math.floor(a),j=Math.floor(b),t=a-i,u=b-j,w=this.width,p=i+j*w,e=this.elevation
+  let a=(lon+180)*524288/360-this.left-.5,b=(1-Math.asinh(Math.tan(lat))/Math.PI)*262144-this.top-.5
+  let w=this.width,e=this.elevation
+  if(this.tiled){
+   if(a<0||b<0||a>=w*4-1||b>=e.length/w*4-1)return 0
+   const grid=this.grids.get(key(Math.floor(a/512),Math.floor(b/512)))
+   if(grid){e=grid;w=513;a%=512;b%=512}
+   else{a/=4;b/=4}
+  }
+  const i=Math.floor(a),j=Math.floor(b),t=a-i,u=b-j,p=i+j*w
   if(i<0||i+1>=w||j<0||p+w+1>=e.length)return 0
   const v=((e[p]*(1-t)+e[p+1]*t)*(1-u)+(e[p+w]*(1-t)+e[p+w+1]*t)*u)*.25
   return Math.max(1.45,v)
@@ -702,12 +741,12 @@ export class Atlas{
   const t=clamp((edge-2.5)/5.5,0,1)
   return h+(bed-h)*t*t*(3-2*t)
  }
- private index(f:Feature){
+ private index(f:Feature,buckets=this.buckets){
   const add=(x:number,z:number,X:number,Z:number,apply:(b:Bucket)=>void)=>{
    for(let i=bin(x);i<=bin(X);i++)for(let j=bin(z);j<=bin(Z);j++){
     const k=key(i,j)
-    let b=this.buckets.get(k)
-    if(!b){b={stops:[],roads:[],streams:[],areas:[]};this.buckets.set(k,b)}
+    let b=buckets.get(k)
+    if(!b){b={stops:[],roads:[],streams:[],areas:[]};buckets.set(k,b)}
     apply(b)
    }
   }
@@ -718,8 +757,8 @@ export class Atlas{
     const x=p[i],z=p[i+1],X=p[i+2],Z=p[i+3]
     const store=(f[0]==='r'?{...s,road:f,index:i}:{...s,width:f[1]})
     if('road'in store){
-     if(i===0)joinBridge(store,this.at(x,z).roads,i)
-     if(i+4===p.length)joinBridge(store,this.at(X,Z).roads,i+2)
+     if(i===0)joinBridge(store,(buckets.get(key(bin(x),bin(z)))??empty).roads,i)
+     if(i+4===p.length)joinBridge(store,(buckets.get(key(bin(X),bin(Z)))??empty).roads,i+2)
     }
     add(Math.min(x,X)-w,Math.min(z,Z)-w,Math.max(x,X)+w,Math.max(z,Z)+w,b=>{
       if('road'in store)b.roads.push(store);else b.streams.push(store)
@@ -1005,7 +1044,7 @@ export class Atlas{
  }
  async around(x:number,z:number,r=760,driving=false){
   const id=++this.generation
-  const jobs=[this.satellite.around(this.read,x,z)]
+  const jobs=[this.satellite.around(this.read,x,z),this.elevationsAround(x,z,id)]
   // The canopy and distant terrain need the surrounding 8 km square,
   // independent of the smaller radius used for detailed streets.
   for(let i=Math.floor(x/4096)-1;i<=Math.floor(x/4096)+1;i++)for(let j=Math.floor(z/4096)-1;j<=Math.floor(z/4096)+1;j++)jobs.push(this.coverTile(i,j))
@@ -1040,9 +1079,24 @@ export class Atlas{
   for(const k of fresh)this.attachTenants(k)
   this.newCells.clear()
   if(this.cells.size>24){
-   for(const k of this.cells.keys()){const [i,j]=k.split('_').map(Number);if(i<cell(x-r)||i>cell(x+r)||j<cell(z-r)||j>cell(z+r))this.cells.delete(k)}
-   this.buckets.clear()
-   for(const [k,tile] of this.cells){this.indexStops(k);for(const f of tile)this.index(f)}
+   // Gameplay keeps the complete old collision index until the new one
+   // is ready. A teleport cancels the rebuild without dropping any cells.
+   const next=new Map<number,Bucket>(),evict=[]
+   for(const [k,tile] of this.cells){
+    const [i,j]=k.split('_').map(Number)
+    if(i<cell(x-r)||i>cell(x+r)||j<cell(z-r)||j>cell(z+r)){evict.push(k);continue}
+    this.indexStops(k,next)
+    for(const f of tile){
+     this.index(f,next)
+     if(driving&&performance.now()>=deadline){
+      await new Promise(requestAnimationFrame)
+      if(id!==this.generation)return
+      deadline=performance.now()+1.5
+     }
+    }
+   }
+   for(const k of evict)this.cells.delete(k)
+   this.buckets=next
   }
  }
  at(x:number,z:number){return this.buckets.get(key(bin(x),bin(z)))??empty}

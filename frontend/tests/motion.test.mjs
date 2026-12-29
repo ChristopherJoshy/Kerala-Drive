@@ -1,7 +1,45 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {snapshot,interpolate} from '../src/snapshot.ts'
+import {snapshot,interpolate,MotionTrack} from '../src/snapshot.ts'
+import {WorldClock} from '../src/clock.ts'
 import {Replay} from '../src/replay.ts'
+
+test('timed motion packets preserve sample age and reject a mismatched stride',()=>{
+ const packet=Uint8Array.from(Buffer.from('0201e80387d6120000010203040504f07b43004834a2ff4704fc4ebbfe7ff80ce02e1aff8f00','hex'))
+ const {peers,tick}=snapshot(packet.buffer)
+ assert.equal(tick-peers[0].age,1234567-143)
+ assert.equal(snapshot(packet.slice(0,-2).buffer),undefined)
+})
+test('shared clock expands ticks across wrap and rebases after sleep',()=>{
+ const clock=new WorldClock(),epoch=2**32*420
+ clock.sync(epoch,90,110)
+ assert.equal(clock.now(130),epoch+30)
+ assert.equal(clock.timestamp(0xfffffffb),epoch-5)
+ assert.equal(clock.timestamp(3),epoch+3)
+ clock.sync(epoch+550,115,615)
+ assert.equal(clock.now(620),epoch+520)
+ clock.sync(epoch+3600000,630,650)
+ assert.equal(clock.now(645),epoch+3600005)
+ assert.ok(clock.renderTime(658)>clock.renderTime(655))
+})
+test('a gap in moving traffic neither restarts on duplicates nor freezes on a good prediction',()=>{
+ const track=new MotionTrack(),out={}
+ const pose=z=>({id:'other',x:0,z,a:0,speed:10,model:'bus'})
+ track.push(pose(0),0)
+ track.push(pose(-1),100)
+ track.push(pose(50),100)
+ track.push(pose(55),90)
+ track.sample(out,50);assert.equal(out.z,-.5)
+ track.sample(out,120);assert.equal(out.z,-1.2)
+ track.push(pose(-2),200)
+ track.sample(out,140);assert.ok(Math.abs(out.z+1.4)<1e-6)
+ track.sample(out,500)
+ assert.ok(out.z<=-2&&out.z>=-3.2)
+ const end=out.z
+ track.sample(out,1500);assert.equal(out.z,end)
+ track.push(pose(-8800),1600)
+ track.sample(out,1600);assert.equal(out.z,-8800)
+})
 
 test('motion-v1 decodes the Go sample, rejects partial packets and caps peer count',()=>{
  const wire='0101e80387d6120000010203040504f07b43004834a2ff4704fc4ebbfe7ff80ce02e1aff'

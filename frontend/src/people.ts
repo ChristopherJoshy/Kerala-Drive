@@ -4,6 +4,7 @@ import {finishes} from './materials'
 import {type Atlas,project,type Segment} from './map'
 import {type Scenery} from './scenery'
 import {attribute,cos,positionLocal,sin,uniform,vec3} from 'three/tsl'
+import {worldClock} from './clock'
 
 const fabric=new T.MeshStandardMaterial({vertexColors:true,roughness:.9,...finishes.fabric,normalScale:new T.Vector2(.18,.18)})
 const bodies=new Map<string,T.BufferGeometry>()
@@ -89,7 +90,7 @@ export function walkingPerson(variant:number){
   cos(turn).mul(lower).sub(sin(turn).mul(depth)).add(pivot).add(cos(phase.mul(2)).mul(.021).mul(pace)),
   sin(turn).mul(lower).add(cos(turn).mul(depth)))
  body.material=mat
- return {body,phase,pace}
+ return {body,phase,pace,material:mat}
 }
 
 // Opposite diagonal leg pairs move together. A single mesh per animal
@@ -145,8 +146,8 @@ function safe(map:Atlas,x:number,z:number){
 }
 export class Pedestrians{
  private crowd=Array.from({length:14},(_,i)=>({
-  ...(i===1||i===10?streetDog(i===10):walkingPerson(i%4)),s:undefined as Segment|undefined,t:0,side:1,sign:1,
-  speed:1.05+(i%5)*.11,wait:0
+  ...(i===1||i===10?streetDog(i===10):walkingPerson(i%4)),s:undefined as Segment|undefined,
+  side:1,seed:0,from:0,to:0,speed:1.05+(i%5)*.11
  }))
  private next=0
  constructor(private scene:T.Scene,private land:Scenery){
@@ -164,8 +165,19 @@ export class Pedestrians{
   this.next=0
   for(const p of this.crowd){p.s=undefined;p.body.visible=false}
  }
- update(x:number,z:number,dt:number,wet:number,low:boolean){
+ nearestPerson(x:number,y:number,z:number){
+  let best=24*24,seed
+  for(const p of this.crowd){
+   if(!p.s||p.body.name==='street dog')continue
+   const q=p.body.position
+   const distance=(q.x+this.land.origin.x-x)**2+(q.y-y)**2+(q.z+this.land.origin.z-z)**2
+   if(distance<best){best=distance;seed=p.seed}
+  }
+  if(seed!==undefined)return {distance:Math.sqrt(best),seed}
+ }
+ update(x:number,z:number,dt:number){
   const map=this.land.atlas
+  const seconds=worldClock.now()/1000
   this.next-=dt
   if(this.next<=0){
    this.next=.8
@@ -176,35 +188,44 @@ export class Pedestrians{
      available.add(s)
     }
    }
-   for(const s of [...available].sort((a,b)=>project(a,x,z).d-project(b,x,z).d)){
-    const slot=this.crowd.slice(0,low?6:14).find(p=>!p.s)
-    if(!slot||this.crowd.some(p=>p.s===s))continue
+   const used=new Set<number>()
+   for(const s of [...available].sort((a,b)=>project(a,x,z).d-project(b,x,z).d||a.road[4]-b.road[4]||a.index-b.index)){
+    // The same segment always chooses the same walker, route and stride.
+    const seed=(Math.imul(s.road[4],73856093)^Math.imul(Math.round(s.x*10),19349663)^Math.imul(Math.round(s.z*10),83492791))>>>0
+    const index=seed%this.crowd.length,slot=this.crowd[index]
+    if(used.has(index))continue
+    if(slot.s===s){used.add(index);continue}
     const t=s.length*.51,side=s.road[4]%2?1:-1
     const pos=pathPoint(s,t,side)
-    if(Math.hypot(pos.x-x,pos.z-z)>100||!safe(map,pos.x,pos.z)||this.land.blocked(pos.x,pos.z,.3))continue
+    if(Math.hypot(pos.x-x,pos.z-z)>100||!safe(map,pos.x,pos.z))continue
     const urban=map.landuse(pos.x,pos.z)==='u'
     if(!urban&&slot.body.name!=='street dog'&&s.road[4]%5!==0&&!map.at(pos.x,pos.z).stops.length)continue
-    if(dt&&Math.hypot(pos.x-x,pos.z-z)<30)continue
-    Object.assign(slot,{s,t,side,sign:side,wait:0})
-    slot.body.visible=true
+    const end=(sign:number)=>{
+     let at=t
+     for(let i=0;i<14;i++){
+      const next=at+sign,pt=pathPoint(s,next,side)
+      if(next<1||next>s.length-1||!safe(map,pt.x,pt.z)||this.land.blocked(pt.x,pt.z,.26))break
+      at=next
+     }
+     return at
+    }
+    const from=end(-1),to=end(1)
+    if(to-from<3)continue
+    Object.assign(slot,{s,side,seed,from,to})
+    used.add(index)
    }
+   this.crowd.forEach((p,i)=>{if(!used.has(i)){p.s=undefined;p.body.visible=false}})
   }
   for(const p of this.crowd){
    if(!p.s)continue
-   const s=p.s,step=dt*p.speed*(1+.24*wet),next=p.t+step*p.sign
-   const q=pathPoint(s,next,p.side)
-   if(Math.hypot(q.x-x,q.z-z)>115){
-    p.body.visible=false;p.s=undefined;continue
-   }
-   if(p.wait>0)p.wait-=dt
-   else if(next<1||next>s.length-1||!safe(map,q.x,q.z)||this.land.blocked(q.x,q.z,.26)){
-    p.wait=.85;p.sign*=-1
-   }else{p.t=next;p.phase.value+=step*4.85}
-   const pt=pathPoint(s,p.t,p.side)
-   p.pace.value=p.wait>0?0:1
+   const s=p.s,span=p.to-p.from,leg=span/p.speed+.85,clock=(seconds+p.seed%997)%(2*leg)
+   const sign=clock<leg?1:-1,offset=Math.min(span,clock%leg*p.speed)
+   const pt=pathPoint(s,sign>0?p.from+offset:p.to-offset,p.side)
+   p.phase.value=offset*4.85;p.pace.value=offset===span?0:1
    p.body.position.set(pt.x-this.land.origin.x,map.surface(pt.x,pt.z,-Infinity)-.14,pt.z-this.land.origin.z)
-   const heading=Math.atan2(-s.dx*p.sign,-s.dz*p.sign)-p.body.rotation.y
-   p.body.rotation.y+=Math.atan2(Math.sin(heading),Math.cos(heading))*(dt?1-Math.exp(-dt*8):1)
+   const turn=Math.max(0,(clock%leg-span/p.speed)/.85)
+   p.body.rotation.y=Math.atan2(-s.dx*sign,-s.dz*sign)+Math.PI*turn*turn*(3-2*turn)
+   p.body.visible=true
   }
  }
 }

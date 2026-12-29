@@ -5,6 +5,7 @@
 <title>Kerala Drive · Free roam</title>
 <meta name="theme-color" content="#12191a">
 <link rel="icon" href="data:,">
+<link rel="preload" href="/ghats.webp" as="image" fetchpriority="high">
 </head>
 <body>
 <canvas id="world" aria-label="Driving view"></canvas>
@@ -43,16 +44,26 @@
 <dialog id="identity" aria-labelledby="identityTitle">
  <form id="driverForm">
   <div class="brand">KERALA<span>DRIVE</span></div>
-  <h2 id="identityTitle">Choose a username</h2>
-  <p>Other drivers will see it above you and on the map.</p>
-  <label for="username">Driver name</label>
+  <h2 id="identityTitle"><label for="username">Driver name</label></h2>
   <input id="username" name="nickname" placeholder="Your username" autocomplete="nickname" spellcheck="false" required aria-describedby="nameHint" autofocus>
-  <p id="nameHint">Up to 20 characters. Saved on this device.</p>
+  <p id="nameHint">Public · 1–20 characters · Saved here</p>
   <button id="join" type="submit">Start driving <span>→</span></button>
  </form>
 </dialog>
-<div id="loading"><div class="brand">KERALA<span>DRIVE</span></div><p id="progress">Loading the Western Ghats</p><div class="line"></div></div>
+<div id="loading">
+ <div class="roadprint"></div><div class="lagoonprint"></div>
+ <div class="loadmark">KERALA<span>DRIVE</span></div>
+ <div class="loadstatus">
+  <div><span id="progress" role="status">Starting engine</span><span id="transfer"></span></div>
+  <progress id="meter" aria-labelledby="progress" max="1"></progress>
+ </div>
+</div>
+<div id="stream" hidden></div>
 <svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs>
+ <symbol id="wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/><path d="M2 11Q12 5 22 11M10 22Q10 13 3 13M14 22Q14 13 21 13"/></symbol>
+ <symbol id="car" viewBox="0 0 24 24"><path d="m3 10 3-6h12l3 6v9h-3v-2H6v2H3zM3 10h18M6 13h2m8 0h2"/></symbol>
+ <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-5 0h10M5 14l4-4 3 3 3-5 4 6"/></symbol>
+ <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 11v6m0-10v.2"/></symbol>
  <symbol id="voiceGlyph" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
  <symbol id="sound" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></symbol>
  <symbol id="cam" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></symbol>

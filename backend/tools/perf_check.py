@@ -12,6 +12,7 @@ parser.add_argument("url", nargs="?", default="http://127.0.0.1:8081/")
 parser.add_argument("--discrete", action="store_true", help="Request the high performance GPU for this test process")
 parser.add_argument("--uncapped", action="store_true", help="Request unlimited Chromium rendering for a throughput test")
 parser.add_argument("--desktop", action="store_true", help="Compare desktop modes at 1920x1080")
+parser.add_argument("--sunset", action="store_true", help="Check both renderers near sunset")
 args = parser.parse_args()
 url = args.url
 output = Path("backend/data")
@@ -22,7 +23,7 @@ def clock(wet):
     x = 1.114137 * 111330 * math.cos(math.radians(10.099304))
     z = -0.099304 * 110610
     for day in range(100):
-        t = (920000 + day) * 1920 + 630
+        t = (920000 + day) * 1920 + (1256 if args.sunset else 630)
         front = math.sin(t / 77 + x / 40000) + .58 * math.cos(t / 51 + z / 36000)
         if (front > 1.38 if wet else front < -.5):
             return t * 1000
@@ -40,6 +41,26 @@ def sample(browser, renderer, mode, width, height, wet):
     page.add_init_script(f"""localStorage.mic='muted'; localStorage.graphics='{mode}';
         document.cookie='kerala_driver=TestDriver; Path=/';
         Date.now=()=>{clock(wet)+22000}""")
+    # Translate test clock replies and remote sample times by the same
+    # amount. Leave outgoing data and all production weather code intact.
+    page.add_init_script("""window.WebSocket=class extends WebSocket{
+        constructor(...args){
+            super(...args)
+            this.addEventListener('message',e=>{
+                const offset=Date.now()-Math.round(performance.timeOrigin+performance.now())
+                if(e.data instanceof ArrayBuffer){
+                    const v=new DataView(e.data)
+                    v.setUint32(4,v.getUint32(4,true)+offset,true)
+                    return
+                }
+                const packet=JSON.parse(e.data)
+                if(packet.type==='clock')packet.stamp+=offset
+                else if(packet.type==='traffic')for(const c of packet.cars||[])c.stamp+=offset
+                else return
+                Object.defineProperty(e,'data',{value:JSON.stringify(packet)})
+            })
+        }
+    }""")
     page.add_init_script("""if(window.GPUCanvasContext){
         const configure=GPUCanvasContext.prototype.configure
         GPUCanvasContext.prototype.configure=function(options){
@@ -77,7 +98,8 @@ def sample(browser, renderer, mode, width, height, wet):
     }""")
     page.keyboard.up("w")
     speed = int(page.locator("#speed").inner_text())
-    page.screenshot(path=str(output / f"perf-{renderer}-{mode}.jpg"), quality=88)
+    tag='sunset' if args.sunset else 'perf'
+    page.screenshot(path=str(output / f"{tag}-{renderer}-{mode}.jpg"), quality=88)
     print(json.dumps(dict(gpu=gpu, mode=mode, viewport=[width, height], canvas=size, rain=wet,
                           uncapped=args.uncapped, drained_fps=round(1000*len(timings)/elapsed, 1),
                           road=page.locator("#road").inner_text(), kmh=speed,
@@ -98,6 +120,8 @@ with sync_playwright() as pw:
                ("webgl", "Fast", 844, 390, False)]
     if args.desktop:
         configs = [("webgpu", mode, 1920, 1080, False) for mode in ("120 Hz", "Fast")]
+    if args.sunset:
+        configs = [(renderer, "Auto", 1280, 720, False) for renderer in ("webgpu", "webgl")]
     for config in configs:
         sample(browser, *config)
     browser.close()

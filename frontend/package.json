@@ -4,6 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "elevation": "node elevation.mjs",
     "bake": "node --experimental-strip-types bake.mjs",
     "textures": "node textures.mjs",
     "impostors": "node impostors.mjs",

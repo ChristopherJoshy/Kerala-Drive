@@ -11,7 +11,14 @@ report=[]
 with sync_playwright() as pw:
     b=pw.chromium.launch(channel="chrome",headless=True)
     page=b.new_page(viewport={"width":1180,"height":705})
-    page.add_init_script("localStorage.setItem('mic','muted');document.cookie='kerala_driver=RoadTest; Path=/'")
+    page.add_init_script("""localStorage.setItem('mic','muted');document.cookie='kerala_driver=RoadTest; Path=/'
+    if(window.GPUCanvasContext){
+        const configure=GPUCanvasContext.prototype.configure
+        GPUCanvasContext.prototype.configure=function(options){
+            if(this.canvas.id==='world')window.driveGPU=options.device
+            return configure.call(this,options)
+        }
+    }""")
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('console',lambda m:errors.append(m.text[:300]) if m.type=='error' else None)
     page.set_default_timeout(60000 if remote else 18000)
@@ -25,6 +32,13 @@ with sync_playwright() as pw:
         print('Startup failed',page.locator('#loading').inner_text(),errors[:5],flush=True)
         raise
     page.wait_for_function("parseInt(document.querySelector('#fps').textContent,10)>0")
+    print(page.evaluate("""()=>{
+        const adapter=window.driveGPU?.adapterInfo
+        const gl=world.getContext('webgl2')
+        const ext=gl?.getExtension('WEBGL_debug_renderer_info')
+        return {renderer:gl?'WebGL2':'WebGPU',mode:localStorage.graphics,viewport:[innerWidth,innerHeight],
+                gpu:gl?gl.getParameter(ext?ext.UNMASKED_RENDERER_WEBGL:gl.RENDERER):[adapter.vendor,adapter.architecture]}
+    }"""),flush=True)
     assert page.locator("#online, #sky, #weather, header").count()==0
     assert page.locator("#fps").is_visible()
     for i,name in enumerate(districts):

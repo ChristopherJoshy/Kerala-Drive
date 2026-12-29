@@ -1,6 +1,5 @@
 import * as T from 'three/webgpu'
-import {attribute,vec2,vec3,vec4,uv,textureSize,varying,fract,pass,mrt,rtt,output,velocity,uniform,fog,positionWorld,cameraPosition,smoothstep,mix} from 'three/tsl'
-import {taau} from 'three/addons/tsl/display/TAAUNode.js'
+import {attribute,vec2,vec3,vec4,uv,textureSize,varying,fract,pass,rtt,uniform,fog,positionWorld,cameraPosition,smoothstep,mix} from 'three/tsl'
 import {sharpen} from 'three/addons/tsl/display/SharpenNode.js'
 import {fsr1} from 'three/addons/tsl/display/FSR1Node.js'
 import {bloom} from 'three/addons/tsl/display/BloomNode.js'
@@ -8,10 +7,13 @@ import {gaussianBlur} from 'three/addons/tsl/display/GaussianBlurNode.js'
 import {HDRLoader} from 'three/addons/loaders/HDRLoader.js'
 import {Scenery,prepareMaps} from './scenery'
 import {Atlas,clamp} from './map'
-import {daylight} from './daylight'
+import {atmosphere,daylight} from './daylight'
 import {clouds} from './clouds'
 import {breeze,sunDirection,sunlight,grassSamples} from './grove'
 import {prepareSky} from './lighting'
+import {worldClock} from './clock'
+import {download} from './downloads'
+import {Resolution} from './resolution'
 
 export class View{
  scene=new T.Scene()
@@ -30,13 +32,12 @@ export class View{
  private spray=new T.InstancedMesh(new T.SphereGeometry(1,5,3),
   new T.MeshLambertMaterial({color:0xc9e9ee,transparent:true,opacity:.76,depthWrite:false}),228)
  private droplet=new T.Object3D()
- private slow=0
+ private resolution=new Resolution()
  private pressured=false
  private relief=0
  wet=0
  puddles=0
  flash=0
- private lastWeather=0
  condition='Clear'
  private haze=uniform(new T.Color(0x819caa))
  private density=uniform(.00019)
@@ -46,20 +47,19 @@ export class View{
  private skylight=new T.Color(0xd7e8ff)
  private constrained=matchMedia('(pointer:coarse)').matches||((navigator as Navigator&{deviceMemory?:number}).deviceMemory??8)<=4||navigator.hardwareConcurrency<=4
  mode=new URLSearchParams(location.search).get('fps')==='120'?'120 Hz':localStorage.getItem('graphics')||'Auto'
- scale=1
  low=this.mode==='Fast'||this.mode==='Eco'||this.mode==='Auto'&&this.constrained
  private clouds=clouds(this.low)
  private fsr?:ReturnType<typeof fsr1>
+ private sharp?:ReturnType<typeof sharpen>
  private glow?:ReturnType<typeof bloom>|ReturnType<typeof gaussianBlur>
  private highlights?:ReturnType<typeof rtt>
  private shutter=uniform(0)
  cinematic=localStorage.getItem('cinematic')!=='off'
- motion=localStorage.getItem('motion')!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches
+ motion=localStorage.getItem('motion')==='on'&&!matchMedia('(prefers-reduced-motion: reduce)').matches
  pipeline?:T.RenderPipeline
  scenePass?:ReturnType<typeof pass>
- temporal?:ReturnType<typeof taau>
- smooth=0
  constructor(){
+  if(this.mode==='Temporal')this.mode='FSR 1'
   this.scene.matrixAutoUpdate=false
   const canvas=document.querySelector<HTMLCanvasElement>('#world')!
   const forceWebGL=new URLSearchParams(location.search).get('renderer')==='webgl'
@@ -94,7 +94,7 @@ export class View{
  }
  async loadWorld(atlas:Atlas){
   await this.renderer.init()
-  await prepareMaps(this.renderer,this.low)
+  await Promise.all([prepareMaps(this.renderer,this.low,this.mode==='Auto'||this.mode==='120 Hz'),this.init()])
   this.land=new Scenery(this.scene,atlas)
   this.land.setupLayers(this.camera)
   return this.land
@@ -125,7 +125,8 @@ export class View{
  }
  async init(){
   const r=this.renderer
-  const hdr=await new HDRLoader().loadAsync('/sky.hdr')
+  const job=download()
+  const hdr=await new HDRLoader().loadAsync('/sky.hdr',job.progress).finally(job.finish)
   prepareSky(hdr,this.low)
   this.sky=hdr;hdr.mapping=T.EquirectangularReflectionMapping
   this.scene.environment=hdr;this.scene.background=new T.Color(0x182636)
@@ -151,14 +152,12 @@ export class View{
   const r=this.renderer
   this.camera.aspect=innerWidth/innerHeight
   this.camera.updateProjectionMatrix()
-  const budget=this.low?720000:this.mode==='Auto'||this.mode==='120 Hz'?1920*1080:3686400
-  const px=Math.min(devicePixelRatio,Math.sqrt(budget/(innerWidth*innerHeight)))
-  r.setPixelRatio(px*(this.pipeline?1:this.scale))
+  r.setPixelRatio(devicePixelRatio)
   r.setSize(innerWidth,innerHeight,false)
-  this.scenePass?.setResolutionScale(this.scale)
+  this.scenePass?.setResolutionScale(this.resolution.scale)
  }
  quality(value:string){
-  this.slow=this.smooth=0
+  this.resolution=new Resolution()
   this.pressured=false;this.relief=0
   this.mode=value;localStorage.setItem('graphics',value)
   const low=value==='Fast'||value==='Auto'&&this.constrained
@@ -172,22 +171,27 @@ export class View{
   this.low=low
   this.renderer.shadowMap.enabled=!low
   this.sun.castShadow=!low
-  this.pipeline?.dispose();this.scenePass?.dispose();this.temporal?.dispose();this.fsr?.dispose();this.glow?.dispose()
+  this.pipeline?.dispose();this.scenePass?.dispose();this.sharp?.dispose();this.fsr?.dispose();this.glow?.dispose()
   this.highlights?.dispose()
   this.highlights=undefined;this.glow=undefined
-  this.pipeline=undefined;this.scenePass=undefined;this.temporal=undefined;this.fsr=undefined
-  this.scale=low?.9:value==='120 Hz'||value==='Auto'?.84:value==='FSR 1'||value==='Temporal'?.8:1
-  if(!low)this.upscale()
+  this.sharp=undefined;this.fsr=undefined
+  // Four coverage samples per pixel on desktop. The throughput modes
+  // use a single spatial edge pass to limit memory on high-DPI phones.
+  const samples=low||value==='120 Hz'?0:4
+  this.scenePass=pass(this.scene,this.camera,{samples,resolveDepthBuffer:false})
+  this.pipeline=new T.RenderPipeline(this.renderer)
+  this.output()
   this.resize()
  }
- private upscale(){
-  const p=this.scenePass=pass(this.scene,this.camera)
-  const pipe=this.pipeline=new T.RenderPipeline(this.renderer)
-  if(this.mode==='120 Hz'||this.mode==='Auto'){
+ private output(){
+  const p=this.scenePass!,pipe=this.pipeline!,image=p.getTextureNode('output')
+  if(this.resolution.scale<1){
+   this.fsr??=fsr1(image,.42,true)
+   pipe.outputNode=this.fsr
+  }else if(this.low||this.mode==='120 Hz'){
    // Fold reconstruction into the existing HDR output and tone-map pass.
    // Limit local contrast enhancement at silhouettes and bright highlights.
-   p.options.samples=0
-   const image=p.getTextureNode('output'),pixel=vec2(1).div(vec2(textureSize(image)))
+   const pixel=vec2(1).div(vec2(textureSize(image)))
    const dx=vec2(pixel.x,0),dy=vec2(0,pixel.y)
    const center=image.sample(uv()).rgb
    const left=image.sample(uv().sub(dx)).rgb,right=image.sample(uv().add(dx)).rgb
@@ -202,22 +206,15 @@ export class View{
    const gradient=left.sub(right).abs().min(top.sub(bottom).abs())
    const edge=smoothstep(.032,.21,gradient.dot(vec3(.21,.72,.07)))
    pipe.outputNode=vec4(mix(sharp,mean,edge.mul(.16)),1)
-  }else if(this.mode==='Temporal'){
-   p.options.samples=0;p.setMRT(mrt({output,velocity}))
-   const node=taau(p.getTextureNode('output'),p.getTextureNode('depth'),p.getTextureNode('velocity'),this.camera)
-   this.temporal=node
-   pipe.outputNode=sharpen(node.getTextureNode(),.55)
   }else if(this.mode==='FSR 1'){
-   p.options.samples=4
-   this.fsr=fsr1(p.getTextureNode(),.42,true)
-   pipe.outputNode=this.fsr
+   // FSR's contrast-adaptive sharpening alone at native resolution.
+   this.sharp??=sharpen(image,.42,true)
+   pipe.outputNode=this.sharp
   }else{
-   p.options.samples=4
-   pipe.outputNode=p.getTextureNode('output')
+   pipe.outputNode=image
   }
-  const image=p.getTextureNode('output')
   let color=(pipe.outputNode as T.Node<'vec4'>).rgb
-  if(this.motion){
+  if(!this.low&&this.motion){
    // Keep road centre, foreground car, stationary frames and HUD sharp.
    // Sample the raw scene instead of repeating reconstruction per tap.
    const radial=uv().sub(.5)
@@ -226,7 +223,7 @@ export class View{
    const streak=image.sample(uv().sub(delta)).rgb.add(image.sample(uv().add(delta)).rgb).mul(.5)
    color=mix(color,streak,weight.mul(.38))
   }
-  if(this.cinematic){
+  if(!this.low&&this.cinematic){
    const light=color.dot(vec3(.2126,.7152,.0722))
    const grade=mix(vec3(.97,.995,1.047),vec3(1.046,1.014,.977),smoothstep(.04,.72,light))
    color=color.mul(grade)
@@ -235,43 +232,34 @@ export class View{
     // and a composite. Threshold in linear HDR before the final grade.
     const rgb=image.rgb
     const mask=smoothstep(1.16,1.61,rgb.dot(vec3(.2126,.7152,.0722)))
-    this.highlights=rtt(vec4(rgb.mul(mask),1),null,null,{resolutionScale:.15,depthBuffer:false})
-    this.glow=gaussianBlur(this.highlights,1,2)
+    this.highlights??=rtt(vec4(rgb.mul(mask),1),null,null,{resolutionScale:.15,depthBuffer:false})
+    this.glow??=gaussianBlur(this.highlights,1,2)
     color=color.add(this.glow.rgb.mul(.45))
    }else{
-    const glow=this.glow=bloom(image,.19,.27,1.16)
-    glow.smoothWidth.value=.45
-    glow.setResolutionScale(.24)
-    color=color.add(glow.rgb)
+    if(!this.glow){
+     const glow=this.glow=bloom(image,.19,.27,1.16)
+     glow.smoothWidth.value=.45
+     glow.setResolutionScale(.24)
+    }
+    color=color.add(this.glow.rgb)
    }
   }
   pipe.outputNode=vec4(color,1)
+  pipe.needsUpdate=true
  }
  measure(fps:number){
   const high=this.mode==='120 Hz'
-  if(!high&&this.mode!=='Auto'&&this.mode!=='Fast')return
+  if(this.mode==='Native')return
   // Avoid toggling quality every time a heavy reflection pass runs.
   if(fps<(high?95:54)){this.pressured=true;this.relief=0}
   else if(this.pressured){
    this.relief=fps>=(high?118:59)?this.relief+1:0
    if(this.relief>=6)this.pressured=false
   }
-  // Wait for sustained pressure. Don't reinterpret a map visit or a shader
-  // compile as a reason to blur every subsequent frame.
-  this.slow=fps<(this.low?48:high?110:57)?this.slow+1:0
-  this.smooth=fps>=(this.low?59:high?119:89)?this.smooth+1:0
-  // Only drop below 70% on a constrained GPU missing the 30 FPS floor.
-  const floor=high?.72:this.low&&fps<30?.6:.7
-  if(this.slow>=(fps<43?1:2)&&this.scale>floor){
-   this.scale=Math.max(floor,this.scale-(fps<43?.14:.07))
-  }else if(this.smooth>=8&&this.scale<1){
-   this.scale=Math.min(1,this.scale+.04)
-  }else return
-  this.smooth=this.slow=0
-  // The output canvas keeps its size. Resetting the WebGL drawing buffer
-  // on a scale change can stall the next frame and clear both buffers.
-  if(this.scenePass)this.scenePass.setResolutionScale(this.scale)
-  else this.resize()
+  const native=this.resolution.scale===1
+  if(!this.resolution.measure(fps))return
+  this.scenePass!.setResolutionScale(this.resolution.scale)
+  if(native!==(this.resolution.scale===1))this.output()
  }
  splash(entry?:{x:number,z:number,level:number,age:number,power:number}){
   this.spray.visible=!!entry
@@ -312,22 +300,30 @@ export class View{
  draw(pos:T.Vector3,time:number,x:number,z:number,vehicle?:T.Group,speed=0){
   this.shutter.value=clamp((speed-15)/32,0,1)
   // Shared clock and moving fronts keep adjacent districts in phase.
-  const seconds=Date.now()/1000
-  const front=Math.sin(seconds/77+x/40000)+.58*Math.cos(seconds/51+z/36000)
+  const seconds=worldClock.now()/1000
+  const weather=(t:number)=>Math.sin(t/77+x/40000)+.58*Math.cos(t/51+z/36000)
+  const front=weather(seconds)
   const rain=clamp((front-.64)*1.55,0,1)
   const sky=daylight(seconds),sun=sky.warm
   const lights=Math.max(sky.night,Math.min(1,rain*1.12))
   const clouds=this.clouds
   clouds.wet.value=rain
   clouds.sun.value.copy(sky.sun).normalize();clouds.moon.value.copy(sky.moon).normalize()
+  const air=atmosphere(clouds.sun.value.y,this.camera.position.y)
+  clouds.air.value=air.density
+  clouds.incident.value.set(air.red,air.green,air.blue)
   clouds.lightLevel.value=sky.light*(1-rain*.54)
   clouds.rotation.value=sky.progress*2*Math.PI;clouds.warm.value=sky.warm*(1-rain)
   clouds.phase.value=sky.phase
   const mist=clamp((pos.y-380)/1100,0,1)*clamp(.5+.48*Math.cos(seconds/111+z/65000),0,1)
   this.wet=clamp((front-.41)*1.32,0,1)
-  const elapsed=this.lastWeather?clamp(seconds-this.lastWeather,0,1):4
-  this.lastWeather=seconds
-  this.puddles+=(rain-this.puddles)*(1-Math.exp(-elapsed/(rain>this.puddles?6:52)))
+  // Evaluate recent rainfall at this location so late arrivals see the
+  // same standing water and have the same tyre grip as existing drivers.
+  this.puddles=0
+  for(let i=12;i>=0;i--){
+   const previous=clamp((weather(seconds-i*10)-.64)*1.55,0,1)
+   this.puddles+=(previous-this.puddles)*(previous>this.puddles?.81:.175)
+  }
   const strike=seconds%19.73
   this.flash=rain>.68?Math.max(0,1-strike*6, .61-Math.abs(strike-.27)*9):0
   this.condition=rain>.68?'Thunderstorm':rain>.15?'Monsoon rain':mist>.65?'Mountain mist':sky.night>.77?'Night':sun>.54?'Golden hour':'Partly cloudy'
@@ -347,8 +343,8 @@ export class View{
   this.ambient.color.set(0x99baff).lerp(this.skylight,sky.light)
   this.renderer.toneMappingExposure=1.16-.23*sky.light+.08*rain
   const adaptive=this.mode==='120 Hz'||this.mode==='Auto'
-  this.land.weather(pos,x,z,this.wet,this.puddles,!this.low&&(adaptive||this.scale>.85),lights,rain,this.camera.getWorldDirection(this.forward))
-  this.land.cullPlants(this.camera,x,z,time,adaptive&&this.flash<.01,this.pressured)
+  this.land.weather(pos,x,z,this.wet,this.puddles,!this.low&&(adaptive||this.resolution.scale>.85),lights,rain,this.camera.getWorldDirection(this.forward))
+  this.land.cullPlants(this.camera,x,z,time,adaptive&&this.flash<.01,this.pressured,this.sun.castShadow)
   const dim=lights<.02?0:lights
   for(let i=0;i<this.beams.length;i++){
    const lamp=this.beams[i],side=i*2-1
@@ -360,11 +356,11 @@ export class View{
    lamp.target.position.copy(this.beamTarget)
   }
   const origin=this.land.origin
-  breeze.value.set(time*1.84,.25+.13*Math.sin(seconds*.42)+rain*.85,(origin.x*.117+origin.z*.078)%(Math.PI*200))
+  breeze.value.set(seconds*1.84%(Math.PI*200),.25+.13*Math.sin(seconds*.42)+rain*.85,(origin.x*.117+origin.z*.078)%(Math.PI*200))
   this.clouds.mesh.position.copy(this.camera.position)
   this.clouds.cover.value=.501-rain*.26
   this.clouds.drift.value.set((seconds*.0005)%5,(seconds*.000155)%5)
-  this.rainfall(rain,time,sky.light)
+  this.rainfall(rain,seconds%4096,sky.light)
   // Align to the shadow camera's axes, independently of the floating origin.
   const grid=90/this.sun.shadow.mapSize.x
   const source=moonlit?sky.moon:sky.sun
@@ -386,6 +382,8 @@ export class View{
    this.sun.shadow.needsUpdate=true
    this.lastShadow=time;this.shadowCenter.copy(pos)
   }
+ }
+ render(){
   if(this.pipeline)this.pipeline.render()
   else this.renderer.render(this.scene,this.camera)
  }

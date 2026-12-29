@@ -123,6 +123,7 @@ with sync_playwright() as playwright:
     page.locator("#username").fill("Anu 21")
     page.locator("#join").tap()
     assert page.locator("#rename").inner_text().endswith("Anu 21")
+    page.get_by_role("tab", name="Audio").tap()
     peer = page.locator('[data-mute="'+page.evaluate("peerID")+'"]')
     peer.tap()
     assert peer.inner_text().lower().startswith("unmute")

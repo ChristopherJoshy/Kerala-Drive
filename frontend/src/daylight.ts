@@ -4,6 +4,17 @@ import {clamp} from './map.ts'
 export const daySeconds=1920
 export const lunarDays=29.53059
 const tau=2*Math.PI
+// Sea-level Rayleigh coefficients per metre for red, green and blue,
+// integrated through an exponential atmosphere of scale height 8 km.
+export const rayleighDepth=[5.8e-6*8000,13.5e-6*8000,33.1e-6*8000] as const
+export const horizonCurvature=2*8000/(Math.PI*6371000)
+export function atmosphere(sunHeight:number,altitude:number){
+ const density=Math.exp(-Math.max(0,altitude)/8000)
+ // Sunlight incident on the midpoint of the scattering column. The
+ // curved horizon limits the slant path even at grazing incidence.
+ const mass=.5*density/Math.sqrt(Math.max(0,sunHeight)**2+horizonCurvature)
+ return {density,red:Math.exp(-mass*rayleighDepth[0]),green:Math.exp(-mass*rayleighDepth[1]),blue:Math.exp(-mass*rayleighDepth[2])}
+}
 function smooth(a:number,b:number,x:number){
  const t=clamp((x-a)/(b-a),0,1)
  return t*t*(3-2*t)

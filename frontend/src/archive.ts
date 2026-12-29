@@ -3,6 +3,7 @@ import {nearby,revision,type Manifest,type Entry} from './chunkFormat'
 import {Chunk} from './worldGeometry'
 import type {Payload} from './decodeChunk'
 import {gameURL} from './gameOrigin'
+import {download,readMap} from './downloads'
 
 // A clean checkout without a local bake uses the same geometry generators.
 const indices=import.meta.glob('../baked/index.json',{query:'?url',import:'default'})
@@ -10,7 +11,7 @@ async function manifest():Promise<Manifest|undefined>{
  const get=Object.values(indices)[0]
  const url=import.meta.env.VITE_GAME_ORIGIN?gameURL('/baked/index.json'):await get?.()
  if(typeof url!=='string')return
- const r=await fetch(url)
+ const r=await readMap(url)
  if(!r.ok)return
  const m:Manifest=await r.json()
  if(m.revision===revision&&/^[0-9a-f]{20}$/.test(m.id)&&m.entries)return m
@@ -20,7 +21,7 @@ export class Archive{
  private worker?:Worker
  private serial=0
  private epoch=0
- private waiting=new Map<number,(data?:Payload)=>void>()
+ private waiting=new Map<number,(data?:Payload,loaded?:number)=>void>()
  private ready=new Map<string,Payload>()
  private reported=false
  async start(x:number,z:number,tiles:Map<string,T.Group>,chunks:Map<string,T.Group>){
@@ -42,7 +43,7 @@ export class Archive{
    const worker=this.worker=new Worker(new URL('./chunkWorker.ts',import.meta.url),{type:'module'})
    worker.onmessage=({data})=>{
     if(data.error&&!this.reported){console.warn('Using local map generator:',data.error);this.reported=true}
-    this.waiting.get(data.token)?.(data.payload)
+    this.waiting.get(data.token)?.(data.payload,data.loaded)
    }
    worker.onerror=()=>{
     this.reported=true
@@ -53,9 +54,13 @@ export class Archive{
    }
   }
   const token=++this.serial
+  const job=download()
   return new Promise<Payload|undefined>(resolve=>{
    const timeout=setTimeout(()=>this.waiting.get(token)?.(),8000)
-   this.waiting.set(token,payload=>{clearTimeout(timeout);this.waiting.delete(token);resolve(payload)})
+   this.waiting.set(token,(payload,loaded)=>{
+    if(loaded!==undefined){job.progress({loaded,total:length});return}
+    clearTimeout(timeout);this.waiting.delete(token);job.finish();resolve(payload)
+   })
    this.worker!.postMessage({id,key,entry,token})
   })
  }

@@ -15,38 +15,47 @@ import {viewer,reach,setPlantRange,plantWetness,grove,trimGrove,random,woods,mea
 import {roughSky} from './lighting'
 import {depressions,fieldSize,period} from './surface'
 import {bands,tileDistance} from './terrain'
-import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,time,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs} from 'three/tsl'
+import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs} from 'three/tsl'
+import {worldClock} from './clock'
+import {download} from './downloads'
+const time=uniform(0)
 const textures=new T.LoadingManager()
 const texture=new T.TextureLoader(textures)
 // Albedo is sRGB. Normal and packed ambient occlusion / roughness /
  // metalness are data, sampled in linear space. Reuse maps across batches.
 const maps=new Map<string,T.Texture>()
-export async function prepareMaps(renderer:T.WebGPURenderer,low:boolean){
+export async function prepareMaps(renderer:T.WebGPURenderer,low:boolean,adaptive:boolean){
  const compact=import.meta.glob('../textures/*.ktx2',{query:'?url',import:'default',eager:true})
  const full=import.meta.glob('../textures/2k/*.ktx2',{query:'?url',import:'default',eager:true})
- const sources=low||!Object.keys(full).length?compact:full
+ // In adaptive modes keep the road directly below the camera at 2K.
+ // Other surfaces keep the same scanned material and complete mip chain.
+ const sources=low||adaptive||!Object.keys(full).length?compact:full
  if(!Object.keys(sources).length)return
  const loader=new KTX2Loader().setTranscoderPath('/basis/').setWorkerLimit(2).detectSupport(renderer)
  try{
   // Keep a bounded number of downloads and transcodes in flight. In
   // particular, avoid a burst of all 25 large maps on a mobile connection.
-  const queue=Object.entries(sources).values()
+  const queue=Object.entries(sources).map(([file,url])=>{
+   const name=file.split('/').at(-1)!
+   const road=!low&&adaptive&&name.startsWith('asphalt_02')
+   return {file,url:road?full['../textures/2k/'+name]??url:url,job:download()}
+  }).values()
   async function load(){
-   for(const [file,url] of queue){
+   for(const {file,url,job} of queue){
     const name=file.split('/').at(-1)!.slice(0,-5)
     const data=/_(arm|Rough|nor_gl)$/.test(name)
     try{
-     const map=await loader.loadAsync(url as string).catch(()=>{
+     const map=await loader.loadAsync(url as string,job.progress).catch(()=>{
       // Retry the compact version of the same PBR scan before using JPEG.
       const alt=compact['../textures/'+name+'.ktx2']
-      return loader.loadAsync((alt??url) as string)
+      return loader.loadAsync((alt??url) as string,job.progress)
      })
      map.colorSpace=data?T.NoColorSpace:T.SRGBColorSpace
      map.wrapS=map.wrapT=T.RepeatWrapping
      map.anisotropy=data?4:low?8:16
      renderer.initTexture(map)
      maps.set(name,map)
-    }catch{console.warn('Using source texture',name)}
+    }catch{console.warn('Using source texture',name)}finally{job.finish()}
    }
   }
   await Promise.all(Array.from({length:low?3:5},load))
@@ -390,6 +399,7 @@ export class Scenery{
   }
  }
  weather(pos:T.Vector3,x:number,z:number,wet:number,pools:number,reflect:boolean,lamps:number,rain:number,forward:T.Vector3){
+  time.value=worldClock.now()*.001%10000
   rainfall.value=rain;plantWetness.value=wet
   this.ocean.visible=this.atlas.coastDistance(x,z)<14000
   this.ocean.position.set(pos.x,-.16,pos.z)
@@ -508,7 +518,20 @@ export class Scenery{
  private mirrorTime=-1
  private mirrorEye=new T.Vector3()
  private mirrorRotation=new T.Quaternion()
- cullPlants(camera:T.PerspectiveCamera,x:number,z:number,time:number,adaptive:boolean,pressured=false){
+ private bounds=new T.Sphere()
+ // Reuse the camera and reflected frusta for moving meshes. Keep near
+ // shadow casters and allow for motion between padded view updates.
+ visible(x:number,y:number,z:number,radius:number){
+  const b=this.bounds
+  b.center.set(x,y,z)
+  if(this.sunShadows&&b.center.distanceToSquared(this.lastEye)<55*55)return true
+  b.radius=radius+3+b.center.distanceTo(this.lastEye)*.035
+  return (this.frustum.intersectsSphere(b)||this.mirrorActive&&this.reflectedView.intersectsSphere(b))&&
+    (this.mirrorActive||!this.walls.hidden(b))
+ }
+ private sunShadows=false
+ cullPlants(camera:T.PerspectiveCamera,x:number,z:number,time:number,adaptive:boolean,pressured:boolean,shadows:boolean){
+  this.sunShadows=shadows
   // Reuse the selection until the view moves outside the padded bounds.
   // Reflections can see offscreen instances. Keep the complete distance
   // selection for those passes, and always retain nearby shadow casters.
@@ -553,6 +576,16 @@ export class Scenery{
    }
   }
   for(const group of this.vegetation.values())trimGrove(group,x,z,this.frustum,mirror?this.reflectedView:undefined,this.walls)
+  // Grass clusters receive shadows and stay out of planar passes. Leave
+  // the parent visibility to the streaming radius and cull only its meshes.
+  for(const group of this.grasses.values())for(const mesh of group.children){
+   if(!(mesh instanceof T.InstancedMesh))continue
+   if(!mesh.boundingSphere)mesh.computeBoundingSphere()
+   const b=this.bounds.copy(mesh.boundingSphere!)
+   b.center.add(group.position)
+   b.radius+=4+this.lastEye.distanceTo(b.center)*.035
+   mesh.visible=this.frustum.intersectsSphere(b)&&!this.walls.hidden(b)
+  }
  }
  setupLayers(camera:T.PerspectiveCamera){
   // Individual grass blades project to less than a pixel in the 0.32x

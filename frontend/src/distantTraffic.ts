@@ -2,6 +2,7 @@ import * as T from 'three/webgpu'
 import {attribute,texture,uniform,uv,vec2} from 'three/tsl'
 import atlas from './trafficAtlas.json'
 import type {NPC} from './vehicles'
+import type {Scenery} from './scenery'
 
 const rows=Object.keys(atlas.models).length
 const lamps=uniform(0)
@@ -10,7 +11,7 @@ export function trafficLights(strength:number){lamps.value=strength}
 // One reusable draw for vehicles that project to only a few dozen pixels.
 // Collision, the driver, near meshes and the original physics stay intact.
 export class DistantTraffic{
- private slot=new T.InstancedBufferAttribute(new Float32Array(12*2),2)
+ private slot=new T.InstancedBufferAttribute(new Float32Array(16*2),2)
  private transform=new T.Object3D()
  private batch?:T.InstancedMesh
  async load(scene:T.Scene){
@@ -34,17 +35,18 @@ export class DistantTraffic{
   batch.count=0;batch.visible=false
   scene.add(batch)
  }
- draw(cars:NPC[],camera:T.PerspectiveCamera,low:boolean){
+ draw(cars:NPC[],camera:T.PerspectiveCamera,low:boolean,land:Scenery){
   const batch=this.batch
-  if(!batch)return
   const focal=innerHeight/(2*Math.tan(camera.fov*Math.PI/360))
   const transform=this.transform
   let count=0
   for(const car of cars){
    const obj=car.vehicle,p=obj.position
+   if(!land.visible(p.x,p.y+1,p.z,car.id==='bus'?7:4)){obj.visible=false;continue}
+   if(!batch){obj.visible=true;continue}
    const model=car.id==='bus'&&car.label==='Private bus'?'private':car.id
    const frame=atlas.models[model as keyof typeof atlas.models]
-   if(!frame)continue
+   if(!frame){obj.visible=true;continue}
    const x=camera.position.x-p.x,z=camera.position.z-p.z
    const distance=Math.hypot(x,z)
    const limit=Math.max(car.id==='bus'?140:95,frame.width*focal/(low?52:38))
@@ -61,6 +63,7 @@ export class DistantTraffic{
    transform.updateMatrix()
    batch.setMatrixAt(count++,transform.matrix)
   }
+  if(!batch)return
   batch.count=count;batch.visible=count>0
   if(count){
    batch.computeBoundingSphere()

@@ -1,6 +1,7 @@
 import * as T from 'three/webgpu'
 import {texture3D,vec3,vec4,uniform,positionWorld,cameraPosition,float,smoothstep,mix,fract,sin,cos,varying} from 'three/tsl'
 import {random} from './grove'
+import {horizonCurvature,rayleighDepth} from './daylight'
 
 // Tileable 3D value noise, prepared once. March a slab above the camera and
 // accumulate front-to-back transmittance. Opaque terrain rejects covered pixels.
@@ -28,7 +29,8 @@ export function clouds(low:boolean){
  // A curved shell keeps cloud detail finite and round at the horizon.
  const inv=ray.y.max(0).mul(.73).add(.27).reciprocal()
  const wet=uniform(0)
- const azimuth=ray.dot(sun).max(0)
+ const angle=ray.dot(sun)
+ const azimuth=angle.max(0)
  let opacity=float(0).add(0),light=float(0).add(0)
  // Integrate the same cloud volume with wider steps on small devices.
  // Preserve transmittance instead of halving the apparent cloud density.
@@ -49,9 +51,16 @@ export function clouds(low:boolean){
  const depth=light.div(opacity.max(.01)).add(silver).clamp()
  const clouds=mix(vec3(.145,.204,.289),vec3(1.62,1.55,1.46),depth)
  const night=mix(vec3(.017,.034,.065),vec3(.0018,.004,.015),height)
- const daylight=mix(vec3(.59,.774,.91),vec3(.052,.236,.557),height)
- const sunset=vec3(1.8,.5,.11).mul(warm).mul(height.oneMinus()).mul(azimuth.mul(.84).add(.21))
- const horizon=mix(night,daylight,lightLevel).add(sunset)
+ // Single scattering with Beer-Lambert extinction. Integrate optical
+ // depth on the sky vertices and evaluate the angular phase per pixel.
+ const air=uniform(1),incident=uniform(new T.Vector3(1,1,1))
+ const elevation=ray.y.max(0)
+ const mass=air.div(elevation.mul(elevation).add(horizonCurvature).sqrt())
+ const scatter=varying(vec3(...rayleighDepth).mul(mass.negate()).exp().oneMinus())
+ const angular=angle.mul(angle).add(1).mul(3/(16*Math.PI))
+ const daylight=scatter.mul(angular.mul(21)).mul(incident)
+ const sunset=incident.mul(warm).mul(height.oneMinus()).mul(azimuth.mul(1.55).add(.23))
+ const horizon=mix(night,mix(daylight,vec3(.36,.44,.54),wet.mul(.78)),lightLevel).add(sunset)
  // Sample a sky-fixed star field. Rotate around the celestial pole instead
  // of putting points on the camera or generating new speckles per frame.
  const s=sin(rotation),c=cos(rotation)
@@ -59,7 +68,7 @@ export function clouds(low:boolean){
  const hash=fract(sin(sphere.floor().dot(vec3(12.9898,78.233,39.419))).mul(43758.54))
  const stars=smoothstep(.972,1,hash).mul(smoothstep(.05,.225,fract(sphere).sub(.5).length()).oneMinus())
   .mul(lightLevel.oneMinus()).mul(smoothstep(.03,.24,ray.y))
- const glare=vec3(1,.79,.5).mul(azimuth.pow(24).mul(.26).add(azimuth.pow(540).mul(2.1))
+ const glare=incident.mul(azimuth.pow(24).mul(.26).add(azimuth.pow(540).mul(2.1))
   .add(smoothstep(.99988,.99993,azimuth).mul(24))).mul(smoothstep(-.07,.01,sun.y))
  const local=ray.sub(moon).div(.019)
  const disk=local.length()
@@ -71,7 +80,7 @@ export function clouds(low:boolean){
  const lining=mix(clouds,vec3(.18,.235,.29).add(depth.mul(.39)),wet)
   .mul(lightLevel.mul(.98).add(.02)).add(sunset.mul(.49)).add(flash.mul(1.45))
  mat.colorNode=mix(sky,lining,opacity.mul(smoothstep(-.035,.15,ray.y))).add(flash.mul(.5))
- const mesh=new T.Mesh(new T.SphereGeometry(12000,24,16),mat)
+ const mesh=new T.Mesh(new T.SphereGeometry(12000,48,64),mat)
  mesh.renderOrder=100
- return {mesh,wet,cover,drift,sun,moon,phase,rotation,lightLevel,warm,flash}
+ return {mesh,wet,cover,drift,sun,moon,phase,rotation,lightLevel,warm,flash,air,incident}
 }

@@ -24,11 +24,12 @@ function lettering(text:string,bg:string,fg:string,width:number,height:number){
  return mesh
 }
 export function livery(vehicle:T.Group,publicBus:boolean,destination:string){
+ destination=vehicle.userData.destination=Array.from(destination).slice(0,30).join('')
  const lod=vehicle.children.find(c=>c instanceof T.LOD)
  const interior=lod instanceof T.LOD?lod.levels[0].object:vehicle
  // Keep passengers on the near level, sharing the same compact seated
  // geometry. Seat spacing leaves an aisle and a clear space by both doors.
- const seed=destination.length+vehicle.id
+ const seed=destination.length+(publicBus?37:23)
  const seats=new Map<T.BufferGeometry,T.InstancedMesh>()
  for(let row=0;row<10;row++)for(const side of [-1,1]){
   const n=seed+row*37+side*17

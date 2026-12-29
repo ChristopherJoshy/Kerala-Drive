@@ -58,6 +58,11 @@ func TestMotionSnapshot(t *testing.T) {
 	if hex.EncodeToString(got) != wire {
 		t.Fatalf("unexpected motion snapshot %x", got)
 	}
+	p.stamp = 1234567 - 143
+	timed := motionSnapshot(time.UnixMilli(1234567), capacity, []Peer{p}, true)
+	if hex.EncodeToString(timed) != "02"+wire[2:]+"8f00" {
+		t.Fatalf("unexpected timed motion snapshot %x", timed)
+	}
 }
 
 func makeWorld() *world { return &world{members: make(map[string]*client)} }
@@ -197,8 +202,8 @@ func TestProximityAndMute(t *testing.T) {
 	for _, p := range []*client{a, b, c} {
 		w.receive(p, message{Type: "move", State: State{Model: "gt"}})
 	}
-	b.X = 12.5
-	c.X = 25
+	b.X = 500
+	c.X = 1000
 	w.receive(a, message{Type: "voice", Data: "invalid@@"})
 	if len(b.out) > 0 {
 		t.Fatal("invalid audio forwarded")
@@ -211,11 +216,14 @@ func TestProximityAndMute(t *testing.T) {
 	if err := json.Unmarshal(<-b.out, &voice); err != nil || voice.Gain != .5 {
 		t.Fatal("incorrect attenuation")
 	}
+	b.X = 12.5
+	c.X = 25
 	w.receive(a, message{Type: "say", Data: "Hello"})
 	if len(b.out) != 1 {
 		t.Fatal("continuous voice blocked text")
 	}
 	<-b.out
+	c.X = 1000
 	w.receive(a, message{Type: "say", Data: "Flood"})
 	w.receive(a, message{Type: "voice", Data: "gICA"})
 	if len(b.out) != 0 {

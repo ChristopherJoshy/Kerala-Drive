@@ -45,7 +45,7 @@ async function cache(name:string,bytes?:Uint8Array){
   }finally{handle.close()}
  }catch{/* A storage error must never prevent a network read. */}
 }
-async function load(id:string,key:string,[offset,length,bytes]:Entry){
+async function load(id:string,key:string,[offset,length,bytes]:Entry,token:number){
  const name=id+'_'+key
  async function decode(data:Uint8Array<ArrayBuffer>){
   if(data.byteLength!==length)throw Error('Truncated map range')
@@ -62,14 +62,25 @@ async function load(id:string,key:string,[offset,length,bytes]:Entry){
   await r.body?.cancel()
   throw Error('Range unavailable')
  }
- const data=new Uint8Array(await r.arrayBuffer())
+ const data=new Uint8Array(length),reader=r.body!.getReader()
+ let loaded=0,reported=0
+ for(;;){
+  const {value,done}=await reader.read()
+  if(done)break
+  data.set(value,loaded);loaded+=value.length
+  if(loaded-reported>131072||loaded===length){
+   self.postMessage({token,loaded})
+   reported=loaded
+  }
+ }
+ if(loaded!==length)throw Error('Truncated map range')
  const result=await decode(data)
  await cache(name,data)
  return result
 }
 self.onmessage=async ({data:{id,key,entry,token}}:MessageEvent<{id:string,key:string,entry:Entry,token:number}>)=>{
  try{
-  const payload=await load(id,key,entry)
+  const payload=await load(id,key,entry,token)
   const transfer=new Set<ArrayBuffer>()
   for(const part of payload.parts){
    part.normals=packNormals(part.attributes.normal)
