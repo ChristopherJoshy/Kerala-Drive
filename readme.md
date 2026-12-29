@@ -26,7 +26,16 @@ In settings you can switch between petrol, turbo and electric powertrains, recor
 
 The Vercel project root is `frontend`. Its [vercel.json](frontend/vercel.json) installs the locked dependencies and builds the Vite client with cross-origin isolation. Use Node.js 24. The Go process, spatial packs, generated archives and local credentials stay outside Vercel.
 
-For a separate frontend deployment, set `VITE_GAME_ORIGIN` to the public HTTPS origin serving the game data, with no path or trailing slash. Configure that exact Vercel production origin as an allowed WebSocket origin at the game server before using the split deployment. Same-origin hosting requires no variable. Check that the browser receives a WebSocket welcome from `/world` and can load `/elevation.bin`, `/hospitals.json`, `/cover/`, `/tiles/` and `/infill/`. An HTML fallback on these routes will break loading.
+For a separate frontend deployment, set `VITE_GAME_ORIGIN` in Vercel before building. Use the public HTTPS origin serving the game data, with no path or trailing slash. On the game server set `KERALA_FRONTEND_ORIGIN` to the exact production HTTPS origin assigned by Vercel. The server permits its own host by default and rejects wildcards. Same-origin hosting requires neither variable.
+
+On the VPS, run `sudo systemctl edit kerala-drive` and add the following lines, replacing the example URL with the deployed frontend origin.
+
+```ini
+[Service]
+Environment="KERALA_FRONTEND_ORIGIN=https://your-project.vercel.app"
+```
+
+Run `sudo systemctl restart kerala-drive` when the world is empty. This clears in-memory sessions. Check that the browser receives a WebSocket welcome from `/world` and can load `/elevation.bin`, `/hospitals.json`, `/cover/`, `/tiles/` and `/infill/`. The public data routes must permit cross-origin reads. An HTML fallback on these routes will break loading.
 
 A fresh clone already contains the runtime vehicle assets. Raw vehicle archives, the full offline GIS inputs, the local elevation and spatial packs and baked geometry remain outside Git. For a local server, use the prepared workspace or rebuild the GIS inputs first. See [source coverage and build order](docs/architecture.md).
 

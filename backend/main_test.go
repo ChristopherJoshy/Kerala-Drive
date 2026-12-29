@@ -1,13 +1,51 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/coder/websocket"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
+
+func TestFrontendOrigins(t *testing.T) {
+	for _, value := range []string{"http://client.example", "https://*.vercel.app", "https://[ab].example", "https://a.example/", "https://user@b.example", "https://", "https://example.com?q=1"} {
+		if _, err := frontendOrigins(value); err == nil {
+			t.Errorf("accepted invalid origin %q", value)
+		}
+	}
+	const client = "https://client.example"
+	for _, setting := range []string{"", client} {
+		w := makeWorld()
+		var err error
+		w.origins, err = frontendOrigins(setting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := httptest.NewServer(http.HandlerFunc(w.socket))
+		defer s.Close()
+		for _, origin := range []string{s.URL, client, "https://client.example.other", "http://client.example"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			c, res, err := websocket.Dial(ctx, s.URL, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {origin}}})
+			cancel()
+			if c != nil {
+				c.CloseNow()
+			}
+			if origin == s.URL || origin == setting {
+				if err != nil {
+					t.Errorf("origin %q should connect with setting %q: %v", origin, setting, err)
+				}
+			} else if err == nil || res == nil || res.StatusCode != http.StatusForbidden {
+				t.Errorf("expected forbidden for %q with setting %q, got %v", origin, setting, err)
+			}
+		}
+	}
+}
 
 func TestMotionSnapshot(t *testing.T) {
 	p := Peer{ID: "AAECAwQF", State: State{

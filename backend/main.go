@@ -13,6 +13,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -56,6 +57,7 @@ type client struct {
 }
 type world struct {
 	sync.Mutex
+	origins []string
 	members map[string]*client
 	queue   []*client
 	used    int
@@ -274,8 +276,22 @@ func (w *world) receive(c *client, m message) {
 		}
 	}
 }
+
+// The websocket library always permits the current host. Only add an exact
+// HTTPS origin for a separately hosted client. OriginPatterns accepts globs.
+func frontendOrigins(origin string) ([]string, error) {
+	if origin == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || origin != "https://"+u.Host || strings.ContainsAny(u.Host, "*?[]\\") {
+		return nil, fmt.Errorf("KERALA_FRONTEND_ORIGIN must be an exact HTTPS origin without a path or wildcard")
+	}
+	return []string{origin}, nil
+}
+
 func (w *world) socket(rw http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(rw, r, nil)
+	conn, err := websocket.Accept(rw, r, &websocket.AcceptOptions{OriginPatterns: w.origins})
 	if err != nil {
 		return
 	}
@@ -395,6 +411,10 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
 	worldPath := flag.String("world", "data", "directory containing world.pack and world.json")
 	flag.Parse()
+	origins, err := frontendOrigins(os.Getenv("KERALA_FRONTEND_ORIGIN"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer serveCells(*worldPath, "world", "tiles").Close()
 	if _, err := os.Stat(filepath.Join(*worldPath, "infill.json")); os.IsNotExist(err) {
 		http.HandleFunc("GET /infill/{key}", func(rw http.ResponseWriter, r *http.Request) { io.WriteString(rw, "[]") })
@@ -417,7 +437,7 @@ func main() {
 			http.ServeFile(rw, r, "data/"+f)
 		})
 	}
-	w := &world{members: make(map[string]*client)}
+	w := &world{members: make(map[string]*client), origins: origins}
 	go func() {
 		for now := range time.Tick(50 * time.Millisecond) {
 			w.frame(now)
