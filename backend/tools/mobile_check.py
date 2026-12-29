@@ -1,9 +1,10 @@
 """Check touch driving, landmark photographs and local voice using a fake device."""
 from pathlib import Path
+import sys
 
 from playwright.sync_api import sync_playwright
 
-origin = "http://127.0.0.1:8081"
+origin = sys.argv[1].rstrip("/") if len(sys.argv)>1 else "http://127.0.0.1:8081"
 output = Path("backend/data")
 
 with sync_playwright() as playwright:
@@ -26,26 +27,60 @@ with sync_playwright() as playwright:
         }
     """)
     page.goto(origin + "/?renderer=webgl")
+    page.locator("#username").fill("<script>")
+    page.locator("#join").tap()
+    assert page.locator("#identity").is_visible()
+    page.locator("#username").fill("Test Pilot")
+    page.locator("#join").tap()
+    assert any(c["name"] == "kerala_driver" and c["value"] == "Test%20Pilot" and c["expires"] > 0
+               for c in page.context.cookies())
+    page.reload()
     page.locator("#loading").wait_for(state="hidden", timeout=60000)
+    assert not page.locator("#identity").is_visible()
     page.wait_for_function("window.position!==undefined")
     # Use an independent local client to check received frames, not just UI state.
     page.evaluate("""async()=>{
         window.heard=0
         window.peer=new WebSocket('ws://'+location.host+'/world')
         await new Promise(resolve=>{
-            peer.onopen=()=>peer.send(JSON.stringify({type:'join'}))
+            peer.onopen=()=>peer.send(JSON.stringify({type:'join',name:'HillDriver'}))
             peer.onmessage=e=>{
                 if(typeof e.data!=='string')return
                 const m=JSON.parse(e.data)
                 if(m.type==='welcome'){
                     window.peerID=m.id
-                    peer.send(JSON.stringify({...position,x:position.x+12}))
+                    const a=position.a
+                    window.other={...position,x:position.x+12*Math.sin(a),z:position.z-12*Math.cos(a)}
+                    peer.send(JSON.stringify(other))
                     resolve()
                 }
                 if(m.type==='voice')heard++
             }
         })
     }""")
+    tag = page.locator(".nameplate", has_text="HillDriver")
+    tag.wait_for(state="visible")
+    page.evaluate("peer.send(JSON.stringify({type:'voice',data:btoa('voice'.repeat(160))}))")
+    page.wait_for_selector(".nameplate.speaking")
+    page.wait_for_selector(".nameplate:not(.speaking)")
+    page.screenshot(path=output / "touch-driver.jpg", quality=90)
+    for model in ("coast", "time", "gt"):
+        if model != "gt":
+            with page.expect_response(origin + "/" + model + "-lod.glb") as asset:
+                page.evaluate("model=>peer.send(JSON.stringify({...other,model}))", model)
+            assert asset.value.ok
+        else:
+            page.evaluate("peer.send(JSON.stringify(other))")
+        page.wait_for_timeout(350)
+        tag.wait_for(state="visible")
+        page.screenshot(path=output / ("touch-driver-" + model + ".jpg"), quality=90)
+    assert not page.evaluate("performance.getEntriesByType('resource').some(r=>/\\/(coast|time|gt)\\.glb$/.test(r.name))")
+    page.locator("#map").tap()
+    page.wait_for_timeout(1500)
+    page.locator("#search").fill("HillDriver")
+    page.get_by_role("button", name="HillDriver · Online driver").tap()
+    page.screenshot(path=output / "touch-drivers-map.jpg", quality=90)
+    page.locator("#close").tap()
     session = page.context.new_cdp_session(page)
 
     def finger(code, n):
@@ -64,6 +99,7 @@ with sync_playwright() as playwright:
     page.wait_for_function("position.speed===0")
     touch()
     page.wait_for_function("heard>0", timeout=10000)
+    page.wait_for_selector("#mic.speaking")
     assert page.locator("#mic").get_attribute("aria-pressed") == "true"
     page.locator("#mic").tap()
     page.wait_for_timeout(250)
@@ -74,9 +110,19 @@ with sync_playwright() as playwright:
     page.locator("#mic").tap()
     page.wait_for_function("n=>heard>n", arg=received, timeout=10000)
     page.locator("#mic").tap()
+    page.locator("#radio").tap()
+    page.wait_for_selector("#radio.on")
+    page.locator("#radio").tap()
+    page.wait_for_selector("#radio:not(.on)")
+    assert not page.evaluate("performance.getEntriesByType('resource').some(r=>r.name.endsWith('/monsoon.mp3'))")
     page.screenshot(path=output / "touch-drive.jpg", quality=92)
     page.locator("#menu").tap()
     assert page.locator("#quality").input_value() == "Fast"
+    assert page.locator("#rename").inner_text().endswith("Test Pilot")
+    page.locator("#rename").tap()
+    page.locator("#username").fill("Anu 21")
+    page.locator("#join").tap()
+    assert page.locator("#rename").inner_text().endswith("Anu 21")
     peer = page.locator('[data-mute="'+page.evaluate("peerID")+'"]')
     peer.tap()
     assert peer.inner_text().lower().startswith("unmute")
@@ -112,4 +158,4 @@ with sync_playwright() as playwright:
     page.screenshot(path=output / "touch-pala.jpg", quality=92)
     browser.close()
     assert not errors, errors
-    print("Touch pedals, local fake voice, both mute controls, school and hospital sources, GPS search and Pala photo/travel passed.")
+    print("Username, return cookie, nameplate, map, speaking icons, rename, touch pedals, radio, voice, mutes and travel passed.")

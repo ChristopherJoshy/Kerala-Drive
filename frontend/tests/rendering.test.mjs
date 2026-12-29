@@ -8,7 +8,102 @@ import {readFile,readdir} from 'node:fs/promises'
 import {finishes,textureVehicle} from '../src/materials.ts'
 import {grove,trimGrove,woods} from '../src/grove.ts'
 import {finish} from '../encode.mjs'
-import {dispose,splitBlocks} from '../src/districtGeometry.ts'
+import {dispose,splitBlocks,onlySoil} from '../src/districtGeometry.ts'
+import {wallFaces,WallCuller} from '../src/visibility.ts'
+import {packNormals} from '../src/decodeChunk.ts'
+import {prepareSky} from '../src/lighting.ts'
+import {driverName} from '../src/driverName.ts'
+
+test('driver names support Malayalam and reject markup or invisible overrides',()=>{
+ assert.equal(driverName('  അനു  22  '),'അനു 22')
+ for(const bad of ['','_-.','\u202eA','<img>','x'.repeat(21)])assert.equal(driverName(bad),'')
+})
+
+test('Fast reflection probe averages linear HDR without clipping bright highlights',()=>{
+ const data=new Uint16Array(2048*1024*4)
+ data[0]=T.DataUtils.toHalfFloat(16)
+ data[2048*4+4]=T.DataUtils.toHalfFloat(4)
+ const sky=new T.DataTexture(data,2048,1024,T.RGBAFormat,T.HalfFloatType)
+ prepareSky(sky,false)
+ assert.equal(sky.image.data,data)
+ prepareSky(sky,true)
+ assert.equal(sky.image.width,1024)
+ assert.equal(sky.image.height,512)
+ assert.equal(T.DataUtils.fromHalfFloat(sky.image.data[0]),5)
+})
+
+test('rural shader selection preserves rice, pavement and sand at shared edges',()=>{
+ const g=new T.BufferGeometry()
+ assert.equal(onlySoil(g),false)
+ const flags=new T.Float32BufferAttribute([1,320,0,0,0,320,0,0],4)
+ g.setAttribute('crop',flags)
+ assert.equal(onlySoil(g),true)
+ flags.setZ(1,1)
+ assert.equal(onlySoil(g),false)
+ flags.setZ(1,0);flags.setW(1,1)
+ assert.equal(onlySoil(g),false)
+})
+
+test('only objects fully behind a solid wall are hidden across origin shifts',()=>{
+ const wall=new T.BufferGeometry(),faces=[]
+ wall.setAttribute('position',new T.Float32BufferAttribute([-6,0,-10,6,0,-10,6,8,-10,-6,8,-10],3))
+ wall.setIndex([0,1,2])
+ finish(wallFaces(wall,faces))
+ assert.equal(faces.length,0)
+ wall.setIndex([0,1,2,0,2,3])
+ finish(wallFaces(wall,faces))
+ assert.equal(faces.length,1)
+ const culler=new WallCuller()
+ for(const offset of [new T.Vector3(),new T.Vector3(-310,0,582)]){
+  const at=(x,y,z)=>new T.Vector3(x,y,z).add(offset)
+  culler.begin(at(0,4,0))
+  culler.add(faces,offset)
+  const hidden=(x,y,z,r=1)=>culler.hidden(new T.Sphere(at(x,y,z),r))
+  assert.equal(hidden(0,4,-20),true)
+  assert.equal(hidden(0,4,-9),false)
+  assert.equal(hidden(0,4,-10.5),false)
+  assert.equal(hidden(11,4,-20),false)
+  assert.equal(hidden(0,10,-20,3),false)
+  assert.equal(hidden(0,4,20),false)
+  culler.begin(at(0,4,-15))
+  assert.equal(culler.active,false)
+ }
+})
+
+test('normal packing preserves signed components and aligned strides',()=>{
+ const normals=new Float32Array([-1,0,0,0,1,0,.6,0,-.8])
+ const packed=packNormals(normals)
+ assert.equal(packed.byteLength,24)
+ const attribute=new T.InterleavedBufferAttribute(new T.InterleavedBuffer(packed,4),3,0,true)
+ for(let i=0;i<attribute.count;i++){
+  const normal=new T.Vector3().fromBufferAttribute(attribute,i)
+  assert.ok(normal.distanceTo(new T.Vector3().fromArray(normals,i*3))<.00003)
+ }
+})
+
+test('every traffic angle has a matching colour and PBR atlas cell',async()=>{
+ const {views,models}=JSON.parse(await readFile('src/trafficAtlas.json','utf8'))
+ const rows=Object.values(models)
+ assert.deepEqual(rows.map(m=>m.row),rows.map((_,i)=>i))
+ const images=await Promise.all(['traffic','traffic-material'].map(name=>
+  sharp('public/'+name+'.webp').ensureAlpha().raw().toBuffer({resolveWithObject:true})))
+ const [{info:{width,height},data:color},{info,data:material}]=images
+ assert.equal(info.width,width)
+ assert.equal(info.height,height)
+ const w=width/views,h=height/rows.length
+ for(const model of rows)for(let i=0;i<views;i++){
+  let covered=0,lo=255,hi=0
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const k=((model.row*h+y)*width+i*w+x)*4
+   assert.equal(color[k+3],material[k+3])
+   if(!color[k+3])continue
+   covered++
+   assert.ok(material[k+1]>0)
+   lo=Math.min(lo,material[k]);hi=Math.max(hi,material[k])
+  }
+  assert.ok(covered>100&&hi>lo,'row '+model.row+' view '+i)
+ }
+})
 
 test('evicting a streamed tile releases render objects and only its owned geometry',()=>{
  const scene=new T.Scene(),group=new T.Group()

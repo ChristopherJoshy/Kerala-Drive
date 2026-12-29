@@ -18,6 +18,18 @@ test('motion-v1 decodes the Go sample, rejects partial packets and caps peer cou
  assert.equal(snapshot(oversized.buffer),undefined)
 })
 
+test('other drivers steer smoothly and wheels turn forward across wrapped and multi-turn packets',()=>{
+ const a={model:'gt',x:0,z:0,a:0,spin:3.1,steer:-.2,speed:1}
+ const out={}
+ interpolate(out,a,{...a,spin:-3.1,steer:.4},.5,.05)
+ assert.ok(Math.abs(out.spin-Math.PI)<.001)
+ assert.ok(Math.abs(out.steer-.1)<.001)
+ for(const speed of [-45,45]){
+  interpolate(out,{...a,speed},{...a,speed,z:-speed*.05},.5,.05)
+  assert.ok(Math.abs(out.spin-3.1-Math.sign(speed)*Math.PI)<.001)
+ }
+})
+
 test('replay and peers cross the yaw wrap without spinning or overshooting stops',()=>{
  const a={x:44226.4,z:-61470,y:9.5,a:3.13,speed:18,pitch:0,roll:0,gear:3}
  const b={...a,a:-3.13}

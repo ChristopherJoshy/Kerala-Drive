@@ -12,14 +12,16 @@ import {Network} from './network'
 import {View} from './view'
 import {el,hud,notify} from './hud'
 import {Replay} from './replay'
+import {chooseName} from './driverName'
 
+const profile=chooseName()
 const atlas=new Atlas(),d=new Driver(),view=new View()
 const land=await view.loadWorld(atlas).catch(e=>{
  el('progress').textContent='Unable to start graphics. Reload the page to retry.'
  throw e
 })
-const sound=new Sound(),traffic=new Traffic(view.scene,land,sound),net=new Network(view.scene,land,sound,notify)
-const chart=new WorldMap(atlas)
+const sound=new Sound(),traffic=new Traffic(view.scene,land,sound),net=new Network(view.scene,land,sound,notify,await profile)
+const chart=new WorldMap(atlas,net)
 const pedestrians=new Pedestrians(view.scene,land)
 const playerWalk=walkingPerson(0),walker=playerWalk.body
 walker.visible=false;view.scene.add(walker)
@@ -27,6 +29,7 @@ let thirdPerson=false
 const panel=el('panel') as HTMLDialogElement
 const keys=new Set<string>()
 let car:T.Group,owned:Mode='gt',camera=0,orbit=0,tilt=0,angle=0,locality='',namedAt={x:Infinity,z:Infinity}
+let occupant:T.Object3D|undefined
 let busy=true,ride:NPC|undefined,parked:{x:number,z:number,a:number,y:number}|undefined
 let destination:(Point&{name:string})|undefined
 let credits=Number(localStorage.getItem('credits')??250),lastTravel=0
@@ -84,6 +87,7 @@ async function selectCar(id:keyof typeof titles){
  const selected=await playerModel(id,view.low)
  if(car)removeModel(car)
  owned=id;car=selected;view.scene.add(car)
+ occupant=car.getObjectByName('occupant')
  d.mode=id;d.place(d.x,d.z,d.a);camera=0;resetCamera()
 }
 function placeName(){
@@ -125,8 +129,7 @@ async function travel(point:Point,hospital?:[number,number,string],initial=false
   }
   resetCamera()
   land.reset(d.x,d.z)
-  await land.archive.prepare(d.x,d.z,land.tiles,land.chunks,true)
-  void land.archive.prepare(d.x,d.z,land.tiles,land.chunks)
+  await land.archive.start(d.x,d.z,land.tiles,land.chunks)
   anchor={x:d.x,z:d.z}
   for(let i=0;land.update(d.x,d.z,view.low);i++){
    if(i%9===8)await new Promise(requestAnimationFrame)
@@ -197,6 +200,7 @@ function mapMenu(){
 }
 function menu(){
  show(`<h2>Drive settings</h2><p>${coordinates(d)} &nbsp; / &nbsp; ₹${credits} game credits</p>
+ <button id="rename"></button>
  <div class="grid"><button id="district">Explore Kerala · M</button><button id="recover">Recover car · F</button><button id="walk">${parked?ride?'Leave ride':'Enter car':'Walk around'} · E</button><button id="talk">Ask for a lift · B</button></div>
  <h4>Garage</h4><div class="grid">${Object.entries(titles).map(([id,name])=>`<button data-car="${id}" aria-pressed="${id===owned}">${name}</button>`).join('')}</div>
  <h4>Ghost drive · up to 3 minutes</h4>
@@ -213,9 +217,16 @@ function menu(){
  <h4>Nearby · 25 m</h4><p>Open mic starts when you drive and allow access. Press V or tap the microphone to mute. Requires HTTPS or localhost.</p>
  <button id="voice"></button>
  <input id="chat" placeholder="Type a message and press Enter" maxlength="90" aria-label="Nearby text chat">
- <div class="grid">${net.peers.filter(p=>dist(p,d)<25).map(p=>`<button data-mute="${p.id}">${peerLabel(p.id)}</button>`).join('')}</div>
+ <div class="grid">${net.peers.filter(p=>dist(p,d)<25).map(p=>`<button data-mute="${p.id}"></button>`).join('')}</div>
  <h4>Credits</h4><p>© <a target="_blank" href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · Google Open Buildings · Microsoft · ESA WorldCover · Meta and WRI · OpenAerialMap · AWS Terrain Tiles · Wikimedia Commons · Poly Haven · 3D models by <a href="https://3dcity.live" target="_blank">Michael van Bonn, 3dcity.live</a>, Kenney, vicent091036, vegzavr and Ddiaz Design. <a target="_blank" href="/credits.txt">Full credits and changes</a></p>`)
  el('district').onclick=mapMenu
+ const rename=el('rename')
+ rename.textContent='Change username · '+net.username
+ rename.onclick=async()=>{
+  const name=await chooseName(net.username)
+  if(name!==net.username)net.rename(name)
+  rename.textContent='Change username · '+net.username
+ }
  el('recover').onclick=()=>{panel.close();recover()}
  el('walk').onclick=()=>{panel.close();exit()}
  el('talk').onclick=()=>{panel.close();offer()}
@@ -260,9 +271,10 @@ function menu(){
  el('chat').onkeydown=e=>{if(e.key==='Enter'){const data=(e.target as HTMLInputElement).value.trim();if(data)net.send({type:'say',data});panel.close()}}
  el('voice').onclick=toggleVoice
  micStatus()
- document.querySelectorAll<HTMLElement>('[data-mute]').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll<HTMLElement>('[data-mute]').forEach(b=>{
   const id=b.dataset.mute!
-  net.toggleMute(id);b.textContent=peerLabel(id)
+  b.textContent=peerLabel(id)
+  b.onclick=()=>{net.toggleMute(id);b.textContent=peerLabel(id)}
  })
  document.querySelectorAll<HTMLElement>('[data-car]').forEach(b=>b.onclick=async()=>{
   if(parked){notify('Return to the driver’s seat first');panel.close();return}
@@ -270,11 +282,13 @@ function menu(){
  })
 }
 function radio(){
- if(sound.radio.paused){void sound.radio.play().catch(()=>notify('Radio unavailable'));notify('Radio · Monsoon FM')}
- else sound.radio.pause()
- el('radio').classList.toggle('on',!sound.radio.paused)
+ void sound.toggleRadio(view.low).then(station=>{
+  if(station===undefined)return
+  if(station)notify('Radio · '+station)
+  el('radio').classList.toggle('on',!!station)
+ }).catch(()=>notify('Radio unavailable'))
 }
-function peerLabel(id:string){return (net.muted.has(id)?'Unmute ':'Mute ')+id.slice(0,4)}
+function peerLabel(id:string){return (net.muted.has(id)?'Unmute ':'Mute ')+net.name(id)}
 let wantsMic=localStorage.getItem('mic')!=='muted',started=false
 let mic:'off'|'pending'|'live'|'blocked'='off'
 function micStatus(){
@@ -447,11 +461,13 @@ function draw(dt:number){
   }else stopGhost()
  }
  const walk=d.mode==='walk'
- const own=parked??d
- setPose(car,own,land)
- const human=car.getObjectByName('occupant')
- if(human)human.visible=!parked&&camera!==1&&camera!==2
- if(!parked){car.position.y+=d.compression;car.rotation.x=d.pitch;car.rotation.z=d.roll;wheels(car,d,input.slide||input.brake>0&&d.speed>=0||d.regen>1)}
+ if(occupant)occupant.visible=!parked&&camera!==1&&camera!==2
+ if(parked)setPose(car,parked,land)
+ else{
+  car.position.set(d.x-land.origin.x,d.y+.04+d.compression,d.z-land.origin.z)
+  car.rotation.set(d.pitch,-d.a,d.roll,'YXZ')
+  if(d.mode==='gt')wheels(car,d.steer,d.spin,input.slide||input.brake>0&&d.speed>=0||d.regen>1)
+ }
  pos.set(d.x-land.origin.x,d.y+.04,d.z-land.origin.z)
  if(entry){
   pos.y=entry.level+.07-entry.age*(1.15+entry.power)
@@ -498,13 +514,17 @@ function draw(dt:number){
   target.copy(pos).addScaledVector(forward,10)
   target.y+=.38+clamp(atlas.surface(d.x+forward.x*10,d.z+forward.z*10,d.y)-pos.y,-2,2)*.8
  }
- cam.lookAt(target);net.draw(dt);view.draw(pos,time,d.x,d.z,ride?.vehicle??(parked?undefined:car),walk||camera===1||orbit?0:speed)
+ cam.lookAt(target);net.draw(dt,cam.position,view.low)
+ traffic.distant.draw(traffic.cars,cam,view.low)
+ view.draw(pos,time,d.x,d.z,ride?.vehicle??(parked?undefined:car),walk||camera===1||orbit?0:speed)
+ net.labels(cam)
  if(view.flash>.1&&time-lastThunder>5){lastThunder=time;sound.thunder()}
 }
 let publishAt=0
 function frame(now:number){
  if(document.hidden){requestAnimationFrame(frame);return}
  if(started)syncMic()
+ el('mic').classList.toggle('speaking',sound.speaking)
  const dt=clamp((now-last)/1000,.001,.1);last=now
  if(!busy&&net.admitted&&!panel.classList.contains('atlas')){
   time+=dt;elapsed+=dt
@@ -537,7 +557,7 @@ function frame(now:number){
    if(elapsed>.09){
    elapsed=0
    if(destination&&dist(d,destination)>300)destination=undefined
-   hud(d,atlas,traffic.cars,net.peers,placeName(),parked,destination)
+   hud(d,atlas,traffic.cars,net,placeName(),parked,destination)
    const prompt=ride?'Leave ride · E':parked&&dist(d,parked)<5?'Enter car · E':parked&&nearby()?'Ask for a lift · B':''
    el('action').hidden=!prompt;el('action').textContent=prompt
    el('speedometer').hidden=d.mode==='walk'

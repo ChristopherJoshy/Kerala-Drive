@@ -1,3 +1,4 @@
+import {roughSky} from './lighting.ts'
 import {Barriers} from './contact.ts'
 import * as T from 'three/webgpu'
 import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
@@ -52,13 +53,14 @@ const distance=positionWorld.xz.sub(viewer.xz).length()
 // Complementary coverage in the overlap keeps the crown at its actual
 // elevation and avoids drawing both sets of leaves at full density.
 const treeRange=uniform(1)
-const fadeStart=27,fadeEnd=41
+const fadeStart=25,fadeEnd=37
 export function setPlantRange(low:boolean){
  treeRange.value=low?.66:1
  reach.value=low?154:254
 }
 function trees(detail:boolean,skyline=false){
  const mat=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+ if(!detail)mat.envNode=roughSky
  mat.positionNode=sway()
  const threshold=interleavedGradientNoise(screenCoordinate.xy)
  const coarse=skyline?smoothstep(.68,1.04,distance.div(reach)):smoothstep(fadeStart,fadeEnd,distance.div(treeRange))
@@ -87,6 +89,7 @@ function trees(detail:boolean,skyline=false){
 }
 function lowPlants(start:number,end:number,leaf=false){
  const m=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+ m.envNode=roughSky
  const d=positionLocal.xz.add(modelPosition.xz).sub(viewer.xz).length()
  const flatten=smoothstep(1.3,2.6,d).oneMinus().mul(positionGeometry.y.max(0)).mul(.8)
  m.positionNode=sway().sub(vec3(0,smoothstep(start,end,d).mul(2.2).add(flatten),0))
@@ -123,6 +126,14 @@ function plant(kind:string,detail:boolean,variant:number){
   const end=b.clone().addScaledVector(direction,t*.46)
   const side=new V().crossVectors(direction,Math.abs(direction.y)>.93?new V(0,0,1):up).normalize()
   const across=new V().crossVectors(side,direction)
+  if(!detail&&kind==='tree'&&w<=.18){
+   // A tapered cross keeps the thin branch connected from all angles.
+   // The main trunk still has a full circular section.
+   for(const axis of [side,across]){
+    tri(start.clone().addScaledVector(axis,-w),start.clone().addScaledVector(axis,w),end,col)
+   }
+   return
+  }
   const ring=(i:number)=>side.clone().multiplyScalar(Math.cos(tau*i/n)).addScaledVector(across,Math.sin(tau*i/n))
   for(let i=0;i<n;i++){
    const u=ring(i),v=ring(i+1)
@@ -154,12 +165,11 @@ function plant(kind:string,detail:boolean,variant:number){
    const exposure=(.48+.64*i/count+.21*seed())*(.78+.26*rad)
    const rng=random((i+3)*47317+Math.floor(theta*11))
    if(detail){
-    // Taper two crossed strips to the terminal bud.
+    // These terminal twigs are only a few centimetres wide.
     for(const axis of [side,up]){
      const a=center.clone().addScaledVector(axis,.036)
      const b=center.clone().addScaledVector(axis,-.036)
-     const l=fork.clone().addScaledVector(axis,.018),r=fork.clone().addScaledVector(axis,-.018)
-     tri(a,b,l,bark);tri(l,b,r,bark);tri(l,r,arm,bark)
+     tri(a,b,arm,bark)
     }
    }else tri(center.clone().addScaledVector(side,-.037),center.clone().addScaledVector(side,.037),arm,bark)
    const fine=detail
@@ -170,12 +180,12 @@ function plant(kind:string,detail:boolean,variant:number){
     const spread=new V(Math.cos(shoot),0,Math.sin(shoot))
     const bud=root.clone().addScaledVector(spread,fine?.28*scale:0)
     if(fine)tri(root.clone().addScaledVector(side,-.016),root.clone().addScaledVector(side,.016),bud,bark)
-    const amount=fine?5:3
+    const amount=fine?5:kind==='tree'?2:3
     for(let k=0;k<amount;k++){
-     const a=k*tau/amount+shoot+rng()*.57
+     const a=k*(amount===2?2.22:tau/amount)+shoot+rng()*.57
      const dir=new V(Math.cos(a),.46*rng()-.19,Math.sin(a))
      const length=scale*(fine?.29+.25*rng():.63+.35*rng())
-     const breadth=length*(fine?.18+.116*rng():.47+.22*rng())
+     const breadth=length*(fine?.18+.116*rng():(amount===2?.68:.47)+.22*rng())
      const edge=new V(-dir.z,rng()*.7-.35,dir.x).multiplyScalar(breadth)
      const base=bud.clone().addScaledVector(dir,-length*.12)
      const mid=bud.clone().addScaledVector(dir,length*(.38+.18*rng()))
@@ -189,7 +199,7 @@ function plant(kind:string,detail:boolean,variant:number){
       tri(base,mid.clone().sub(edge),tip,leaf,light)
       tri(base,tip,mid.clone().add(edge),leaf,light)
      }else{
-      // Three overlapping lobes per shoot. Keep the tip and coverage of
+      // Overlapping lobes per shoot. Keep the tip and coverage of
       // the detailed cluster without drawing a second face per lobe.
       base.y+=length*.10
       tri(base.clone().sub(edge),base.add(edge),tip,leaf,light)
@@ -347,8 +357,13 @@ function plant(kind:string,detail:boolean,variant:number){
    const c=new T.Color().setHSL(.198+.074*r(),.37+.28*r(),.143+.102*r())
    const left=mid.clone().addScaledVector(side,-.64),right=mid.clone().addScaledVector(side,.64)
    const first=xyz.length
-   tri(base,left,right,c,.81)
-   tri(left,tip,right,c,1.08)
+   if(detail&&!rice){
+    // The outer verge carries the same density with one triangle per blade.
+    tri(base.clone().sub(side),tip,base.add(side),c,.96)
+   }else{
+    tri(base,left,right,c,.81)
+    tri(left,tip,right,c,1.08)
+   }
    for(let k=first;k<xyz.length;k+=3)rounded.push(k,v.x*.53,.8,v.z*.53)
   }
  }else if(kind==='flowers'){
@@ -598,6 +613,7 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
   const tips=geo.userData.kind==='shoots'
   const mat=tips?shoots:geo.userData.lowPlant?verge:detail?nearTree:farTree
   const mesh=new T.InstancedMesh(geo,mat,set.matrices.length)
+  mesh.renderOrder=12
   set.matrices.forEach((m,i)=>{mesh.setMatrixAt(i,m);mesh.setColorAt(i,set.tints[i])})
   mesh.castShadow=detail&&!low&&!geo.userData.lowPlant;mesh.receiveShadow=detail
   if(geo.userData.lowPlant)mesh.layers.set(1)
@@ -618,7 +634,7 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
 
 
 const bounds=new T.Sphere()
-export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.Frustum){
+export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.Frustum,walls?:import('./visibility.ts').WallCuller){
  const ox=x-g.userData.x,oz=z-g.userData.z
  for(const mesh of g.children){
   if(!(mesh instanceof T.InstancedMesh)||!mesh.userData.source)continue
@@ -631,8 +647,19 @@ export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.
   }
   const shape=mesh.geometry.boundingSphere!
   const cull=view&&!mesh.castShadow
+  const lowPlant=mesh.geometry.userData.lowPlant
+  if(cull){
+   // Reject a whole species batch before touching any per-instance data.
+   bounds.copy(mesh.boundingSphere!)
+   bounds.center.add(g.position);bounds.radius+=lowPlant?6:12
+   if((!view.intersectsSphere(bounds)&&(lowPlant||!mirror?.intersectsSphere(bounds)))||
+      (!mirror&&walls?.hidden(bounds))){
+    mesh.count=0;mesh.visible=false
+    continue
+   }
+  }
   const outer=mesh.userData.radius**2,inner=mesh.userData.inner**2
-  let count=0,dirty=false
+  let count=0,first=Infinity,last=-1
   for(let i=0;i<matrices.length;i++){
    const m=matrices[i],v=m.elements
    const d=(v[12]-ox)**2+(v[14]-oz)**2
@@ -641,19 +668,28 @@ export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.
     bounds.copy(shape).applyMatrix4(m)
     bounds.center.add(g.position)
     // Margin for wind, the distance fade, and camera movement between checks.
-    bounds.radius+=mesh.geometry.userData.lowPlant?6:12
-     if(!view.intersectsSphere(bounds)&&(mesh.geometry.userData.lowPlant||!mirror?.intersectsSphere(bounds)))continue
+    bounds.radius+=lowPlant?6:12
+    if(!view.intersectsSphere(bounds)&&(lowPlant||!mirror?.intersectsSphere(bounds)))continue
+    if(!mirror&&walls?.active){
+     bounds.radius-=lowPlant?5:9
+     if(walls.hidden(bounds))continue
+    }
    }
    if(indices[count]!==i){
-    indices[count]=i;dirty=true
+    indices[count]=i;first=Math.min(first,count);last=count
     mesh.setMatrixAt(count,m);mesh.setColorAt(count,tints[i])
    }
    count++
   }
   mesh.count=count;mesh.visible=count>0
-  if(dirty){
+  if(last>=first){
+   const length=last-first+1
+   mesh.instanceMatrix.addUpdateRange(first*16,length*16)
    mesh.instanceMatrix.needsUpdate=true
-   if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true
+   if(mesh.instanceColor){
+    mesh.instanceColor.addUpdateRange(first*3,length*3)
+    mesh.instanceColor.needsUpdate=true
+   }
   }
  }
 }
@@ -662,6 +698,7 @@ export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.
 // relief comes from a 3D scalar field even where triangles are several metres
 // across. Overlapping samples at tile boundaries keep lighting continuous.
 const distantMaterial=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+distantMaterial.envNode=roughSky
 const farLimit=reach.mul(7)
 const groundDistance=positionLocal.xz.add(modelPosition.xz).sub(viewer.xz).length()
 const forestCoverage=smoothstep(reach.mul(.5),reach.mul(.88),groundDistance)
@@ -726,7 +763,9 @@ export function woods(atlas:Atlas,ox:number,oz:number,low:boolean){
   geo.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   geo.setAttribute('density',new T.Float32BufferAttribute(cover,1))
   geo.setIndex(indices);geo.computeVertexNormals()
-  group.add(new T.Mesh(geo,distantMaterial))
+  const forest=new T.Mesh(geo,distantMaterial)
+  forest.renderOrder=11
+  group.add(forest)
  }
  if(palms.length){
   const mesh=new T.InstancedMesh(plant('skyline',false,1),skylineTree,palms.length)
@@ -761,6 +800,6 @@ export function meadow(atlas:Atlas,ox:number,oz:number,low:boolean){
   const light=.72+r()*.51
   mesh.setColorAt(count,new T.Color(light*(rice?1.51:.93),light*(rice?1.66:1.05),light*.87))
  }
- for(const mesh of meshes)if(mesh.count){mesh.layers.set(1);mesh.receiveShadow=true;g.add(mesh)}
+ for(const mesh of meshes)if(mesh.count){mesh.layers.set(1);mesh.receiveShadow=true;mesh.renderOrder=12;g.add(mesh)}
  return g
 }

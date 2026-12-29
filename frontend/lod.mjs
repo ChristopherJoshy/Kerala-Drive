@@ -9,15 +9,16 @@ for(const id of cars.filter(id=>process.argv.length===2||process.argv.slice(2).i
  const doc=await io.read('public/'+id+'.glb')
  if(id==='gt'){
   // The GT has split normals on nearly every panel. Permit simplification
-  // across seams, weighting normals to retain highlights. 1.5 mm projects
-  // to less than half a pixel from the chase camera at 1080p.
+  // across seams, weighting normals to retain highlights. Use tighter
+  // tolerances on reflective bodywork than on interior and wheel details.
   for(const mesh of doc.getRoot().listMeshes())for(const p of mesh.listPrimitives()){
    const input=new Uint32Array(p.getIndices().getArray())
-   const weight=/body|glass|lights|chrome|rim/.test(mesh.getName())?.052:.012
+   const polished=/body|glass|lights|chrome|rim/i.test(mesh.getName())
+   const weight=polished?.038:.008
    const [indices]=MeshoptSimplifier.simplifyWithAttributes(input,
     p.getAttribute('POSITION').getArray(),3,p.getAttribute('NORMAL').getArray(),3,
-    [weight,weight,weight],null,Math.max(3,Math.floor(input.length*.12/3)*3),
-    .0015,['Permissive','ErrorAbsolute'])
+    [weight,weight,weight],null,Math.max(3,Math.floor(input.length*.065/3)*3),
+    polished?.003:.005,['Permissive','ErrorAbsolute'])
    if(!indices.length)continue
    p.setIndices(p.getIndices().clone().setArray(indices))
    compactPrimitive(p)

@@ -10,6 +10,7 @@
 <canvas id="world" aria-label="Driving view"></canvas>
 <div id="shade"></div>
 <main id="hud">
+ <div id="nameplates"></div>
  <div id="fps" aria-label="Frames per second">– FPS</div>
  <div id="compass"><div id="directions"></div><div class="needle"></div><div id="road">Free roam</div><div id="landmark"></div></div>
  <nav>
@@ -39,8 +40,20 @@
  <div id="toast" role="status"></div>
 </main>
 <dialog id="panel"><button id="close" aria-label="Close">×</button><div id="content"></div></dialog>
+<dialog id="identity" aria-labelledby="identityTitle">
+ <form id="driverForm">
+  <div class="brand">KERALA<span>DRIVE</span></div>
+  <h2 id="identityTitle">Choose a username</h2>
+  <p>Other drivers will see it above you and on the map.</p>
+  <label for="username">Driver name</label>
+  <input id="username" name="nickname" placeholder="Your username" autocomplete="nickname" spellcheck="false" required aria-describedby="nameHint" autofocus>
+  <p id="nameHint">Up to 20 characters. Saved on this device.</p>
+  <button id="join" type="submit">Start driving <span>→</span></button>
+ </form>
+</dialog>
 <div id="loading"><div class="brand">KERALA<span>DRIVE</span></div><p id="progress">Loading the Western Ghats</p><div class="line"></div></div>
 <svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs>
+ <symbol id="voiceGlyph" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
  <symbol id="sound" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></symbol>
  <symbol id="cam" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></symbol>
  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.7"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>

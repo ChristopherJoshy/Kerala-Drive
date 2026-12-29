@@ -80,6 +80,9 @@ lettering, passengers and lighting.
 Kenney Car Kit 3.1, CC0. Adapted vehicle scale, materials and geometry.
 https://kenney.nl/assets/car-kit
 
+Distant traffic uses 16 views rendered from the adapted Michael van Bonn
+bus and Kenney vehicles with baked ambient lighting and material maps.
+
 Ferrari 458 Italia by vicent091036, from the Three.js car example.
 https://sketchfab.com/models/57bf6cc56931426e87494f554df1dab6
 Converted, simplified and adapted for paint, cockpit and wheel animation.

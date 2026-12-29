@@ -3,7 +3,8 @@ import {Archive} from './archive'
 import {cloudLight,cloudOrigin} from './clouds'
 import {Barriers} from './contact'
 import {streetBoards} from './wayfinding'
-import {dispose,splitBlocks} from './districtGeometry'
+import {dispose,splitBlocks,onlySoil} from './districtGeometry'
+import {WallCuller,wallFaces} from './visibility'
 import {finishes} from './materials'
 import {vehicleLights} from './vehicles'
 import * as T from 'three/webgpu'
@@ -11,6 +12,7 @@ import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js'
 import {Atlas,cell,signalPhase} from './map'
 
 import {viewer,reach,setPlantRange,plantWetness,grove,trimGrove,random,woods,meadow} from './grove'
+import {roughSky} from './lighting'
 import {depressions,fieldSize,period} from './surface'
 import {bands,tileDistance} from './terrain'
 import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,time,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs} from 'three/tsl'
@@ -26,18 +28,28 @@ export async function prepareMaps(renderer:T.WebGPURenderer,low:boolean){
  if(!Object.keys(sources).length)return
  const loader=new KTX2Loader().setTranscoderPath('/basis/').setWorkerLimit(2).detectSupport(renderer)
  try{
-  await Promise.all(Object.entries(sources).map(async ([file,url])=>{
-   const name=file.split('/').at(-1)!.slice(0,-5)
-   const data=/_(arm|Rough|nor_gl)$/.test(name)
-   try{
-    const map=await loader.loadAsync(url as string)
-    map.colorSpace=data?T.NoColorSpace:T.SRGBColorSpace
-    map.wrapS=map.wrapT=T.RepeatWrapping
-    map.anisotropy=data?4:low?8:16
-    renderer.initTexture(map)
-    maps.set(name,map)
-   }catch{console.warn('Using source texture',name)}
-  }))
+  // Keep a bounded number of downloads and transcodes in flight. In
+  // particular, avoid a burst of all 25 large maps on a mobile connection.
+  const queue=Object.entries(sources).values()
+  async function load(){
+   for(const [file,url] of queue){
+    const name=file.split('/').at(-1)!.slice(0,-5)
+    const data=/_(arm|Rough|nor_gl)$/.test(name)
+    try{
+     const map=await loader.loadAsync(url as string).catch(()=>{
+      // Retry the compact version of the same PBR scan before using JPEG.
+      const alt=compact['../textures/'+name+'.ktx2']
+      return loader.loadAsync((alt??url) as string)
+     })
+     map.colorSpace=data?T.NoColorSpace:T.SRGBColorSpace
+     map.wrapS=map.wrapT=T.RepeatWrapping
+     map.anisotropy=data?4:low?8:16
+     renderer.initTexture(map)
+     maps.set(name,map)
+    }catch{console.warn('Using source texture',name)}
+   }
+  }
+  await Promise.all(Array.from({length:low?3:5},load))
  }finally{loader.dispose()}
 }
 function materialMap(name:string,albedo=false){
@@ -94,7 +106,7 @@ fieldMap.generateMipmaps=true;fieldMap.magFilter=T.LinearFilter;fieldMap.minFilt
 const worldXZ=positionWorld.xz.add(waterOrigin)
 const basins=sample(fieldMap,worldXZ.div(period).add(.5/fieldSize)).r
 const pooling=smoothstep(.91,1.03,basins.add(runoff.mul(.41))).mul(runoff.mul(3).min(1))
-function soil(distant=false){
+function soil(distant=false,rural=false){
  // Scale-independent granular detail over the coloured WorldCover mesh.
  const noise=new Uint8Array(256*256),rng=random(392)
  for(let i=0;i<noise.length;i++)noise[i]=Math.floor(rng()*255)
@@ -121,6 +133,7 @@ function soil(distant=false){
  const hillside=base.mul(v).mul(broken).mul(cloudLight)
  const drySoil=grain.mul(.12).add(clump.mul(.08)).add(.79).sub(moisture.mul(.22))
  if(distant){
+  m.envNode=roughSky
   m.colorNode=hillside
   m.roughnessNode=drySoil
   return m
@@ -137,11 +150,16 @@ function soil(distant=false){
  // cover still control the biome, with matching relief through the blend.
  const earthUV=uv().mul(3.05)
  const earth=sample(materialMap('brown_mud_02_Diffuse',true),earthUV).rgb
- const reliefMap=mix(mix(sample(materialMap('brown_mud_02_nor_gl'),earthUV),
+ const earthNormal=sample(materialMap('brown_mud_02_nor_gl'),earthUV)
+ const earthArm=sample(materialMap('brown_mud_02_arm'),earthUV)
+ const earthTint=base.mul(earth.g.mul(3.6).add(.68))
+ // Uniform rural tiles never blend pavement or sand. Keep those six
+ // texture reads out of their compiled shader entirely.
+ const reliefMap=rural?earthNormal:mix(mix(earthNormal,
   sample(materialMap('concrete_pavement_02_nor_gl'),pavingUV),town),sample(materialMap('red_sand_nor_gl'),sandUV),sand)
- const arm=mix(mix(sample(materialMap('brown_mud_02_arm'),earthUV),
+ const arm=rural?earthArm:mix(mix(earthArm,
   sample(materialMap('concrete_pavement_02_arm'),pavingUV),town),sample(materialMap('red_sand_arm'),sandUV),sand)
- const ground=mix(mix(base.mul(earth.g.mul(3.6).add(.68)),urban,town),sample(beach,sandUV).rgb.mul(1.74).add(.08),sand)
+ const ground=rural?earthTint:mix(mix(earthTint,urban,town),sample(beach,sandUV).rgb.mul(1.74).add(.08),sand)
  const field=smoothstep(.22,.78,data.x).mul(varying(blend).oneMinus()).mul(flat)
  const y=uv().y.mul(11),x=uv().x.mul(11),a=x.add(y.mul(.24)),b=y.sub(x.mul(.24))
  const across=abs(fract(a.div(43)).sub(.5)).mul(43)
@@ -254,6 +272,7 @@ function signTexture(){
 export class Scenery{
  archive=new Archive()
  terrain=soil()
+ rural=soil(false,true)
  hillside=soil(true)
  ready=new Promise<void>((resolve,reject)=>{
   textures.onLoad=()=>resolve()
@@ -409,13 +428,21 @@ export class Scenery{
   target.updateMatrixWorld()
  }
  position(g:T.Group,x:number,z:number){
-  g.userData.x=x;g.userData.z=z;g.position.set(x-this.origin.x,0,z-this.origin.z);this.scene.add(g)
+  g.userData.x=x;g.userData.z=z;g.position.set(x-this.origin.x,0,z-this.origin.z)
+  // Static local transforms are unchanged by wind (a vertex shader) or
+  // rebasing. Only the parent moves when we change floating origin.
+  g.traverse(object=>{object.updateMatrix();object.matrixAutoUpdate=false})
+  this.scene.add(g)
  }
  shift(x:number,z:number){
   this.origin={x,z}
   waterOrigin.value.set(x%period,z%period)
   cloudOrigin.value.set(x%8192,z%8192)
-  for(const g of [...this.grasses.values(),...this.woodland.values(),...this.vegetation.values(),...this.chunks.values(),...this.tiles.values()])g.position.set((g.userData.x??x)-x,0,(g.userData.z??z)-z)
+  for(const g of [...this.grasses.values(),...this.woodland.values(),...this.vegetation.values(),...this.chunks.values(),...this.tiles.values()]){
+   g.position.set((g.userData.x??x)-x,0,(g.userData.z??z)-z)
+   g.updateMatrix()
+  }
+  this.lastEye.x=Infinity
  }
  private *mesh(key:string,ox:number,oz:number,work:Generator<void,Chunk>,band?:typeof bands[number]){
   const chunk=this.archive.take(key)??(yield* work)
@@ -423,10 +450,12 @@ export class Scenery{
   if(band)group.userData.band=band
   else{
    group.userData.barriers=new Barriers(chunk.barriers)
+   group.userData.walls=[]
    yield* streetBoards(this.atlas,key,ox,oz,group)
   }
   for(const [kind,geometry] of chunk.parts){
-   const material=kind==='water'?this.water.sea:kind.startsWith('lamp')?
+   if(!band&&(kind==='buildings'||kind==='detail'||kind==='plaster'))yield* wallFaces(geometry,group.userData.walls)
+   const material=kind==='terrain'&&onlySoil(geometry)?this.rural:kind==='water'?this.water.sea:kind.startsWith('lamp')?
     this.lamps[+kind[4]][+kind[5]]:this[kind as Exclude<Surface,`lamp${number}${number}`|'water'>]
    const blocks=band?[geometry]:yield* splitBlocks(geometry)
    for(const block of blocks){
@@ -437,6 +466,8 @@ export class Scenery{
     group.add(mesh)
    }
   }
+  // A late range may arrive while the local generator is yielding.
+  this.archive.discard(key)
   this.position(group,ox,oz)
   return group
  }
@@ -461,6 +492,7 @@ export class Scenery{
  private growing?:{key:string,x:number,z:number,low:boolean,work:Generator<void,T.Group>}
  private settled?:{x:number,z:number,low:boolean}
  private frustum=new T.Frustum()
+ private walls=new WallCuller()
  private reflectedView=new T.Frustum()
  private mirrorNormal=new T.Vector3()
  private lastMirrorNormal=new T.Vector3()
@@ -476,7 +508,7 @@ export class Scenery{
  private mirrorTime=-1
  private mirrorEye=new T.Vector3()
  private mirrorRotation=new T.Quaternion()
- cullPlants(camera:T.PerspectiveCamera,x:number,z:number,time:number,adaptive:boolean){
+ cullPlants(camera:T.PerspectiveCamera,x:number,z:number,time:number,adaptive:boolean,pressured=false){
   // Reuse the selection until the view moves outside the padded bounds.
   // Reflections can see offscreen instances. Keep the complete distance
   // selection for those passes, and always retain nearby shadow casters.
@@ -487,16 +519,16 @@ export class Scenery{
   // A reflector renders the whole world again. Reuse its last texture on
   // intervening frames, but invalidate on a turn, plane change or travel.
   const active=this.reflected.value>0?this.reflection:this.water.mirror
-  const reuse=adaptive&&mirror&&active===this.lastMirror&&active.reflector.hasOutput&&time-this.mirrorTime<1/25&&
-   this.mirrorEye.distanceToSquared(camera.position)<1.45**2&&
-   Math.abs(this.mirrorRotation.dot(camera.quaternion))>.99998&&
+  const reuse=adaptive&&mirror&&active===this.lastMirror&&active.reflector.hasOutput&&time-this.mirrorTime<(pressured?1/15:1/24)&&
+   this.mirrorEye.distanceToSquared(camera.position)<(pressured?2:1.45)**2&&
+   Math.abs(this.mirrorRotation.dot(camera.quaternion))>(pressured?.99992:.99998)&&
    this.lastMirrorNormal.dot(n)>.99996&&Math.abs(height-this.lastPlane)<.18
   this.refreshMirror=mirror&&!reuse?active:undefined
   this.lastMirror=mirror?active:undefined
   if(!reuse){
    this.mirrorTime=time;this.mirrorEye.copy(camera.position);this.mirrorRotation.copy(camera.quaternion)
   }
-  if(this.lastEye.distanceToSquared(camera.position)<4&&
+  if(this.lastEye.distanceToSquared(camera.position)<(this.walls.active?.12:4)&&
      Math.abs(this.lastRotation.dot(camera.quaternion))>.99996&&
      Math.abs(camera.fov-this.lastFov)<.45&&camera.aspect===this.lastAspect&&
      this.mirrorActive===mirror&&(!mirror||this.lastMirrorNormal.dot(n)>.99996&&Math.abs(height-this.lastPlane)<1))return
@@ -506,6 +538,10 @@ export class Scenery{
   this.lastFov=camera.fov;this.lastAspect=camera.aspect;this.mirrorActive=mirror
   this.clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
   this.frustum.setFromProjectionMatrix(this.clip,camera.coordinateSystem)
+  this.walls.begin(camera.position)
+  if(!mirror)for(const group of this.tiles.values()){
+   if(tileDistance(x,z,group.userData.x,group.userData.z,1024)<150)this.walls.add(group.userData.walls,group.position)
+  }
   // Reflect the frustum planes around the same plane as the render pass.
   // This keeps trees visible in the water without submitting the whole forest.
   if(mirror){
@@ -516,7 +552,7 @@ export class Scenery{
     plane.constant+=height*k
    }
   }
-  for(const group of this.vegetation.values())trimGrove(group,x,z,this.frustum,mirror?this.reflectedView:undefined)
+  for(const group of this.vegetation.values())trimGrove(group,x,z,this.frustum,mirror?this.reflectedView:undefined,this.walls)
  }
  setupLayers(camera:T.PerspectiveCamera){
   // Individual grass blades project to less than a pixel in the 0.32x

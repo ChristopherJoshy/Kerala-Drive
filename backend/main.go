@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 )
@@ -41,7 +43,8 @@ type State struct {
 	Yaw   float64 `json:"yaw,omitempty"`
 }
 type Peer struct {
-	ID string `json:"id"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 	State
 }
 type client struct {
@@ -53,6 +56,8 @@ type client struct {
 	active, ready       bool
 	binary              bool
 	muted               map[string]bool
+	known               map[string]string
+	lastMap             time.Time
 	lastVoice, lastText time.Time
 }
 type world struct {
@@ -70,12 +75,29 @@ func key() string {
 	}
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
-func send(c *client, msg any) {
+func send(c *client, msg any) bool {
 	b, _ := json.Marshal(msg)
 	select {
 	case c.out <- b:
+		return true
 	default:
+		return false
 	}
+}
+
+func validName(name string) bool {
+	if utf8.RuneCountInString(name) > 20 || strings.TrimSpace(name) != name {
+		return false
+	}
+	letter := false
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			letter = true
+		} else if !unicode.IsMark(r) && !strings.ContainsRune(" ._-", r) {
+			return false
+		}
+	}
+	return letter
 }
 
 // A live socket and its reconnect hold share one admission. Only the current
@@ -95,16 +117,24 @@ func (w *world) admit(now time.Time) {
 		send(c, map[string]any{"type": "welcome", "id": c.ID, "token": c.token})
 	}
 }
-func (w *world) join(conn *websocket.Conn, token string, now time.Time) *client {
+func (w *world) join(conn *websocket.Conn, token, name string, now time.Time) *client {
 	w.admit(now)
 	if old := w.members[token]; old != nil && old.active && old.conn == nil && now.Before(old.until) {
 		old.conn = conn
 		old.out = make(chan []byte, 8)
+		old.known = nil
+		if validName(name) {
+			old.Name = name
+		}
 		old.until = time.Time{}
 		send(old, map[string]any{"type": "welcome", "id": old.ID, "token": token, "muted": old.muted})
 		return old
 	}
 	c := &client{Peer: Peer{ID: key()[:8]}, token: key(), conn: conn, out: make(chan []byte, 8), muted: map[string]bool{}}
+	if !validName(name) {
+		name = "Driver " + c.ID[:4]
+	}
+	c.Name = name
 	w.members[c.token] = c
 	w.queue = append(w.queue, c)
 	w.admit(now)
@@ -207,6 +237,26 @@ func (w *world) frame(now time.Time) {
 				peers[i] = e.Peer
 			}
 			if c.binary {
+				// Keep display names out of the 20 Hz motion records. Retry
+				// updates if this client's outgoing channel was full.
+				if c.known == nil || len(c.known) > 2*capacity {
+					c.known = make(map[string]string)
+				}
+				var changed map[string]string
+				for _, p := range peers {
+					if c.known[p.ID] == p.Name {
+						continue
+					}
+					if changed == nil {
+						changed = make(map[string]string)
+					}
+					changed[p.ID] = p.Name
+				}
+				if len(changed) > 0 && send(c, map[string]any{"type": "names", "names": changed}) {
+					for id, name := range changed {
+						c.known[id] = name
+					}
+				}
 				select {
 				case c.out <- snapshot(now, count, peers):
 				default:
@@ -220,6 +270,7 @@ func (w *world) frame(now time.Time) {
 
 type message struct {
 	Type  string `json:"type"`
+	Name  string `json:"name"`
 	Token string `json:"token"`
 	Data  string `json:"data"`
 	State
@@ -232,6 +283,30 @@ func (w *world) receive(c *client, m message) {
 		return
 	}
 	switch m.Type {
+	case "rename":
+		if validName(m.Name) {
+			c.Name = m.Name
+		}
+	case "map":
+		if !c.ready || time.Since(c.lastMap) < 900*time.Millisecond {
+			return
+		}
+		c.lastMap = time.Now()
+		// The full map needs only map coordinates and display names. It
+		// never expands the set of nearby 3D models or voice recipients.
+		type pin struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			X    int    `json:"x"`
+			Z    int    `json:"z"`
+		}
+		pins := make([]pin, 0, w.used)
+		for _, p := range w.members {
+			if p != c && p.active && p.ready && p.conn != nil {
+				pins = append(pins, pin{p.ID, p.Name, int(math.Round(p.X)), int(math.Round(p.Z))})
+			}
+		}
+		send(c, map[string]any{"type": "map", "players": pins})
 	case "move":
 		if m.X < -160000 || m.X > 180000 || m.Z < -345000 || m.Z > 230000 || m.Y < -100 || m.Y > 4000 || math.Abs(m.A) > 1e6 {
 			return
@@ -271,7 +346,7 @@ func (w *world) receive(c *client, m message) {
 		*last = time.Now()
 		for _, e := range w.members {
 			if e != c && e.active && e.ready && e.conn != nil && !e.muted[c.ID] && dist(c, e) < 625 {
-				send(e, map[string]any{"type": m.Type, "id": c.ID, "data": m.Data, "gain": 1 - math.Sqrt(dist(c, e))/25})
+				send(e, map[string]any{"type": m.Type, "id": c.ID, "name": c.Name, "data": m.Data, "gain": 1 - math.Sqrt(dist(c, e))/25})
 			}
 		}
 	}
@@ -307,7 +382,7 @@ func (w *world) socket(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Lock()
-	c := w.join(conn, m.Token, time.Now())
+	c := w.join(conn, m.Token, m.Name, time.Now())
 	c.binary = m.Data == "motion-v1"
 	out := c.out
 	w.Unlock()

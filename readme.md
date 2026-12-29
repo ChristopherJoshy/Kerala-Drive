@@ -18,6 +18,8 @@ Open [the game](http://127.0.0.1:8081/) or [120 Hz mode](http://127.0.0.1:8081/?
 
 Use WASD or arrows, Space for the handbrake, C for the camera, E to walk or enter, B for a lift, M for the map, F to recover, V to mute or unmute nearby voice and Esc for settings. Nearby voice uses an open microphone after driving starts and you grant access on localhost or HTTPS. You can also mute individual players.
 
+Choose a display name on the first visit. A first-party cookie remembers it for one year. Change it under **Drive settings → Change username**. Names are public, can repeat and support Malayalam. The server uses separate session IDs for reconnection and mute controls. The full map shows online drivers across Kerala and lets you search by name. Nearby names also appear above vehicles and walkers and on the minimap. Green microphone indicators respond to nearby speech within 25 metres.
+
 Steering is manual. To find an exact location on the map, paste decimal coordinates such as `9.9676, 76.3202` or search for `Pala church` or `KSRTC Pala`. Names can also be searched in Malayalam. Fast travel uses a nearby public road.
 
 In settings you can switch between petrol, turbo and electric powertrains, record up to three minutes of driving and play a local ghost. Saving another drive replaces the last one in this browser. Touch devices can opt into tilt steering.
@@ -61,10 +63,20 @@ Serve the built index and matching archive together with HTTP byte ranges enable
 
 ## Graphics and testing
 
-120 Hz mode targets 8.33 ms per frame. On a desktop, 120 Hz and Auto start at 84% internal scale, sharpen the final image and adapt to frame time. The lower limits are 76% and 74% respectively. Those modes cap output at the pixel count of 1920 × 1080 while maintaining the viewport aspect ratio. Fast and constrained Auto use a 720,000 pixel budget. Native, FSR 1, Temporal and Fast are separate options. Hardware, weather, dense towns and other applications affect the frame rate.
+120 Hz mode targets 8.33 ms per frame. On desktop, 120 Hz and Auto start at 84% internal scale, sharpen the final image and adapt to frame time. Their minimum scales are 72% and 70% respectively. They cap output at the pixel count of 1920 × 1080 while maintaining the viewport aspect ratio. Both use three passes for bloom and reuse shadows and reflections between small camera movements. Fast and constrained Auto use a 720,000 pixel budget. Native, FSR 1, Temporal and Fast are separate options. Hardware, weather, dense towns and other applications affect the frame rate.
+
+The renderer culls plant batches outside the camera and individual plants hidden behind solid walls. Shadow casters and reflected views have separate visibility requirements. The map worker packs normals to signed 16-bit components while preserving positions, heights, UVs and collision geometry. The game integrates sky lighting once for rough foliage and distant slopes. Nearby vehicles retain their geometry. Distant traffic shares a single draw call with 16 baked directions per model. After changing the traffic meshes, run `npm run impostors` in `frontend` and commit both WebP atlases and `src/trafficAtlas.json`.
+
+Vite removes unused exports during production builds. The radio loads on demand. Fast and constrained Auto synthesize a short instrumental loop in the browser when you turn on Backwater FM. Other modes play Monsoon FM.
 
 Physical surfaces require PBR textures, including lower detail models. See [the project rules](agents.md). Run `node lod.mjs gt` from the frontend to rebuild the GT chase mesh from its full model.
 
-Run `npm test` in the frontend and `go test ./...` in the backend. With Chrome and Python Playwright installed and the server running, run `backend/.venv/Scripts/python backend/tools/drive_check.py` from the root. This short route check covers all 14 districts at 1180 × 705. A 1080p benchmark requires a separate drive at that output size.
+Run `npm test` in the frontend and `go test ./...` in the backend. With Chrome and Python Playwright installed and the server running, run `backend/.venv/Scripts/python backend/tools/drive_check.py` from the root. This short route check covers all 14 districts at 1180 × 705.
+
+For a repeatable driving sample run `backend/.venv/Scripts/python backend/tools/perf_check.py` separately. It checks WebGPU Auto at 1080p in daylight, WebGL2 Auto at 720p in rain and WebGL2 Fast at 844 × 390 with touch emulation. Each run measures 2.4 seconds of acceleration, reports frame times and saves screenshots under `backend/data`. Use the same power settings for comparisons. Touch emulation still uses the computer's GPU.
+
+Use `--desktop` to compare 120 Hz and Fast in a 1080p viewport. The reported canvas dimensions show the output resolution. Auto and 120 Hz reconstruct the image from a lower internal resolution. Optional `--discrete` requests the dedicated GPU for this temporary Chrome session. `--uncapped` measures rendering throughput with browser frame limiting disabled. The `drained_fps` result includes waiting for queued GPU work to finish. A display can only present as many distinct frames per second as its refresh rate allows.
+
+The frame budget follows [MDN's browser rendering guidance](https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame), [Chrome's adapter selection guidance](https://developer.chrome.com/docs/web-platform/webgpu/troubleshooting-tips) and [WebGPU Fundamentals on GPU timing](https://webgpufundamentals.org/webgpu/lessons/webgpu-timing.html). For constrained devices see [Android vertex data management](https://developer.android.com/games/optimize/vertex-data-management), [Arm's guide to framebuffer bandwidth](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/mali-performance-2-how-to-correctly-handle-framebuffers) and [WebGL best practices](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices).
 
 See [credits](frontend/public/credits.txt). The supplied DeLorean has non-commercial share-alike terms. Review model, brand and data rights before publishing or enabling paid advertising.

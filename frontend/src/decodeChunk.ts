@@ -5,8 +5,20 @@ import {Barriers} from './contact.ts'
 import {attributes,revision,surfaces,type Surface} from './chunkFormat.ts'
 
 const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-type Part={kind:Surface,index:Uint16Array|Uint32Array,attributes:Record<string,Float32Array>,sphere:number[]}
+type Part={kind:Surface,index:Uint16Array|Uint32Array,attributes:Record<string,Float32Array>,sphere:number[],normals?:Int16Array}
 export type Payload={parts:Part[],barriers:number[]}
+
+// Eight bytes per vertex including WebGPU's four-byte alignment. Positions,
+// UVs, terrain morphs and road stationing stay at their original precision.
+export function packNormals(normals:Float32Array){
+ const packed=new Int16Array(normals.length/3*4)
+ for(let i=0,j=0;i<normals.length;i+=3,j+=4){
+  packed[j]=Math.round(normals[i]*32767)
+  packed[j+1]=Math.round(normals[i+1]*32767)
+  packed[j+2]=Math.round(normals[i+2]*32767)
+ }
+ return packed
+}
 
 export async function decodeChunk(key:string,glb:ArrayBuffer,expectedBytes:number):Promise<Payload>{
  const {scene}=await loader.parseAsync(glb,'')

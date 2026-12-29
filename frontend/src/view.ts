@@ -1,15 +1,17 @@
 import * as T from 'three/webgpu'
-import {attribute,vec2,vec3,vec4,uv,textureSize,varying,fract,pass,mrt,output,velocity,uniform,fog,positionWorld,cameraPosition,smoothstep,mix} from 'three/tsl'
+import {attribute,vec2,vec3,vec4,uv,textureSize,varying,fract,pass,mrt,rtt,output,velocity,uniform,fog,positionWorld,cameraPosition,smoothstep,mix} from 'three/tsl'
 import {taau} from 'three/addons/tsl/display/TAAUNode.js'
 import {sharpen} from 'three/addons/tsl/display/SharpenNode.js'
 import {fsr1} from 'three/addons/tsl/display/FSR1Node.js'
 import {bloom} from 'three/addons/tsl/display/BloomNode.js'
+import {gaussianBlur} from 'three/addons/tsl/display/GaussianBlurNode.js'
 import {HDRLoader} from 'three/addons/loaders/HDRLoader.js'
 import {Scenery,prepareMaps} from './scenery'
 import {Atlas,clamp} from './map'
 import {daylight} from './daylight'
 import {clouds} from './clouds'
 import {breeze,sunDirection,sunlight,grassSamples} from './grove'
+import {prepareSky} from './lighting'
 
 export class View{
  scene=new T.Scene()
@@ -29,24 +31,27 @@ export class View{
   new T.MeshLambertMaterial({color:0xc9e9ee,transparent:true,opacity:.76,depthWrite:false}),228)
  private droplet=new T.Object3D()
  private slow=0
+ private pressured=false
+ private relief=0
  wet=0
  puddles=0
  flash=0
  private lastWeather=0
  condition='Clear'
- private clouds=clouds()
  private haze=uniform(new T.Color(0x819caa))
  private density=uniform(.00019)
  private warm=new T.Color(0xffb36d)
  private clear=new T.Color(0xfff2d9)
  private overcast=new T.Color(0x99aebe)
  private skylight=new T.Color(0xd7e8ff)
- private constrained=matchMedia('(pointer:coarse)').matches||((navigator as Navigator&{deviceMemory?:number}).deviceMemory??8)<=4
+ private constrained=matchMedia('(pointer:coarse)').matches||((navigator as Navigator&{deviceMemory?:number}).deviceMemory??8)<=4||navigator.hardwareConcurrency<=4
  mode=new URLSearchParams(location.search).get('fps')==='120'?'120 Hz':localStorage.getItem('graphics')||'Auto'
  scale=1
  low=this.mode==='Fast'||this.mode==='Eco'||this.mode==='Auto'&&this.constrained
+ private clouds=clouds(this.low)
  private fsr?:ReturnType<typeof fsr1>
- private glow?:ReturnType<typeof bloom>
+ private glow?:ReturnType<typeof bloom>|ReturnType<typeof gaussianBlur>
+ private highlights?:ReturnType<typeof rtt>
  private shutter=uniform(0)
  cinematic=localStorage.getItem('cinematic')!=='off'
  motion=localStorage.getItem('motion')!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -55,6 +60,7 @@ export class View{
  temporal?:ReturnType<typeof taau>
  smooth=0
  constructor(){
+  this.scene.matrixAutoUpdate=false
   const canvas=document.querySelector<HTMLCanvasElement>('#world')!
   const forceWebGL=new URLSearchParams(location.search).get('renderer')==='webgl'
   // MSAA belongs to the geometry pass. The canvas receives a full-screen
@@ -120,6 +126,7 @@ export class View{
  async init(){
   const r=this.renderer
   const hdr=await new HDRLoader().loadAsync('/sky.hdr')
+  prepareSky(hdr,this.low)
   this.sky=hdr;hdr.mapping=T.EquirectangularReflectionMapping
   this.scene.environment=hdr;this.scene.background=new T.Color(0x182636)
   this.scene.environmentIntensity=.81
@@ -152,13 +159,22 @@ export class View{
  }
  quality(value:string){
   this.slow=this.smooth=0
+  this.pressured=false;this.relief=0
   this.mode=value;localStorage.setItem('graphics',value)
   const low=value==='Fast'||value==='Auto'&&this.constrained
+  if(low!==this.low){
+   const mesh=this.clouds.mesh
+   this.scene.remove(mesh)
+   mesh.geometry.dispose();mesh.material.dispose();mesh.dispose()
+   this.clouds=clouds(low)
+   this.scene.add(this.clouds.mesh)
+  }
   this.low=low
   this.renderer.shadowMap.enabled=!low
   this.sun.castShadow=!low
   this.pipeline?.dispose();this.scenePass?.dispose();this.temporal?.dispose();this.fsr?.dispose();this.glow?.dispose()
-  this.glow=undefined
+  this.highlights?.dispose()
+  this.highlights=undefined;this.glow=undefined
   this.pipeline=undefined;this.scenePass=undefined;this.temporal=undefined;this.fsr=undefined
   this.scale=low?.9:value==='120 Hz'||value==='Auto'?.84:value==='FSR 1'||value==='Temporal'?.8:1
   if(!low)this.upscale()
@@ -211,25 +227,43 @@ export class View{
    color=mix(color,streak,weight.mul(.38))
   }
   if(this.cinematic){
-   const glow=this.glow=bloom(image,.19,.27,1.16)
-   glow.smoothWidth.value=.45
-   glow.setResolutionScale(this.mode==='120 Hz'||this.mode==='Auto'?.16:.24)
    const light=color.dot(vec3(.2126,.7152,.0722))
    const grade=mix(vec3(.97,.995,1.047),vec3(1.046,1.014,.977),smoothstep(.04,.72,light))
-   color=color.mul(grade).add(glow.rgb)
+   color=color.mul(grade)
+   if(this.mode==='120 Hz'||this.mode==='Auto'){
+    // Bright pass plus two separable passes instead of five blur levels
+    // and a composite. Threshold in linear HDR before the final grade.
+    const rgb=image.rgb
+    const mask=smoothstep(1.16,1.61,rgb.dot(vec3(.2126,.7152,.0722)))
+    this.highlights=rtt(vec4(rgb.mul(mask),1),null,null,{resolutionScale:.15,depthBuffer:false})
+    this.glow=gaussianBlur(this.highlights,1,2)
+    color=color.add(this.glow.rgb.mul(.45))
+   }else{
+    const glow=this.glow=bloom(image,.19,.27,1.16)
+    glow.smoothWidth.value=.45
+    glow.setResolutionScale(.24)
+    color=color.add(glow.rgb)
+   }
   }
   pipe.outputNode=vec4(color,1)
  }
  measure(fps:number){
   const high=this.mode==='120 Hz'
   if(!high&&this.mode!=='Auto'&&this.mode!=='Fast')return
+  // Avoid toggling quality every time a heavy reflection pass runs.
+  if(fps<(high?95:54)){this.pressured=true;this.relief=0}
+  else if(this.pressured){
+   this.relief=fps>=(high?118:59)?this.relief+1:0
+   if(this.relief>=6)this.pressured=false
+  }
   // Wait for sustained pressure. Don't reinterpret a map visit or a shader
   // compile as a reason to blur every subsequent frame.
   this.slow=fps<(this.low?48:high?110:57)?this.slow+1:0
   this.smooth=fps>=(this.low?59:high?119:89)?this.smooth+1:0
-  const floor=this.low?.7:high?.76:.74
+  // Only drop below 70% on a constrained GPU missing the 30 FPS floor.
+  const floor=high?.72:this.low&&fps<30?.6:.7
   if(this.slow>=(fps<43?1:2)&&this.scale>floor){
-   this.scale=Math.max(floor,this.scale-(fps<43?.1:.06))
+   this.scale=Math.max(floor,this.scale-(fps<43?.14:.07))
   }else if(this.smooth>=8&&this.scale<1){
    this.scale=Math.min(1,this.scale+.04)
   }else return
@@ -314,7 +348,7 @@ export class View{
   this.renderer.toneMappingExposure=1.16-.23*sky.light+.08*rain
   const adaptive=this.mode==='120 Hz'||this.mode==='Auto'
   this.land.weather(pos,x,z,this.wet,this.puddles,!this.low&&(adaptive||this.scale>.85),lights,rain,this.camera.getWorldDirection(this.forward))
-  this.land.cullPlants(this.camera,x,z,time,adaptive&&this.flash<.01)
+  this.land.cullPlants(this.camera,x,z,time,adaptive&&this.flash<.01,this.pressured)
   const dim=lights<.02?0:lights
   for(let i=0;i<this.beams.length;i++){
    const lamp=this.beams[i],side=i*2-1
@@ -347,7 +381,8 @@ export class View{
   this.sun.position.copy(anchor).add(light)
   // The shadow map already lives in world space. Reuse it between small
   // lighting steps, refreshing immediately as the vehicle moves.
-  if(time-this.lastShadow>=(adaptive?1/32:1/60)||pos.distanceToSquared(this.shadowCenter)>(adaptive?1.6:.64)){
+  const interval=adaptive?this.pressured?1/18:1/26:1/60
+  if(time-this.lastShadow>=interval||pos.distanceToSquared(this.shadowCenter)>(adaptive?2.25:.64)){
    this.sun.shadow.needsUpdate=true
    this.lastShadow=time;this.shadowCenter.copy(pos)
   }

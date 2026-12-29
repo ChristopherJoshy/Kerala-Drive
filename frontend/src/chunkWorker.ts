@@ -1,4 +1,4 @@
-import {decodeChunk} from './decodeChunk.ts'
+import {decodeChunk,packNormals} from './decodeChunk.ts'
 import type {Entry} from './chunkFormat.ts'
 import {gameURL} from './gameOrigin.ts'
 
@@ -71,7 +71,11 @@ self.onmessage=async ({data:{id,key,entry,token}}:MessageEvent<{id:string,key:st
  try{
   const payload=await load(id,key,entry)
   const transfer=new Set<ArrayBuffer>()
-  for(const part of payload.parts)for(const a of [part.index,...Object.values(part.attributes)])transfer.add(a.buffer as ArrayBuffer)
+  for(const part of payload.parts){
+   part.normals=packNormals(part.attributes.normal)
+   delete part.attributes.normal
+   for(const a of [part.index,part.normals,...Object.values(part.attributes)])transfer.add(a.buffer as ArrayBuffer)
+  }
   self.postMessage({token,payload},{transfer:[...transfer]})
  }catch(e){self.postMessage({token,error:String(e)})}
 }

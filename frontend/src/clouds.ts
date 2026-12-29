@@ -20,7 +20,7 @@ export const cloudOrigin=uniform(new T.Vector2())
 const uv=positionWorld.xz.add(cloudOrigin).div(8192).add(drift)
 const shade=texture3D(map,vec3(uv.x,.138,uv.y)).r
 export const cloudLight=varying(float(1).sub(smoothstep(cover,cover.add(.26),shade).mul(.23)))
-export function clouds(){
+export function clouds(low:boolean){
  const mat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
  const sun=uniform(new T.Vector3()),moon=uniform(new T.Vector3())
  const lightLevel=uniform(1),warm=uniform(0),phase=uniform(0),flash=uniform(0),rotation=uniform(0)
@@ -30,11 +30,16 @@ export function clouds(){
  const wet=uniform(0)
  const azimuth=ray.dot(sun).max(0)
  let opacity=float(0).add(0),light=float(0).add(0)
- for(let i=0;i<7;i++){
+ // Integrate the same cloud volume with wider steps on small devices.
+ // Preserve transmittance instead of halving the apparent cloud density.
+ const steps=low?4:7
+ for(let j=0;j<steps;j++){
+  const t=(j+.5)/steps,i=t*7-.5
   const p=ray.mul(inv.mul(.079+.0022*i)).add(vec3(drift.x,.13+i*.0027,drift.y))
   const a=texture3D(map,p).r
   const n=a.mul(.64).add(texture3D(map,p.mul(2.8)).r.mul(.25)).add(texture3D(map,p.mul(7.6)).r.mul(.11))
-  const integral=smoothstep(cover,cover.add(.22),n).mul(Math.sin((i+.5)*Math.PI/7)*.66)
+  const alpha=1-Math.pow(1-Math.sin(t*Math.PI)*.66,7/steps)
+  const integral=smoothstep(cover,cover.add(.22),n).mul(alpha)
   const weight=opacity.oneMinus().mul(integral)
   light=light.add(weight.mul(.18+i*.17))
   opacity=opacity.add(weight)

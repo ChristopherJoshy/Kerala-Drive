@@ -6,6 +6,7 @@
   "scripts": {
     "bake": "node --experimental-strip-types bake.mjs",
     "textures": "node textures.mjs",
+    "impostors": "node impostors.mjs",
     "validate:bake": "node --experimental-strip-types validate-bake.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "build": "tsc --noEmit && vite build",

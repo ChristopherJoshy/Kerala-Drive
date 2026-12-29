@@ -62,7 +62,7 @@ func TestMotionSnapshot(t *testing.T) {
 
 func makeWorld() *world { return &world{members: make(map[string]*client)} }
 func add(w *world, now time.Time) *client {
-	c := w.join(new(websocket.Conn), "", now)
+	c := w.join(new(websocket.Conn), "", "Driver", now)
 	<-c.out
 	return c
 }
@@ -77,7 +77,7 @@ func TestCapacityQueueAndReconnect(t *testing.T) {
 			defer wg.Done()
 			w.Lock()
 			defer w.Unlock()
-			w.join(new(websocket.Conn), "", now)
+			w.join(new(websocket.Conn), "", "Driver", now)
 		}()
 	}
 	wg.Wait()
@@ -98,7 +98,7 @@ func TestCapacityQueueAndReconnect(t *testing.T) {
 	if first.active {
 		t.Fatal("reassigned a held place")
 	}
-	back := w.join(new(websocket.Conn), active.token, now.Add(119*time.Second))
+	back := w.join(new(websocket.Conn), active.token, "Driver", now.Add(119*time.Second))
 	if back != active || w.used != capacity || back.ready {
 		t.Fatal("reconnect lost identity or retained pose")
 	}
@@ -142,6 +142,51 @@ func TestNearestPlayers(t *testing.T) {
 		if p.X < 500 || p.X > 598 {
 			t.Fatal("wrong nearest peers")
 		}
+	}
+}
+
+func TestNamesAndMap(t *testing.T) {
+	for _, name := range []string{"", "  ", "<script>", "A\nB", "A\u202eB", "123456789012345678901"} {
+		if validName(name) {
+			t.Fatalf("invalid name accepted %q", name)
+		}
+	}
+	w := makeWorld()
+	now := time.Now()
+	a, b, far := add(w, now), add(w, now), add(w, now)
+	a.binary = true
+	for _, c := range []*client{a, b, far} {
+		w.receive(c, message{Type: "move", State: State{Model: "gt"}})
+	}
+	far.X = 4000
+	w.receive(b, message{Type: "rename", Name: "അനു 22"})
+	w.receive(b, message{Type: "rename", Name: "<tag>"})
+	w.frame(now)
+	var names struct{ Names map[string]string }
+	if err := json.Unmarshal(<-a.out, &names); err != nil || len(names.Names) != 1 || names.Names[b.ID] != "അനു 22" {
+		t.Fatal("nearby name missing", err)
+	}
+	if len(<-a.out) != 36 {
+		t.Fatal("motion format changed")
+	}
+	w.frame(now)
+	if len(a.out) != 1 || len(<-a.out) != 36 {
+		t.Fatal("unchanged names repeated")
+	}
+	w.receive(a, message{Type: "map"})
+	w.receive(a, message{Type: "map"})
+	var chart struct{ Players []Peer }
+	if len(a.out) != 1 {
+		t.Fatal("map request was not throttled")
+	}
+	if err := json.Unmarshal(<-a.out, &chart); err != nil || len(chart.Players) != 2 {
+		t.Fatal("map must include distant players", err)
+	}
+	w.leave(far, now, false)
+	a.lastMap = time.Time{}
+	w.receive(a, message{Type: "map"})
+	if err := json.Unmarshal(<-a.out, &chart); err != nil || len(chart.Players) != 1 || chart.Players[0].ID != b.ID {
+		t.Fatal("disconnected player on map", err)
 	}
 }
 

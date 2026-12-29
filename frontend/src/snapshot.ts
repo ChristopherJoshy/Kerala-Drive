@@ -32,4 +32,12 @@ export function interpolate(out:Peer,a:Peer,b:Peer,t:number,dt:number){
  out.a=a.a+delta*t
  out.roll=(a.roll??0)*u+(b.roll??0)*t
  out.pitch=(a.pitch??0)*u+(b.pitch??0)*t
+ if(b.model==='gt'){
+  out.steer=(a.steer??0)*u+(b.steer??0)*t
+  // Recover complete turns between packets, including at highway speed.
+  const spin=a.spin??0,delta=(b.spin??0)-spin
+  const expected=((a.speed??0)+(b.speed??0))*.5*dt/.358
+  const turn=Math.PI*2
+  out.spin=spin+(delta+turn*Math.round((expected-delta)/turn))*t
+ }
 }

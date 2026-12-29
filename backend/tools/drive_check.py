@@ -11,7 +11,7 @@ report=[]
 with sync_playwright() as pw:
     b=pw.chromium.launch(channel="chrome",headless=True)
     page=b.new_page(viewport={"width":1180,"height":705})
-    page.add_init_script("localStorage.setItem('mic','muted')")
+    page.add_init_script("localStorage.setItem('mic','muted');document.cookie='kerala_driver=RoadTest; Path=/'")
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('console',lambda m:errors.append(m.text[:300]) if m.type=='error' else None)
     page.set_default_timeout(60000 if remote else 18000)

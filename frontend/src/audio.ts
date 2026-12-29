@@ -24,10 +24,43 @@ export class Sound {
   this.delayed.delayTime.setTargetAtTime(Math.min(40,metres)*2/343,t,.12)
   this.wall.gain.setTargetAtTime(.28*Math.max(0,1-metres/40),t,.15)
  }
- radio=new Audio('/monsoon.mp3')
+ private radio=new Audio()
+ private loop?:AudioBufferSourceNode
+ private music?:Promise<AudioBuffer>
+ private tuning=false
+ constructor(){
+  this.radio.preload='none'
+  this.radio.src='/monsoon.mp3'
+ }
+ async toggleRadio(fast:boolean){
+  if(this.tuning)return
+  if(this.loop){
+   this.loop.stop();this.loop.disconnect();this.loop=undefined
+   return ''
+  }
+  if(!this.radio.paused){this.radio.pause();return ''}
+  this.start()
+  this.tuning=true
+  try{
+   if(!fast){await this.radio.play();return 'Monsoon FM'}
+   const context=this.context!
+   this.music??=import('./synthRadio').then(m=>m.synthRadio())
+   const buffer=await this.music
+   const source=context.createBufferSource()
+   source.buffer=buffer;source.loop=true
+   source.connect(context.destination);source.start()
+   this.loop=source
+   return 'Backwater FM'
+  }catch(error){
+   this.music=undefined
+   throw error
+  }finally{this.tuning=false}
+ }
  private mic?:MediaStream
  private processor?:ScriptProcessorNode
  private micRequest=0
+ private speakingUntil=0
+ get speaking(){return this.speakingUntil>performance.now()}
  private source?:MediaStreamAudioSourceNode
  private voices=new Map<string,Set<AudioBufferSourceNode>>()
  private next=new Map<string,number>()
@@ -137,6 +170,7 @@ export class Sound {
   source.connect(filter).connect(gain).connect(a.destination);source.start(0,Math.random());source.stop(a.currentTime+.42)
  }
  stopTalk(){
+  this.speakingUntil=0
   this.micRequest++
   this.mic?.getTracks().forEach(t=>t.stop())
   this.source?.disconnect()
@@ -165,6 +199,7 @@ export class Sound {
    for(let i=0;i<pcm.length;i++)energy+=pcm[i]*pcm[i]
    if(energy>pcm.length*.000012)hangover=a.currentTime+.32
    else if(a.currentTime>hangover)return
+   this.speakingUntil=performance.now()+230
    let bytes=''
    for(let t=0;t<pcm.length;t+=a.sampleRate/12000)bytes+=String.fromCharCode(128+Math.round(Math.max(-1,Math.min(1,pcm[Math.floor(t)]))*127))
    send(btoa(bytes))

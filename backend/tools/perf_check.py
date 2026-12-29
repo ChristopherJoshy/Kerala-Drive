@@ -1,0 +1,103 @@
+"""Repeatable cold-start and driving samples. Run against a built game server."""
+import argparse
+import json
+import math
+from pathlib import Path
+import time
+
+from playwright.sync_api import sync_playwright
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("url", nargs="?", default="http://127.0.0.1:8081/")
+parser.add_argument("--discrete", action="store_true", help="Request the high performance GPU for this test process")
+parser.add_argument("--uncapped", action="store_true", help="Request unlimited Chromium rendering for a throughput test")
+parser.add_argument("--desktop", action="store_true", help="Compare desktop modes at 1920x1080")
+args = parser.parse_args()
+url = args.url
+output = Path("backend/data")
+
+
+def clock(wet):
+    # Select two periods of daylight from the game's shared weather function.
+    x = 1.114137 * 111330 * math.cos(math.radians(10.099304))
+    z = -0.099304 * 110610
+    for day in range(100):
+        t = (920000 + day) * 1920 + 630
+        front = math.sin(t / 77 + x / 40000) + .58 * math.cos(t / 51 + z / 36000)
+        if (front > 1.38 if wet else front < -.5):
+            return t * 1000
+    raise RuntimeError("Weather sample unavailable")
+
+
+def sample(browser, renderer, mode, width, height, wet):
+    mobile = width == 844
+    page = browser.new_page(viewport={"width": width, "height": height},
+                            has_touch=mobile, is_mobile=mobile)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)[:200]))
+    page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" else None)
+    # Start the shared weather clock at the same instant regardless of load time.
+    page.add_init_script(f"""localStorage.mic='muted'; localStorage.graphics='{mode}';
+        document.cookie='kerala_driver=TestDriver; Path=/';
+        Date.now=()=>{clock(wet)+22000}""")
+    page.add_init_script("""if(window.GPUCanvasContext){
+        const configure=GPUCanvasContext.prototype.configure
+        GPUCanvasContext.prototype.configure=function(options){
+            if(this.canvas.id==='world')window.driveGPU=options.device
+            return configure.call(this,options)
+        }
+    }""")
+    start = time.monotonic()
+    page.goto(url + "?renderer=" + renderer, wait_until="domcontentloaded", timeout=90000)
+    page.locator("#loading").wait_for(state="hidden", timeout=300000)
+    page.evaluate("()=>{const t=Date.now()-performance.now(); Date.now=()=>Math.floor(t+performance.now())}")
+    page.wait_for_function("parseInt(document.querySelector('#fps').textContent)>0")
+    startup = round(time.monotonic() - start, 2)
+    gpu = page.evaluate("""async () => {
+        const canvas=document.querySelector('#world')
+        const gl=canvas.getContext('webgl2')
+        if(gl){
+            const ext=gl.getExtension('WEBGL_debug_renderer_info')
+            return ['WebGL2',gl.getParameter(ext?ext.UNMASKED_RENDERER_WEBGL:gl.RENDERER)]
+        }
+        const a=driveGPU.adapterInfo
+        return ['WebGPU',[a.vendor,a.architecture,a.description].join(' ').trim()]
+    }""")
+    page.wait_for_timeout(1200)
+    page.keyboard.down("w")
+    timings, elapsed, size = page.evaluate("""async()=>{
+        const tick=()=>new Promise(requestAnimationFrame)
+        const canvas=document.querySelector('#world')
+        let last=await tick(), start=last, a=[], wall=performance.now()
+        while(last-start<2400){const t=await tick();a.push(t-last);last=t}
+        // Drain queued GPU work once, outside the individual frame timings.
+        if(window.driveGPU)await driveGPU.queue.onSubmittedWorkDone()
+        else canvas.getContext('webgl2').finish()
+        return [a,performance.now()-wall,[canvas.width,canvas.height]]
+    }""")
+    page.keyboard.up("w")
+    speed = int(page.locator("#speed").inner_text())
+    page.screenshot(path=str(output / f"perf-{renderer}-{mode}.jpg"), quality=88)
+    print(json.dumps(dict(gpu=gpu, mode=mode, viewport=[width, height], canvas=size, rain=wet,
+                          uncapped=args.uncapped, drained_fps=round(1000*len(timings)/elapsed, 1),
+                          road=page.locator("#road").inner_text(), kmh=speed,
+                          startup=startup, fps=round(1000*len(timings)/sum(timings), 1),
+                          p95=round(sorted(timings)[int(.95*len(timings))], 2),
+                          over50ms=sum(t > 50 for t in timings), errors=errors[:3])), flush=True)
+    page.context.close()
+    assert not errors and speed > 0 and gpu[0] == ("WebGPU" if renderer == "webgpu" else "WebGL2")
+
+
+with sync_playwright() as pw:
+    flags = ["--force-high-performance-gpu"] if args.discrete else []
+    if args.uncapped:
+        flags.extend(["--disable-frame-rate-limit", "--disable-gpu-vsync"])
+    browser = pw.chromium.launch(channel="chrome", headless=True, args=flags)
+    configs = [("webgpu", "Auto", 1920, 1080, False),
+               ("webgl", "Auto", 1280, 720, True),
+               ("webgl", "Fast", 844, 390, False)]
+    if args.desktop:
+        configs = [("webgpu", mode, 1920, 1080, False) for mode in ("120 Hz", "Fast")]
+    for config in configs:
+        sample(browser, *config)
+    browser.close()

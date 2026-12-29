@@ -1,5 +1,14 @@
 import * as T from 'three/webgpu'
 
+// The same vertex flags are present in baked and procedurally built tiles.
+// Include the shared rim so the two shaders agree at every tile boundary.
+export function onlySoil(geometry:T.BufferGeometry){
+ const crop=geometry.getAttribute('crop')
+ if(!crop||crop.itemSize!==4)return false
+ for(let i=0;i<crop.count;i++)if(crop.getZ(i)||crop.getW(i))return false
+ return true
+}
+
 // In Three r188, disposing geometry releases its buffers. The object
 // must also release its render records held by shared materials and lights.
 // Plant instances share their geometry with neighbouring cells.

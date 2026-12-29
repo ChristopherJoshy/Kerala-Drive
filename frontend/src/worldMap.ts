@@ -1,5 +1,6 @@
 import {Atlas, cell, clamp, coordinates, dist, buildingKind, directoryLink, findSites, gpsPoint, siteColour, siteTypes, type Feature, type Point, type Town} from './map'
 import {el} from './hud'
+import type {Network} from './network'
 
 function path(lines:number[][]){
  const p=new Path2D()
@@ -37,11 +38,12 @@ export class WorldMap{
  private paths=new Map<string,Path2D>()
  private details=new Map<string,Feature[]>()
  private photos?:Promise<SitePhotos>
- constructor(private atlas:Atlas){}
+ constructor(private atlas:Atlas,private net:Network){}
  open(panel:HTMLDialogElement,player:Point,travel:(p:Point,name?:string)=>void){
   panel.classList.add('atlas')
   el('content').innerHTML=`
    <canvas id="chart" tabindex="0" aria-label="Kerala road map. Drag to pan, scroll to zoom, select a location to drive."></canvas>
+   <canvas id="drivers" aria-label="Online drivers"></canvas>
    <div id="searchbox"><h2>WORLD <span>MAP</span></h2>
     <input id="search" type="search" autocomplete="off" placeholder="Place, school code or GPS" aria-label="Search Kerala">
     <div id="results"></div>
@@ -52,6 +54,7 @@ export class WorldMap{
    <div id="mapfloor"><span id="scale"></span><a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap contributors</a> · <a href="/credits.txt" target="_blank">Google Open Buildings &amp; other data</a></div>`
   if(!panel.open)panel.showModal()
   const canvas=el('chart') as HTMLCanvasElement,ctx=canvas.getContext('2d')!
+  const net=this.net,pins=el('drivers') as HTMLCanvasElement,ink=pins.getContext('2d')!
   const search=el('search') as HTMLInputElement,results=el('results')
   const atlas=this.atlas,o=atlas.overview,here={x:player.x,z:player.z}
   const layers={...o,borders:Object.values(o.districts).flat()}
@@ -68,6 +71,7 @@ export class WorldMap{
   function resize(){
    w=canvas.clientWidth;h=canvas.clientHeight;ratio=Math.min(devicePixelRatio,2)
    canvas.width=w*ratio;canvas.height=h*ratio
+   pins.width=canvas.width;pins.height=canvas.height
    schedule()
   }
   function schedule(){
@@ -93,6 +97,35 @@ export class WorldMap{
    await Promise.allSettled(jobs)
    while(detail.size>80)detail.delete(detail.keys().next().value!)
    if(canvas.isConnected&&panel.open)draw()
+  }
+  // Update drivers independently of the expensive street and terrain layers.
+  function drawDrivers(){
+   ink.setTransform(ratio,0,0,ratio,0,0)
+   ink.clearRect(0,0,w,h)
+   ink.font='800 12px Manrope';ink.textBaseline='middle'
+   const occupied=new Set<number>()
+   function mark(p:Point,name:string,color:string){
+    const {x,y}=screen(p.x,p.z)
+    if(x<0||x>w||y<0||y>h)return
+    ink.beginPath();ink.arc(x,y,5,0,Math.PI*2);ink.fillStyle=color;ink.fill()
+    ink.lineWidth=2;ink.strokeStyle='#fff';ink.stroke()
+    const width=Math.min(140,ink.measureText(name).width)+16
+    const left=clamp(x-width/2,2,w-width-2)
+    const first=Math.floor(left/18),last=Math.floor((left+width)/18)
+    for(const delta of [-21,21,-45,45,-69,69]){
+     const row=Math.round((y+delta)/23),top=row*23
+     if(top<12||top>h-12)continue
+     let crowded=false
+     for(let i=first;i<=last;i++)if(occupied.has(row*65536+i)){crowded=true;break}
+     if(crowded)continue
+     for(let i=first;i<=last;i++)occupied.add(row*65536+i)
+     ink.fillStyle='#061b24f0';ink.beginPath();ink.roundRect(left,top-10,width,20,5);ink.fill()
+     ink.fillStyle=color;ink.fillText(name,left+8,top,width-16)
+     break
+    }
+   }
+   mark(here,net.username+' · You','#9edfff')
+   for(const p of net.pins)mark(p,p.name,net.speaking(p.id)?'#82ff9f':'#65f4da')
   }
   function draw(){
    scheduled=false
@@ -199,6 +232,7 @@ export class WorldMap{
    }
    const meters=[50,100,200,500,1000,2000,5000,10000,20000,50000,100000].filter(m=>m*zoom<114).pop()??50
    el('scale').style.width=meters*zoom+'px';el('scale').textContent=meters>=1000?meters/1000+' km':meters+' m'
+   drawDrivers()
   }
   // Fetch the local photo index only when a mapped site is selected.
   // A delayed image from an earlier selection cannot replace the active pin.
@@ -307,6 +341,8 @@ export class WorldMap{
     return
    }
    const sites=findSites(atlas.sites,q,here)
+   for(const p of net.pins.filter(p=>p.name.toLowerCase().includes(q)).slice(0,4))
+    option(p.name+' · Online driver',p,1.2)
    for(const t of options.slice(0,sites.length?2:5)){
     const district=atlas.district(t[0],t[1])
     if(district)option(t[2]+' · '+district,{x:t[0],z:t[1]},.029,t)
@@ -331,8 +367,13 @@ export class WorldMap{
   const terrain=this.terrain??=relief(atlas)
   focus({x:here.x*.62+5000,z:here.z*.85-8000},Math.max(fit(),Math.min(w/231000,h/164000)))
   select(here)
+  const request=()=>net.send({type:'map'})
+  request()
+  const refresh=window.setInterval(request,1000)
+  const markers=window.setInterval(drawDrivers,250)
   window.addEventListener('resize',resize)
   panel.addEventListener('close',()=>{
+   clearInterval(refresh);clearInterval(markers)
    clearTimeout(timer);window.removeEventListener('resize',resize);panel.classList.remove('atlas')
   },{once:true})
  }

@@ -23,6 +23,18 @@ export class Archive{
  private waiting=new Map<number,(data?:Payload)=>void>()
  private ready=new Map<string,Payload>()
  private reported=false
+ async start(x:number,z:number,tiles:Map<string,T.Group>,chunks:Map<string,T.Group>){
+  const warm=this.prepare(x,z,tiles,chunks,true)
+  const epoch=this.epoch
+  // Keep streaming while local generation fills any gaps. A slow mobile
+  // network must not hold the loading screen for every sequential range.
+  if(import.meta.env.VITE_GAME_ORIGIN){
+   await Promise.race([warm,new Promise(resolve=>setTimeout(resolve,2400))])
+  }else await warm
+  void warm.then(()=>{
+   if(epoch===this.epoch)void this.prepare(x,z,tiles,chunks)
+  })
+ }
  private request(id:string,key:string,entry:Entry){
   const [offset,length,bytes]=entry
   if(!entry.every(Number.isSafeInteger)||offset<0||length<=0||length>64*1024*1024||bytes<1||bytes>128*1024*1024)return
@@ -62,20 +74,23 @@ export class Archive{
     if(!entry||this.ready.has(key)||tiles.has(key)||chunks.has(key))continue
     const payload=await this.request(m.id,key,entry)
     if(payload&&epoch===this.epoch&&!tiles.has(key)&&!chunks.has(key))this.ready.set(key,payload)
+    else if(!payload&&this.reported)return
    }
   }
   try{await Promise.all([read(),read(),read(),read()])}catch{this.index=Promise.resolve(undefined)}
  }
+ discard(key:string){this.ready.delete(key)}
  take(key:string){
   const data=this.ready.get(key)
   if(!data)return
   this.ready.delete(key)
   const chunk=new Chunk()
   chunk.barriers=data.barriers
-  for(const {kind,index,attributes,sphere} of data.parts){
+  for(const {kind,index,attributes,sphere,normals} of data.parts){
    const geo=new T.BufferGeometry()
    const count=attributes.position.length/3
    for(const [k,a] of Object.entries(attributes))geo.setAttribute(k,new T.BufferAttribute(a,a.length/count))
+   if(normals)geo.setAttribute('normal',new T.InterleavedBufferAttribute(new T.InterleavedBuffer(normals,4),3,0,true))
    geo.setIndex(new T.BufferAttribute(index,1))
    geo.boundingSphere=new T.Sphere(new T.Vector3().fromArray(sphere),sphere[3])
    chunk.parts.set(kind,geo)
