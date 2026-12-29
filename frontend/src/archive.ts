@@ -2,13 +2,16 @@ import * as T from 'three/webgpu'
 import {nearby,revision,type Manifest,type Entry} from './chunkFormat'
 import {Chunk} from './worldGeometry'
 import type {Payload} from './decodeChunk'
+import {gameURL} from './gameOrigin'
 
 // A clean checkout without a local bake uses the same geometry generators.
 const indices=import.meta.glob('../baked/index.json',{query:'?url',import:'default'})
 async function manifest():Promise<Manifest|undefined>{
  const get=Object.values(indices)[0]
- if(!get)return
- const r=await fetch(await get() as string)
+ const url=import.meta.env.VITE_GAME_ORIGIN?gameURL('/baked/index.json'):await get?.()
+ if(typeof url!=='string')return
+ const r=await fetch(url)
+ if(!r.ok)return
  const m:Manifest=await r.json()
  if(m.revision===revision&&/^[0-9a-f]{20}$/.test(m.id)&&m.entries)return m
 }

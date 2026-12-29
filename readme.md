@@ -37,6 +37,8 @@ Environment="KERALA_FRONTEND_ORIGIN=https://your-project.vercel.app"
 
 Run `sudo systemctl restart kerala-drive` when the world is empty. This clears in-memory sessions. Check that the browser receives a WebSocket welcome from `/world` and can load `/elevation.bin`, `/hospitals.json`, `/cover/`, `/tiles/` and `/infill/`. The public data routes must permit cross-origin reads. An HTML fallback on these routes will break loading.
 
+The VPS serves game data only. Its root path returns 404. Keep the optional baked map on the data server at `/baked/index.json` and `/baked/kerala-<id>.pak`. Enable byte ranges and expose the `Content-Range` response header to browser clients. Publish the index after verifying the archive. With no index the client generates geometry locally.
+
 A fresh clone already contains the runtime vehicle assets. Raw vehicle archives, the full offline GIS inputs, the local elevation and spatial packs and baked geometry remain outside Git. For a local server, use the prepared workspace or rebuild the GIS inputs first. See [source coverage and build order](docs/architecture.md).
 
 ## Bake the map locally

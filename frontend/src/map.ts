@@ -1,5 +1,6 @@
 import clip,{type Polygon,type Ring} from 'polygon-clipping'
 import {Satellite} from './satellite.ts'
+import {gameURL} from './gameOrigin.ts'
 export type Town=[x:number,z:number,name:string,ml:string,rank:number]
 export type Site=[x:number,z:number,name:string,ml:string,kind:string,aliases:string,district:string,source?:string,directoryPin?:boolean]
 export function directoryLink(source?:string){
@@ -279,10 +280,7 @@ export function downhill(map:Atlas,x:number,z:number){
 }
 export class Atlas{
  readonly read:(path:string)=>Promise<Response>
- constructor(read:(path:string)=>Promise<Response>=path=>{
-  const origin=import.meta.env?.VITE_GAME_ORIGIN
-  return fetch(origin&&/^\/(?:tiles\/|infill\/|cover\/|elevation\.bin$|hospitals\.json$)/.test(path)?new URL(path,origin):path)
- }){this.read=read}
+ constructor(read:(path:string)=>Promise<Response>=path=>fetch(gameURL(path))){this.read=read}
  private grades=new Int32Array(0)
  private elevations=new WeakMap<Road,number[]>()
  private vertexHeight(x:number,z:number){

@@ -6,6 +6,18 @@ import {Driver} from '../src/drive.ts'
 import {daylight,daySeconds,lunarDays} from '../src/daylight.ts'
 import {paddy,parentGrid,terrainSample,tileDistance} from '../src/terrain.ts'
 import {standingWater,traction,period} from '../src/surface.ts'
+import {gameURL} from '../src/gameOrigin.ts'
+
+test('split hosting keeps frontend assets on Vercel and streams game data from the VPS',()=>{
+ const origin='https://game.example'
+ for(const path of ['/world','/cover/s2-16-1_2.gz','/elevation.bin','/hospitals.json','/tiles/72_31','/infill/72_31','/baked/index.json','/baked/kerala-123.pak']){
+  assert.equal(gameURL(path,origin),origin+path)
+  assert.equal(gameURL(path,''),path)
+ }
+ for(const path of ['/','/assets/index.js','/gt.glb','/kerala.gz','/buildings/72_31.gz','/world.css','/imagery.json']){
+  assert.equal(gameURL(path,origin),path)
+ }
+})
 
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' != '+b)
 const road=(id,path)=>['r',9.4,5,'',id,path]

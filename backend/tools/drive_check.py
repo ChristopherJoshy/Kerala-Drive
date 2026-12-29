@@ -4,6 +4,7 @@ from pathlib import Path
 import sys, json
 root=Path('backend/data')
 url=sys.argv[1] if len(sys.argv)>1 else 'http://127.0.0.1:8081'
+remote = url.startswith('https://')
 districts=['Idukki','Ernakulam','Kollam','Alappuzha','Wayanad','Kottayam','Kasaragod','Kannur','Kozhikode','Palakkad','Malappuram','Thrissur','Pathanamthitta','Thiruvananthapuram']
 errors=[]
 report=[]
@@ -13,9 +14,16 @@ with sync_playwright() as pw:
     page.add_init_script("localStorage.setItem('mic','muted')")
     page.on('pageerror',lambda e:errors.append(str(e)))
     page.on('console',lambda m:errors.append(m.text[:300]) if m.type=='error' else None)
-    page.set_default_timeout(18000)
-    page.goto(url)
-    page.locator("#loading").wait_for(state="hidden",timeout=45000)
+    page.set_default_timeout(60000 if remote else 18000)
+    page.on('requestfailed',lambda r:print('Request failed',r.url,r.failure,flush=True))
+    page.on('response',lambda r:print('HTTP',r.status,r.url,flush=True) if r.status>=400 else None)
+    page.goto(url,wait_until="domcontentloaded")
+    try:
+        # A cold HTTPS load fetches the terrain, textures and vehicle models.
+        page.locator("#loading").wait_for(state="hidden",timeout=300000 if remote else 45000)
+    except Exception:
+        print('Startup failed',page.locator('#loading').inner_text(),errors[:5],flush=True)
+        raise
     page.wait_for_function("parseInt(document.querySelector('#fps').textContent,10)>0")
     assert page.locator("#online, #sky, #weather, header").count()==0
     assert page.locator("#fps").is_visible()
@@ -27,7 +35,7 @@ with sync_playwright() as pw:
                 page.locator('#results button').get_by_text(name+" district",exact=True).or_(page.get_by_role('button',name=name+" district",exact=True)).first.click()
                 assert name.upper() in page.locator('#region').inner_text().upper()
                 page.locator('#travel').click()
-                page.locator("#loading").wait_for(state='hidden',timeout=40000)
+                page.locator("#loading").wait_for(state='hidden',timeout=120000 if remote else 40000)
             page.wait_for_timeout(1300)
             page.keyboard.down('w')
             fps=page.evaluate('''async()=>{let a=performance.now(),last=a,ts=[];while(last-a<1400){await new Promise(requestAnimationFrame);let n=performance.now();ts.push(n-last);last=n}return [Math.round(1000*ts.length/(last-a)),Math.round(ts.sort((a,b)=>a-b)[Math.floor(ts.length*.95)])]}''')

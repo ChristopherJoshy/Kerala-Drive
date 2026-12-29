@@ -5,6 +5,7 @@ import {type Driver} from './drive'
 import {type Sound} from './audio'
 import {model,removeModel,setPose} from './vehicles'
 import {type Peer,interpolate,snapshot} from './snapshot'
+import {gameURL} from './gameOrigin'
 
 export class Network {
  ws?:WebSocket
@@ -21,7 +22,7 @@ export class Network {
  private age=0
  constructor(private scene:T.Scene,private land:Scenery,private sound:Sound,private notify:(msg:string)=>void){}
  connect(){
-  const url=new URL('/world',import.meta.env.VITE_GAME_ORIGIN||location.origin)
+  const url=new URL(gameURL('/world'),location.origin)
   url.protocol=url.protocol==='https:'?'wss:':'ws:'
   const ws=this.ws=new WebSocket(url)
   ws.binaryType='arraybuffer'

@@ -1,5 +1,6 @@
 import {decodeChunk} from './decodeChunk.ts'
 import type {Entry} from './chunkFormat.ts'
+import {gameURL} from './gameOrigin.ts'
 
 type Access={read:(b:Uint8Array)=>number,write:(b:Uint8Array)=>number,getSize:()=>number,close:()=>void}
 type SyncFile=FileSystemFileHandle&{createSyncAccessHandle:()=>Promise<Access>}
@@ -54,7 +55,9 @@ async function load(id:string,key:string,[offset,length,bytes]:Entry){
  const hit=await cache(name)
  if(hit)try{return await decode(hit)}catch{/* Retry corrupted local entries once. */}
  const end=offset+length-1
- const r=await fetch('/kerala-'+id+'.pak',{headers:{Range:'bytes='+offset+'-'+end},signal:AbortSignal.timeout(6000)})
+ const path='/kerala-'+id+'.pak'
+ const url=import.meta.env.VITE_GAME_ORIGIN?gameURL('/baked'+path):path
+ const r=await fetch(url,{headers:{Range:'bytes='+offset+'-'+end},signal:AbortSignal.timeout(6000)})
  if(r.status!==206||!r.headers.get('Content-Range')?.startsWith('bytes '+offset+'-'+end+'/')){
   await r.body?.cancel()
   throw Error('Range unavailable')
