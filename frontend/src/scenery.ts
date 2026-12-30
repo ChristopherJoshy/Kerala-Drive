@@ -23,7 +23,7 @@ import {depressions,fieldSize,period} from './surface'
 import {bands,ricePlot,tileDistance} from './terrain'
 import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs,output} from 'three/tsl'
 import {worldClock} from './clock'
-import {download,loadAsset} from './downloads'
+import {download,loadTexture} from './downloads'
 import {streamCells,streamRank,type StreamPoint} from './driveStreaming'
 const time=uniform(0)
 const textures=new T.LoadingManager()
@@ -53,11 +53,11 @@ export async function prepareMaps(renderer:T.WebGPURenderer,low:boolean,adaptive
     const name=file.split('/').at(-1)!.slice(0,-5)
     const data=/_(arm|Rough|nor_gl)$/.test(name)
     try{
-      const map=await loadAsset(()=>loader.loadAsync(url as string,job.progress)).catch(()=>{
+      const map=await loadTexture(loader,url as string,job.progress).catch(()=>{
       // Retry the compact version of the same PBR scan before using JPEG.
       const alt=compact['../textures/'+name+'.ktx2']
        if(!alt||alt===url)throw Error('Texture unavailable')
-       return loadAsset(()=>loader.loadAsync(alt as string,job.progress))
+       return loadTexture(loader,alt as string,job.progress)
      })
      map.colorSpace=data?T.NoColorSpace:T.SRGBColorSpace
      map.wrapS=map.wrapT=T.RepeatWrapping

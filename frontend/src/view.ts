@@ -14,7 +14,7 @@ import {clouds} from './clouds'
 import {breeze,sunDirection,sunlight,grassSamples} from './grove'
 import {prepareSky,environment,skyTint,lightingBudget,savedQuality,renderRatio} from './lighting'
 import {worldClock} from './clock'
-import {download,loadAsset} from './downloads'
+import {download,loadTexture} from './downloads'
 import {Resolution} from './resolution'
 import type {RearView} from './rearView'
 
@@ -141,7 +141,7 @@ export class View{
  async init(){
   const r=this.renderer
   const job=download()
-  const hdr=await loadAsset(()=>new HDRLoader().loadAsync('/sky.hdr',job.progress)).finally(job.finish)
+  const hdr=await loadTexture(new HDRLoader(),'/sky.hdr',job.progress).finally(job.finish)
   prepareSky(hdr,this.low)
   this.sky=hdr;hdr.mapping=T.EquirectangularReflectionMapping
   this.scene.environment=hdr;this.scene.environmentNode=environment(hdr)

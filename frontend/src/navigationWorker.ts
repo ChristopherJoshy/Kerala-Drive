@@ -1,25 +1,18 @@
 import {RoadGraph} from './roadGraph.ts'
-import {loadAsset,withIdleTimeout} from './downloads.ts'
+import {readAsset} from './downloads.ts'
 import type {Point} from './map.ts'
 
 async function load(){
- const buffer=await withIdleTimeout(45000,async(signal,progress)=>{
-  const response=await fetch('/navigation.gz',{signal})
-  if(!response.ok||!response.body)throw Error('Road graph unavailable')
-  progress()
-  const raw=response.body.pipeThrough(new TransformStream({
-   transform(chunk,controller){progress();controller.enqueue(chunk)}
-  })).pipeThrough(new DecompressionStream('gzip'))
-  return new Response(raw).arrayBuffer()
- })
- return new RoadGraph(buffer)
+ const response=await readAsset('/navigation.gz',!!import.meta.env?.VITE_GAME_ORIGIN)
+ const raw=response.body!.pipeThrough(new DecompressionStream('gzip'))
+ return new RoadGraph(await new Response(raw).arrayBuffer())
 }
 let graph:Promise<RoadGraph>|undefined
 self.onmessage=async({data}:MessageEvent<{id:number,from:Point,to:Point,deck?:boolean}>)=>{
  const {id,from,to,deck}=data
  try{
   // A reset can happen partway through the compressed stream, after HTTP 200.
-  const network=await (graph??=loadAsset(load))
+  const network=await (graph??=load())
   self.postMessage({id,path:network.route(from,to,deck)})
  }catch{
   graph=undefined

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Atlas} from '../src/map.ts'
 import {driveLead,streamCells,streamRank} from '../src/driveStreaming.ts'
-import {loadAsset,withIdleTimeout} from '../src/downloads.ts'
+import {loadAsset,readAsset,withIdleTimeout} from '../src/downloads.ts'
 
 test('the streaming region covers the player, retains nearby side streets and extends along travel',()=>{
  const player={x:847,z:-2775},lead=driveLead(player,Math.PI/2,110,0)
@@ -40,6 +40,32 @@ test('slow downloads keep their slot while advancing but a stalled transfer abor
  complete()
  t.mock.timers.tick(12001)
  await assert.rejects(stalled,{name:'TimeoutError'})
+})
+
+test('an interrupted range keeps its prefix and rejects a changed release',async t=>{
+ const size=512*1024
+ const full=new Uint8Array(size+9).fill(7)
+ full[size+2]=25
+ const requests=[]
+ t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+  requests.push(headers.get('Range'))
+  if(requests.length===1)return new Response(full.slice(0,size),{status:206,
+   headers:{ETag:'"a"','Content-Range':'bytes 0-'+(size-1)+'/'+full.length}})
+  assert.equal(headers.get('If-Range'),'"a"')
+  if(requests.length===2)throw new TypeError('Connection reset')
+  const changed=requests.length===3
+  return new Response(changed?new Uint8Array(9):full.slice(size),{status:206,
+   headers:{ETag:changed?'"b"':'"a"','Content-Range':'bytes '+size+'-'+(full.length-1)+'/'+full.length}})
+ })
+ const response=await readAsset('/texture.ktx2',true)
+ assert.deepEqual(new Uint8Array(await response.arrayBuffer()),full)
+ assert.deepEqual(requests,['bytes=0-524287',...Array(3).fill('bytes=524288-1048575')])
+})
+
+test('a server ignoring Range supplies a single complete representation',async t=>{
+ const mock=t.mock.method(globalThis,'fetch',async()=>new Response('plain'))
+ assert.equal(await (await readAsset('/a',true)).text(),'plain')
+ assert.equal(mock.mock.callCount(),1)
 })
 
 test('background downloads preserve reserved capacity for a road request',async()=>{

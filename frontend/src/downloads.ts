@@ -107,37 +107,83 @@ export async function withIdleTimeout<T>(ms:number,read:(signal:AbortSignal,prog
 }
 
 const required=new Set(['/elevation/state.gz','/kerala.gz','/grades.gz','/horizon.gz','/hospitals.json'])
-export async function readMap(path:string,priority=0){
- const job=download()
- const timeout=required.has(path)||/^\/[^/]+\.gz$/.test(path)?45000:12000
- return loadAsset(attempt=>withIdleTimeout(timeout,async(signal,progress)=>{
-  const response=await fetch(gameURL(path),{signal,
-   cache:attempt?'reload':'default',priority:priority>=1000?'low':'auto'})
-  if(response.status>=500||response.status===408||required.has(path)&&(!response.ok||!response.body)){
-   void response.body?.cancel()
-   throw new RetryableResponse('HTTP '+response.status)
-  }
-  if(!response.ok||!response.body)return response
-  progress()
-  const total=response.headers.get('Content-Encoding')?0:Number(response.headers.get('Content-Length'))
-  let loaded=0
-  const body=response.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
-   transform(chunk,controller){
-    progress()
-    loaded+=chunk.byteLength;job.progress({loaded,total})
-    controller.enqueue(chunk)
+const largeMaps=new Set(['/elevation/state.gz','/kerala.gz','/grades.gz','/horizon.gz','/landmarks.gz','/vegetation.gz'])
+const piece=512*1024
+type Progress=(event:{loaded:number,total:number})=>void
+
+// Range only static files on the frontend. Keep verified pieces across
+// retries, validate the exact interval, and never splice two releases.
+export async function readAsset(url:string,partial:boolean,report?:Progress,priority=0,mandatory=true){
+ const parts:Blob[]=[]
+ let offset=0,size=0,etag:string|null=null
+ do{
+  const end=offset+piece-1
+  const result=await loadAsset(attempt=>withIdleTimeout(partial?20000:mandatory?45000:12000,async(signal,progress)=>{
+   const headers=new Headers()
+   if(partial){
+    headers.set('Range','bytes='+offset+'-'+end)
+    if(etag)headers.set('If-Range',etag)
    }
-  }))
-  const blob=await new Response(body).blob()
-  if(required.has(path)){
-   if(!loaded||total&&loaded!==total)throw new RetryableResponse('Incomplete download')
-   if(path.endsWith('.gz')){
+   const response=await fetch(url,{signal,headers,cache:attempt?'reload':'default',priority:priority>=1000?'low':'auto'})
+   progress()
+   if(!response.ok||!response.body){
+    if(!mandatory&&!offset&&response.status<500&&response.status!==408)return response
+    void response.body?.cancel()
+    throw new RetryableResponse('HTTP '+response.status)
+   }
+   const range=response.status===206,tag=response.headers.get('ETag')
+   const length=response.headers.has('Content-Encoding')?0:Number(response.headers.get('Content-Length'))
+   let total=length,expected=length
+   if(range){
+    const interval=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range')??'')
+    total=Number(interval?.[3])
+    const last=Math.min(end,total-1)
+    if(!partial||!interval||Number(interval[1])!==offset||Number(interval[2])!==last||
+     !Number.isSafeInteger(total)||total<=offset||total>64*1024*1024||
+     offset&&(total!==size||etag!==tag)||last<total-1&&(!tag||tag.startsWith('W/'))){
+     void response.body.cancel()
+     throw new RetryableResponse('Mismatched asset range')
+    }
+    expected=last-offset+1
+   }
+   let loaded=0
+   const stream=response.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+    transform(chunk,controller){
+     progress()
+     loaded+=chunk.byteLength
+     report?.({loaded:(range?offset:0)+loaded,total})
+     controller.enqueue(chunk)
+    }
+   }))
+   const blob=await new Response(stream).blob()
+   if(!loaded||expected&&loaded!==expected)throw new RetryableResponse('Incomplete download')
+   if((!range||!offset)&&url.endsWith('.gz')){
     const header=new Uint8Array(await blob.slice(0,2).arrayBuffer())
     if(header[0]!==31||header[1]!==139)throw new RetryableResponse('Invalid map file')
    }
-  }
-  return new Response(blob,{headers:response.headers,status:response.status})
- }),priority).catch(error=>{
+   // A 200 is the complete representation, including on If-Range mismatch.
+   if(!range)return new Response(blob,{headers:response.headers,status:response.status})
+   return {blob,total,tag}
+  }),priority)
+  if(result instanceof Response)return result
+  parts.push(result.blob)
+  offset+=result.blob.size;size=result.total;etag=result.tag
+ }while(offset<size)
+ return new Response(new Blob(parts))
+}
+
+export function readMap(path:string,priority=0){
+ const job=download()
+ const partial=!!import.meta.env?.VITE_GAME_ORIGIN&&largeMaps.has(path)
+ return readAsset(gameURL(path),partial,job.progress,priority,required.has(path)).catch(error=>{
   throw new Error(path.slice(1)+' · '+(error instanceof Error?error.message:'Download failed'),{cause:error})
  }).finally(job.finish)
+}
+
+export async function loadTexture<T>(loader:{loadAsync:(url:string,progress?:Progress)=>Promise<T>},url:string,report:Progress){
+ if(!import.meta.env?.VITE_GAME_ORIGIN)return loadAsset(()=>loader.loadAsync(url,report))
+ const data=await readAsset(url,true,report)
+ const local=URL.createObjectURL(await data.blob())
+ try{return await loader.loadAsync(local)}
+ finally{URL.revokeObjectURL(local)}
 }
