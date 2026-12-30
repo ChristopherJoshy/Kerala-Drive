@@ -1,4 +1,5 @@
 const sampleRate=12000
+export const musicRate=24000
 const maxFrame=4096
 const playbackLead=.035
 const maxQueuedLead=.14
@@ -9,7 +10,9 @@ export class VoicePlayback {
  private streams=new Map<string,Stream>()
  private context:AudioContext
  private output:AudioNode
- constructor(context:AudioContext,output:AudioNode){
+ private rate:number
+ constructor(context:AudioContext,output:AudioNode,rate=sampleRate){
+  this.rate=rate
   this.context=context
   this.output=output
  }
@@ -33,7 +36,7 @@ export class VoicePlayback {
    this.streams.set(id,stream)
   }else stream.gain.gain.setTargetAtTime(Math.min(1,gain),now,.055)
 
-  const buffer=a.createBuffer(1,bytes.length,sampleRate),samples=buffer.getChannelData(0)
+  const buffer=a.createBuffer(1,bytes.length,this.rate),samples=buffer.getChannelData(0)
   for(let i=0;i<bytes.length;i++){
    const edge=Math.min(1,i/12,(bytes.length-1-i)/12)
    samples[i]=(bytes.charCodeAt(i)-128)*edge/128
@@ -65,8 +68,8 @@ export class VoicePlayback {
  clear(){for(const id of this.streams.keys())this.silence(id)}
 }
 
-export function encodeVoice(input:Float32Array,rate:number){
- const length=Math.min(maxFrame,Math.round(input.length*sampleRate/rate))
+export function encodeVoice(input:Float32Array,rate:number,outputRate=sampleRate){
+ const length=Math.min(maxFrame,Math.round(input.length*outputRate/rate))
  const ratio=input.length/length
  let bytes=''
  for(let i=0;i<length;i++){

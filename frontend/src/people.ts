@@ -1,4 +1,5 @@
 import * as T from 'three/webgpu'
+import {sightDistance} from './shotEffects.ts'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {finishes} from './materials.ts'
 import {contactShade} from './vehicleSurfaces.ts'
@@ -359,7 +360,7 @@ export class Pedestrians{
   ...(i===1||i===10?streetDog(i===10):walkingPerson(i)),
   seed:0,speed:1.05+(i%5)*.11,variant:i,compact:false,held:false,fall:undefined as Fall|undefined,
   route:undefined as (Omit<WalkRoute,'end'>&{end?:WalkRoute['end']})|undefined,lastSite:undefined as Site|undefined,point:0,along:0,travel:0,pause:0,trip:0,
-  anger:0,punch:0,gesture:'wave' as Gesture,age:2,watch:0,known:false,local:undefined as ReturnType<typeof localLife>,world:{x:0,y:0,z:0}
+  health:100,anger:0,punch:0,gesture:'wave' as Gesture,age:2,watch:0,known:false,local:undefined as ReturnType<typeof localLife>,world:{x:0,y:0,z:0}
  }))
  readonly memory=new Encounters()
  private next=0
@@ -378,27 +379,32 @@ export class Pedestrians{
    return
   }
   p.known=false;p.age=2;p.watch=0;p.local=localLife(this.land.atlas.district?.(x,z))
-  Object.assign(p,{seed,route:{points:[{x,z}],length:0},point:0,along:0,pause:1,travel:0,trip:0,fall:undefined})
+  Object.assign(p,{seed,health:100,route:{points:[{x,z}],length:0},point:0,along:0,pause:1,travel:0,trip:0,fall:undefined})
   Object.assign(p.world,{x,y,z})
  }
- tag(origin:T.Vector3,dir:T.Vector3){
-  let best=26,hit
+ sight(origin:T.Vector3,dir:T.Vector3,distance:number){
+  let best=distance,hit
+  if(dir.x**2+dir.z**2<.0001)return
   for(const p of this.crowd){
    if(!p.route||!p.body.visible||p.fall||p.body.name==='street dog')continue
    const {x,y,z}=p.world
-   const dx=x-origin.x,dz=z-origin.z,len=(dx*dir.x+dz*dir.z)/(dir.x**2+dir.z**2)
-   if(len<=0||len>=best||Math.hypot(dx-dir.x*len,dz-dir.z*len)>.48)continue
-   const h=origin.y+dir.y*len-y
-   if(h<0||h>p.body.scale.y*1.73)continue
-   let clear=true
-   for(let t=.3;t<len;t+=.35){
-    const X=origin.x+t*dir.x,Y=origin.y+t*dir.y,Z=origin.z+t*dir.z
-    if(this.land.blocked(X,Z,.06,Y)||this.land.atlas.surface(X,Z,Y)>Y){clear=false;break}
-   }
-   if(clear){best=len;hit={x,y:y+h,z}}
+   const len=sightDistance(origin,dir,x,y,z,p.body.scale.y*1.73,.48)
+   if(len<best){best=len;hit=p}
   }
-  if(hit)this.offend(hit.x,hit.z,2.4,hit.y)
-  return hit
+  if(hit)return {hit,distance:best}
+ }
+ tag(origin:T.Vector3,dir:T.Vector3,distance:number){
+  const target=this.sight(origin,dir,distance)
+  if(!target)return
+  const {hit,distance:best}=target
+  const {x,y,z}=hit.world
+  hit.health=Math.max(0,hit.health-34)
+  this.offend(x,z,2.4,y)
+  if(!hit.health){
+   hit.anger=hit.punch=hit.watch=0
+   hit.fall={x,y,z,angle:hit.body.rotation.y,age:0,side:1,slideX:0,slideZ:0}
+  }
+  return {distance:best,health:hit.health}
  }
  forgive(seed:number,x:number,z:number){
   const p=this.crowd.find(p=>p.route&&p.seed===seed)
@@ -546,7 +552,7 @@ export class Pedestrians{
     if(!urban&&slot.body.name!=='street dog'&&!(s.road[2]&8)&&s.road[4]%3!==0&&!map.at(pos.x,pos.z).stops.length)continue
     const route=walkRoute(this.land,{s,at:t,side},seed)??walkRoute(this.land,{s,at:t,side:-side},seed+1)
     if(!route)continue
-    Object.assign(slot,{route,seed,anger:0,punch:0,age:2,known:false,watch:0,local:localLife(map.district?.(pos.x,pos.z))??this.district,lastSite:undefined,point:0,along:0,travel:0,pause:0,trip:0})
+    Object.assign(slot,{route,seed,health:100,anger:0,punch:0,age:2,known:false,watch:0,local:localLife(map.district?.(pos.x,pos.z))??this.district,lastSite:undefined,point:0,along:0,travel:0,pause:0,trip:0})
     added++
    }
   }
@@ -647,7 +653,7 @@ export class Pedestrians{
     yaw=fall.angle+delta*ease
     bend=-tumble*.43;tilt=tumble*fall.side*1.37
     p.pace.value*=ease
-    if(release===1)p.fall=undefined
+    if(release===1){p.fall=undefined;if(!p.health)p.health=100}
    }
    p.world.x=pt.x;p.world.y=y;p.world.z=pt.z
    p.body.position.set(pt.x-this.land.origin.x,y,pt.z-this.land.origin.z)

@@ -271,6 +271,17 @@ function doorSeams(a:Assembly,s:Shape,b:Body,axles:readonly number[]){
     })
     a.loft('rubber',0x333039,samples,[k,0,0])
    }
+   // A recessed finger cup and a bowed pull on each actual door.
+   const centre=next-Math.min(.173,(next-back)*.42)
+   const zs=[-.094,-.061,0,.061,.094].map(offset=>centre+offset)
+   a.loft('rubber',black,zs.map((z,i)=>{
+    const inset=i===0||i===4?.019:.053
+    return [b.sidePoint(z,.624-inset,k,.012),b.sidePoint(z,.624+inset,k,.012)]
+   }),[k,0,0])
+   a.loft('trim',style==='classic'?chrome:metal,zs.map((z,i)=>{
+    const bow=i===0||i===4?.012:.039
+    return [b.sidePoint(z,.617,k,bow),b.sidePoint(z,.65,k,bow),b.sidePoint(z,.665,k,.009)]
+   }),[k,0,0])
    back=next+.021
   }
  }
@@ -435,7 +446,7 @@ function passengerCar(s:Shape,variant:number,far:boolean,player=false,id?:Player
   root.userData.gauge=cabinRig.gauge
   if(player){
    cockpitWheel(body,cabinRig.steering,s)
-   if(id)cockpitHands(root,cabinRig.steering,cabinRig.eye,s,variant,body.getObjectByName('radio_display')!.position)
+   if(id)cockpitHands(root,cabinRig.steering,cabinRig.eye,s,variant)
   }
  }
  if(!far)root.add(contactShade(width*1.40,length*1.29))

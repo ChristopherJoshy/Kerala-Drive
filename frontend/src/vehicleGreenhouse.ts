@@ -36,6 +36,16 @@ export function glasshouse(a:Assembly,s:Shape,b:Body,far:boolean,body:Group,play
   a.loft(glass,tint,rows,[0,.4,end])
   trace(rows[0],van?.021:.014,dark,'rubber')
   trace(rows[3],van?.028:.023,roofColor,'paint')
+  if(!far&&end===1&&!['pickup','cargo'].includes(style)){
+   // Fit a raised stop lamp to the curve of the actual rear glass.
+   const lens=(t:number,u:number,offset:number):Vec=>{
+    const [x,y,z]=light(1,t,u)
+    return [x,y+.007,z+offset]
+   }
+   const span=van?.18:.27
+   a.loft('rubber',dark,[-span,0,span].map(u=>[lens(.78,u,.012),lens(.9,u,.012)]),[0,1,1])
+   a.loft('red',0xed233b,[-span*.9,0,span*.9].map(u=>[lens(.805,u,.017),lens(.87,u,.017)]),[0,1,1])
+  }
  }
  if(closed){
   const cross=[0,.18,.38,.60,.82,1]
@@ -89,10 +99,6 @@ export function glasshouse(a:Assembly,s:Shape,b:Body,far:boolean,body:Group,play
    }
   }
   if(!far){
-   const hz=style==='pickup'?q+.017:p+(q-p)*.4
-   const handle=b.sidePoint(hz,.846,side,.012)
-   a.box('rubber',dark,[handle[0],handle[1],handle[2]],[.024,.042,.163],.011)
-   a.box('trim',steel,[handle[0]+side*.011,handle[1],handle[2]],[.016,.017,.129],.007)
    const mirrorZ=style==='classic'?f-.37:f+.205
    const root=b.sidePoint(mirrorZ,.988,side)
    const mount:Vec=[root[0]-side*.026,root[1]-.029,mirrorZ+.016]

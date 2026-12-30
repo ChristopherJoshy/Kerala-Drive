@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Scene,Vector3,PerspectiveCamera} from 'three/webgpu'
+import {WalkCamera} from '../src/walkCamera.ts'
+import {obstructed,ShotEffects} from '../src/shotEffects.ts'
 import {districtLife} from '../src/districtLife.ts'
 import {walkingPerson,Pedestrians} from '../src/people.ts'
 import {pose,oneShot,Encounters} from '../src/gestures.ts'
@@ -8,7 +10,7 @@ import {Driver} from '../src/drive.ts'
 import {dustColour} from '../src/streetEffects.ts'
 import {snackStand} from '../src/snackStand.ts'
 import {playerCars} from '../src/vehicleCatalog.ts'
-import {playerModel,wheels} from '../src/vehicles.ts'
+import {playerModel} from '../src/vehicles.ts'
 
 test('all 14 district reactions move the rig and return to a neutral gait',()=>{
  const actor=walkingPerson(3)
@@ -61,6 +63,48 @@ test('vendor reacts, chases and makes contact, then accepts returned snacks',()=
  assert.equal(shop.goods.parent,shop.group)
  shop.group.traverse(o=>{if(o.isMesh)assert.ok(o.material.isMeshStandardMaterial&&o.material.roughnessMap)})
 })
+test('camera zoom keeps the centre ray stable and recovers from walls',()=>{
+ const camera=new WalkCamera(),eye=new Vector3(),target=new Vector3(),forward=new Vector3(0,0,-1)
+ const land={origin:{x:2000,z:4000},atlas:{surface:()=>0},blocked:()=>false}
+ function frame(aim){
+  camera.update(.25,land,new Vector3(),forward,eye,target,0,true,aim,false,false)
+  const dir=target.clone().sub(eye)
+  return eye.clone().addScaledVector(dir,(-10-eye.z)/dir.z)
+ }
+ const before=frame(false)
+ assert.ok(frame(true).distanceTo(before)<.001)
+ land.blocked=(x,z)=>z>=4001
+ frame(false)
+ assert.ok(eye.z<1)
+ land.blocked=()=>false
+ frame(false)
+ assert.ok(eye.z>2&&eye.z<3.65)
+})
+
+test('cover stops shots, NPCs take damage and surface marks expire across origin shifts',()=>{
+ const atlas={surface:()=>0,at:()=>({roads:[]}),immersion:()=>undefined,district:()=>'Kollam',road:()=>({}),water:()=>false}
+ const land={atlas,blocked:x=>x>=2,origin:{x:0,z:0}}
+ const start=new Vector3(0,1,0),dir=new Vector3(1,0,0)
+ const stop=obstructed(land,start,dir,50)
+ assert.ok(stop<=2&&stop>1.99)
+ land.blocked=()=>false
+ const people=new Pedestrians(new Scene(),land)
+ people.vendor(4,3,0,0)
+ people.update(0,0,.01,0)
+ assert.equal(people.tag(start,dir,stop),undefined)
+ assert.equal(people.sight(start,dir,50).distance,3)
+ for(const hp of [66,32,0])assert.equal(people.tag(start,dir,50).health,hp)
+ assert.equal(people.tag(start,dir,50),undefined)
+ const fx=new ShotEffects(new Scene())
+ fx.trace(start,new Vector3(stop,1,0),true)
+ fx.update(.12,land.origin)
+ assert.ok(fx.marks.visible&&fx.tracks.visible)
+ fx.update(18,{x:12,z:8})
+ assert.ok(!fx.tracks.visible&&Math.abs(fx.marks.instanceMatrix.array[12]-(stop-12))<.0001)
+ fx.update(.01,land.origin)
+ assert.equal(fx.marks.visible,false)
+})
+
 test('only unsupported high drops are fatal, water and stairs are safe',()=>{
  const d=new Driver()
  d.mode='walk';d.y=13
@@ -76,7 +120,7 @@ test('only unsupported high drops are fatal, water and stairs are safe',()=>{
  assert.equal(dustColour('earth',0,0,true),undefined)
  assert.notEqual(dustColour('earth',0,10,true),dustColour('earth',0,10,false))
 })
-test('all car cockpits keep double-size mirror glass, wheel clearance and a visible radio reach',async()=>{
+test('all car cockpits keep double-size mirror glass, wheel clearance and a fitted console',async()=>{
  for(const {id} of playerCars){
   const car=await playerModel(id,false),hands=car.getObjectByName('cockpit_hands')
   for(const name of ['mirror_left','mirror_right','mirror_rear']){
@@ -107,8 +151,6 @@ test('all car cockpits keep double-size mirror glass, wheel clearance and a visi
   const gauge=car.getObjectByName('instrument_cluster').getWorldPosition(new Vector3())
   const wheel=car.getObjectByName('steering_wheel').getWorldPosition(new Vector3())
   assert.ok(wheel.z-gauge.z>.155&&gauge.y<car.userData.eye[1]-.12,id)
-  hands.visible=true;hands.userData.tuning=1;wheels(car,0,0,false,0,1,.1)
-  const grip=hands.getObjectByName('grip_left')
-  assert.ok(grip.position.distanceTo(new Vector3().fromArray(hands.userData.radio))<.07,id)
+  assert.ok(car.getObjectByName('console_display'),id)
  }
 })

@@ -13,6 +13,7 @@ import {driverName} from './driverName'
 import type {DistanceBoard} from './leaderboard'
 import {lifeCatalog,loadLifeDirectory,type LifeCommand,type LifePoint,type LifeProfile,type LifeRide,type WantedPlayer} from './life'
 
+export type CombatEvent={action:'fire'|'hurt',id?:string,target?:string,health?:number,start?:[number,number,number],end?:[number,number,number]}
 export type Pin={id:string,name:string,x:number,z:number}
 function nameplate(id:string){
  const tag=document.createElement('button')
@@ -37,6 +38,11 @@ export class Network {
  onLeaderboard?:(board:DistanceBoard)=>void
  life?:LifeProfile
  onLife?:(profile:LifeProfile,message?:string,spawn?:LifePoint,ride?:LifeRide,arrested?:boolean)=>void
+ onCombat?:(event:CombatEvent)=>void
+ shoot(end:T.Vector3){
+  if(!this.ready||!this.admitted||!this.move(this.driver,Math.round(worldClock.now()),this.lastRide))return
+  this.send({type:'combat',action:'fire',x:end.x,y:end.y,z:end.z})
+ }
  onPop?:(id:string)=>void
  onReturn?:(point?:LifePoint)=>void
  private gestures=new Map<string,{kind:Gesture,at:number}>()
@@ -112,6 +118,14 @@ export class Network {
     return
    }
    const m=JSON.parse(e.data)
+   if(m.type==='combat'){
+    if(!this.muted.has(m.id)){
+     if(m.id)this.gestures.set(m.id,{kind:'shoot',at:performance.now()})
+     if(m.target)this.gestures.set(m.target,{kind:'flinch',at:performance.now()})
+     this.onCombat?.(m)
+    }
+    return
+   }
    if(m.type==='carry'){this.onCarry?.(m);return}
    if(m.type==='gesture'&&!this.muted.has(m.id)){
     this.gestures.set(m.id,{kind:m.action==='wave'?'wave':'grab',at:performance.now()})
@@ -166,6 +180,8 @@ export class Network {
     this.onReturn?.(m.spawn??m.resume)
     this.pingClock()
     this.admitted=true;this.queued=0;sessionStorage.setItem('session',m.token)
+    this.send({type:'combat',action:'duels',data:localStorage.duels==='on'?'on':'off'})
+    if(typeof m.health==='number')this.onCombat?.({action:'hurt',target:this.self,health:m.health})
     if(localStorage.chaos==='on')this.send({type:'carry',action:'chaos',data:'on'})
     this.muted=new Set(Object.keys(m.muted??{}))
     if(m.lifeWorld&&m.profile){
@@ -187,9 +203,9 @@ export class Network {
     this.receivePlayers(m.peers,m.online,worldClock.now())
    }
    if(this.muted.has(m.id))return
-   if(m.type==='voice'&&this.ready&&!document.hidden){
-    this.talking.set(m.id,performance.now()+230)
-    this.sound.play(m.id,m.data,m.gain)
+   if((m.type==='voice'||m.type==='music')&&this.ready&&!document.hidden){
+    if(m.type==='voice')this.talking.set(m.id,performance.now()+230)
+    this.sound.play(m.id,m.data,m.gain,m.type==='music')
    }
    if(m.type==='say')this.notify((m.name||this.name(m.id))+' · '+m.data)
   }

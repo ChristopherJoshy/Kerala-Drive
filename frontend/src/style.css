@@ -16,7 +16,10 @@ button,select,input{font:inherit;color:inherit;border:none}button,select{pointer
 #carryActions{position:absolute;bottom:clamp(92px,18vh,150px);left:50%;transform:translateX(-50%);width:max-content;max-width:68vw;display:flex;gap:6px;justify-content:center}
 #carryActions button{font-size:13px;line-height:1.25;font-weight:800;min-height:44px;border-radius:18px;padding:8px 14px;background:#10263cef;border:1px solid #ffffff7a;box-shadow:0 3px 8px #05111d42}
 #carryActions button:first-child{background:#4de3c9;color:#05252d;border-color:#94ffed}
-#carryActions button:is(:hover,:active){background:var(--gold);color:#102235}
+#throwRange{position:absolute;left:50%;top:17%;transform:translateX(-50%);padding:4px 14px;border-radius:18px;color:var(--gold);background:#0b1939de;font:800 20px 'Barlow Condensed';font-variant-numeric:tabular-nums}
+#carryActions button{touch-action:none}
+#carryActions.aiming button:not(:first-child){visibility:hidden}
+#carryActions.aiming button:first-child,#carryActions button:is(:hover,:active){background:var(--gold);color:#102235}
 @media(max-width:900px){#carryActions{bottom:28vh;max-width:57vw}#carryActions button{font-size:12px;padding:6px 9px}}
 @media(orientation:portrait){#carryActions{bottom:36vh;max-width:92vw}}
 button:hover,button.on,button:active,button[aria-pressed=true]{background:var(--gold);color:#152329;text-shadow:none}

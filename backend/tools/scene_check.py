@@ -10,7 +10,6 @@ with sync_playwright() as pw:
     page.set_default_timeout(65000)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("console", lambda m: errors.append(m.text[:300]) if m.type == "error" else None)
-    page.context.route("https://www.radiomango.fm/**",lambda r: r.fulfill(body="Official link test stub"))
     page.add_init_script("""document.cookie='kerala_driver=SceneTest; Path=/';localStorage.mic='muted'
     window.WebSocket=class extends WebSocket{
       constructor(...args){super(...args)
@@ -27,13 +26,7 @@ with sync_playwright() as pw:
     page.goto(base+'/?renderer=webgl',wait_until="domcontentloaded")
     try:
         page.wait_for_function("!!window.pose&&!loading.offsetWidth")
-        with page.expect_popup() as popup:
-            page.locator("#mangoListen").click()
-        assert popup.value.url.startswith("https://www.radiomango.fm/")
-        popup.value.close()
-        page.keyboard.press("r")
-        page.locator("#mangoHide").click()
-        assert page.evaluate("localStorage.mangoJoin==='off'")
+        assert page.locator('#radio').count() == 0
         page.wait_for_timeout(800)
         balance=page.evaluate("profile.balance")
         page.locator("#work").click()
@@ -46,9 +39,9 @@ with sync_playwright() as pw:
         page.wait_for_function("sceneCue.hidden && Math.hypot(pose.x-station.x,pose.z-station.z)<100")
         xy = page.evaluate("[pose.x,pose.z]")
         page.wait_for_timeout(500)
-        print("Radio link, disable, pursuit, cuff scene, fine, station",xy,flush=True)
+        print("Pursuit, cuff scene, fine, station",xy,flush=True)
         page.reload(wait_until="domcontentloaded")
-        page.wait_for_function("window.pose&&window.resume&&!loading.offsetWidth&&mangoPrompt.hidden")
+        page.wait_for_function("window.pose&&window.resume&&!loading.offsetWidth")
         moved=math.dist(xy,page.evaluate("[pose.x,pose.z]"))
         assert moved<40,moved
         print("Returned to nearest road",round(moved,1),"m from previous stop",flush=True)

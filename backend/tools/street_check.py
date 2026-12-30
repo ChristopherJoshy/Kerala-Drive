@@ -20,7 +20,7 @@ with sync_playwright() as pw:
     source=source.replace(marker,'window.lab={street:this,net:this.net,d:this.d,atlas:this.land.atlas,pedestrians:this.people},'+marker,1)
     r.fulfill(response=res,body=source)
  p.route(origin+'/assets/index-*.js',intercept)
- p.add_init_script("""document.cookie='kerala_driver=ShopTest; Path=/';localStorage.graphics='Fast';localStorage.mic='muted';localStorage.mangoJoin='off';
+ p.add_init_script("""document.cookie='kerala_driver=ShopTest; Path=/';localStorage.graphics='Fast';localStorage.mic='muted';
  sessionStorage.gpuReturn=JSON.stringify({x:64514.2,z:122788.1,y:5,time:Date.now()})""")
  try:
     p.goto(origin+'/?renderer=webgl',wait_until='domcontentloaded')

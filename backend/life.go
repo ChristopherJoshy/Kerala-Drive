@@ -240,7 +240,7 @@ func newLife() *lifeState {
 }
 
 func (c *client) welcome() map[string]any {
-	msg := map[string]any{"type": "welcome", "id": c.ID, "token": c.token, "muted": c.muted}
+	msg := map[string]any{"type": "welcome", "id": c.ID, "token": c.token, "muted": c.muted, "health": c.health(time.Now())}
 	if c.profileTaken {
 		msg["lifeError"] = "Your game progress is open in another tab. Close that tab and reload to restore it."
 	}

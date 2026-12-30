@@ -1,10 +1,10 @@
 export const audioChannels=[
  ['master','Master'],['effects','Effects'],['engine','Engine and tyres'],['ambience','Ambience'],
- ['radio','Radio cues'],['voice','Nearby players'],['chatter','NPC dialogue']
+ ['music','Car music'],['voice','Nearby players'],['chatter','NPC dialogue']
 ] as const
 export type AudioChannel=(typeof audioChannels)[number][0]
 export type AudioLevels=Record<AudioChannel,number>
-const defaults:AudioLevels={master:115,effects:125,engine:145,ambience:135,radio:58,voice:125,chatter:135}
+const defaults:AudioLevels={master:115,effects:125,engine:145,ambience:135,music:65,voice:125,chatter:135}
 const storageKey='kerala-audio-mix'
 export function audioLevel(value:unknown,fallback:number){
  return typeof value==='number'&&Number.isFinite(value)?Math.round(Math.min(200,Math.max(0,value))):fallback
@@ -19,8 +19,6 @@ export class AudioMix {
  constructor(storage?:Pick<Storage,'getItem'|'setItem'>){
   this.storage=storage
   try{
-   const legacy=storage?.getItem('radioLevel')
-   if(legacy!=null&&legacy.trim()!=='')this.levels.radio=audioLevel(Number(legacy),this.levels.radio)
    const saved=JSON.parse(storage?.getItem(storageKey)??'null')
    if(!saved||typeof saved!=='object')return
    for(const [key] of audioChannels)this.levels[key]=audioLevel(saved[key],this.levels[key])

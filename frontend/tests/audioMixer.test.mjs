@@ -30,14 +30,12 @@ function graph(){
  }
  return {context,nodes}
 }
-test('mixer starts louder and migrates, clamps and persists individual channels and mute',()=>{
+test('mixer starts louder, clamps and persists individual channels and mute',()=>{
  const saved=storage()
- saved.setItem('radioLevel','32')
  const mix=new AudioMix(saved)
  assert.ok(mix.level('master')>100)
  assert.ok(mix.level('engine')>100)
- assert.equal(mix.level('radio'),32)
- assert.deepEqual(audioChannels.map(([id])=>id),['master','effects','engine','ambience','radio','voice','chatter'])
+ assert.deepEqual(audioChannels.map(([id])=>id),['master','effects','engine','ambience','music','voice','chatter'])
  mix.set('engine',248)
  mix.set('effects',-8)
  mix.set('engine',Number.NaN)
@@ -73,7 +71,7 @@ test('driving layers respond to gears, throttle, speed, terrain, cabin and power
 test('playback buses ramp independently and cannot bypass the output limiter',()=>{
  const {context,nodes}=graph(),mix=new AudioMix()
  mix.connect(context)
- for(const channel of ['effects','engine','ambience','radio','voice','chatter']){
+ for(const channel of ['effects','engine','ambience','music','voice','chatter']){
   assert.deepEqual(mix.bus(channel).outputs,[mix.bus('master')])
  }
  mix.set('engine',200)
@@ -91,7 +89,7 @@ test('playback buses ramp independently and cannot bypass the output limiter',()
  const cap=Math.max(...peak.curve)
  assert.ok(cap<1&&cap>.96)
 })
-test('the radio cue and nearby speech use the adjustable buses',()=>{
+test('nearby speech uses the adjustable voice bus',()=>{
  const {context,nodes}=graph()
  globalThis.localStorage=storage()
  globalThis.Audio=class {}
@@ -101,8 +99,8 @@ test('the radio cue and nearby speech use the adjustable buses',()=>{
   sound.start()
   assert.equal(nodes.some(n=>n.kind==='media'),false)
   assert.ok(nodes.find(n=>n.type==='highpass').outputs.includes(sound.mixer.bus('voice')))
-  sound.setMixLevel('radio',200)
-  assert.deepEqual(sound.mixer.bus('radio').gain.target,[2,4,.045])
+  sound.setMixLevel('voice',200)
+  assert.deepEqual(sound.mixer.bus('voice').gain.target,[2,4,.045])
   sound.muteMix(true)
   assert.equal(sound.mixer.silent,true)
  }finally{

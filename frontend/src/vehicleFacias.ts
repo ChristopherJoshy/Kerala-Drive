@@ -22,6 +22,24 @@ export function vehicleFascias(a:Assembly,s:Shape,b:Body,far:boolean,player:bool
    [upper+.016,upper+.037,upper+.025,upper+.025,upper+.025,upper+.037,upper+.016],'paint',color,.028)
   fascia(a,b,end,span.map(v=>v*.87),[low+.044,low+.031,low+.017,low+.020,low+.017,low+.031,low+.044],
    [upper+.003,upper+.012,upper+.009,upper+.009,upper+.009,upper+.012,upper+.003],'rubber',graphite,.034)
+  if(!far){
+   // Fold the lip back into the coachwork rather than hanging a flat
+   // strip below the bumper. Leave the number plate and pipes clear.
+   const edge=span.map(v=>v*.94)
+   a.loft('rubber',black,edge.map((v,i)=>{
+    const y=low+(i===0||i===6?.042:i===1||i===5?.007:-.009)
+    const z=b.face(end,v,y)
+    const reach=end*(n?.072:.049)
+    return [[v,y-.023,z-end*.024],[v,y-.016,z+reach],[v,y+.009,z+reach],[v,y+.023,z]]
+   }),[0,0,end])
+   for(const side of [-1,1]){
+    const xs=[.53,.68,.83].map(t=>side*x*t)
+    const y=low+.067
+    fascia(a,b,end,xs,[y-.026,y-.035,y-.017],[y+.021,y+.031,y+.038],'rubber',black,.043)
+    fascia(a,b,end,xs,[y-.009,y-.014,y+.008],[y+.009,y+.008,y+.024],
+     end===1?'red':'trim',end===1?0xb81d36:machined,.048)
+   }
+  }
   const plateY=low+.046
   const plateX=[-.168,-.133,0,.133,.168]
   fascia(a,b,end,plateX,plateX.map(()=>plateY-.019),plateX.map(()=>plateY+.076),'rubber',black,.036)
@@ -34,10 +52,6 @@ export function vehicleFascias(a:Assembly,s:Shape,b:Body,far:boolean,player:bool
      const y=lampY-.043+i*.032
      fascia(a,b,end,grill.map(x=>x*.93),grill.map(()=>y-.0025),grill.map(()=>y+.0037),'trim',0x687382,.029)
     }
-   }
-   for(const side of [-1,1]){
-    const z=b.face(end,side*x*.73,low+.059)-.047
-    a.box('trim',0x5b6276,[side*x*.73,low+.059,z],[.133,.017,.042],.006)
    }
   }
   if(style==='electric'||style==='electricGT'){

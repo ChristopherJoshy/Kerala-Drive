@@ -1,4 +1,4 @@
-import {VoicePlayback,encodeVoice} from './voicePlayback.ts'
+import {VoicePlayback,encodeVoice,musicRate} from './voicePlayback.ts'
 import {Chatter,topic} from './chatter.ts'
 import {AudioMix,type AudioChannel} from './audioMix.ts'
 import {combustionSpectrum,driveAcoustics,type DriveAudio} from './driveAudio.ts'
@@ -21,6 +21,7 @@ export class Sound {
  private engineWaves:PeriodicWave[]=[]
  private engineFlavor=''
  private voice?:VoicePlayback
+ private music?:VoicePlayback
  private voiceWall?:GainNode
  private voiceDelay?:DelayNode
  private surroundings:GainNode[]=[]
@@ -40,6 +41,7 @@ export class Sound {
   if(hidden){
    this.chatter.stop()
    this.voice?.clear()
+   this.music?.clear()
    void this.context?.suspend()
   }else{
    void this.context?.resume().catch(()=>{})
@@ -63,11 +65,6 @@ export class Sound {
  }
  constructor(){
   this.chatter.volume(this.mixer.chatterGain())
- }
- radioCue(){
-  if(!this.context||!this.noise)return
-  this.shortNoise(3300,.09,.22,.01,'radio')
-  this.shortNoise(780,.14,.17,.016,'radio')
  }
  startle(dog:boolean){
   const a=this.context
@@ -106,6 +103,7 @@ export class Sound {
   speech.type='highpass';speech.frequency.value=135;speech.Q.value=.7
   speech.connect(voice)
   this.voice=new VoicePlayback(a,speech)
+  this.music=new VoicePlayback(a,this.mixer.bus('music'),musicRate)
   this.voiceDelay=a.createDelay(.12)
   this.voiceWall=a.createGain();this.voiceWall.gain.value=0
   speech.connect(this.voiceDelay).connect(this.voiceWall).connect(voice)
@@ -421,8 +419,9 @@ export class Sound {
  }
  silence(id:string){
   this.voice?.silence(id)
+  this.music?.silence(id)
  }
- play(id:string,data:string,gain:number){
-  this.voice?.play(id,data,gain)
+ play(id:string,data:string,gain:number,music=false){
+  (music?this.music:this.voice)?.play(id,data,gain)
  }
 }

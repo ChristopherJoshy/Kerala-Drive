@@ -65,8 +65,8 @@ export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,eye:Vec,y:numbe
  const saddleZ=z+.211
  a.box('rubber',0x313947,[0,y-.15,saddleZ+.03],[.258,.325,.161],.045,.16)
  a.box('trim',0x6b7585,[0,y-.112,saddleZ+.121],[.199,.079,.049],.016,.15)
- const dial=vehicleLabel('91.9   MANGO','#122634','#80ffe0',.177,.052,true)
- dial.name='radio_display';dial.rotation.x=.15;dial.position.set(0,y-.113,saddleZ+.149);body.add(dial)
+ const dial=vehicleLabel(electricBody(s.style)?'EV   •   READY':highClearance(s.style)?'4 × 4':s.style.toUpperCase(),'#122634','#80ffe0',.177,.052,true)
+ dial.name='console_display';dial.rotation.x=.15;dial.position.set(0,y-.113,saddleZ+.149);body.add(dial)
  for(const side of [-1,1]){
   const ventX=side*width*.790,ventY=y-.008,ventZ=z+.151
   a.box('rubber',dark,[ventX,ventY,ventZ],[.179,.071,.058],.020,-.07)

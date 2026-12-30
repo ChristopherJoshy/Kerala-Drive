@@ -4,6 +4,7 @@ import {lifeLocations} from './life.ts'
 import {sidewalk} from './pedestrianRoutes.ts'
 import {localLife} from './districtLife.ts'
 import {snackStand} from './snackStand.ts'
+import {ShotEffects,obstructed,sightDistance} from './shotEffects.ts'
 import {makePistol} from './practice.ts'
 import {oneShot,pose,type Gesture} from './gestures.ts'
 import {flightTime,launch} from './pedestrianContact.ts'
@@ -48,12 +49,29 @@ export class StreetPlay{
  private shot=-Infinity
  private rounds=8
  private armed=false
+ private zoom=false
+ private loadingUntil=0
+ private hp=100
+ private shots:ShotEffects
+ private vitals=document.createElement('div')
+ private magazine=document.createElement('button')
+ private targetMeter=document.createElement('div')
+ private lastHit=-Infinity
+ private lastHurt=-Infinity
+ private trigger=false
+ private look=new T.Vector3()
+ onDown?:()=>void
  private charge=new T.Mesh(new T.SphereGeometry(.108,10,8),new T.MeshStandardMaterial({color:0xff2a80,...finishes.rubber}))
  private arc?:ReturnType<typeof launch>
  private agePop=0
  constructor(private scene:T.Scene,private land:Scenery,private net:Network,private people:Pedestrians,
   private actor:ReturnType<typeof walkingPerson>,private sound:Sound,private effects:StreetEffects,private d:Driver,
   private camera:T.PerspectiveCamera,private notify:(s:string)=>void,private canPlay:()=>boolean){
+  this.shots=new ShotEffects(scene)
+  this.vitals.id='vitals';this.vitals.hidden=true
+  this.vitals.innerHTML='<span>+</span><meter min="0" max="100" value="100" aria-label="Health"></meter><b>100</b>'
+  this.targetMeter.id='targetHealth';this.targetMeter.hidden=true
+  this.targetMeter.innerHTML='<meter min="0" max="100" aria-label="Target health"></meter>'
   this.menu.id='street';this.cross.id='sight';this.gun.visible=this.charge.visible=false
   this.menu.hidden=this.cross.hidden=true
   scene.add(this.gun,this.charge)
@@ -64,9 +82,39 @@ export class StreetPlay{
   button(this.steal,'K','Take snacks','Take · K')
   button(document.createElement('button'),'N','Wave','👋')
   button(document.createElement('button'),'P','Confetti popper','✺')
-  button(this.aim,'I','Paint pistol','◎')
+  button(this.aim,'I','Pistol','◎')
   button(this.fire,'L','Fire','8')
-  document.getElementById('hud')!.append(this.menu,this.cross)
+  button(this.magazine,'R','Reload','↻')
+  this.fire.id='fire';this.fire.hidden=this.magazine.hidden=true
+  this.fire.onclick=e=>{if(e.detail===0)this.act('L')}
+  this.fire.onpointerdown=e=>{
+   if(e.button!==0)return
+   this.fire.setPointerCapture(e.pointerId)
+   this.trigger=true;this.focus(true);this.act('L')
+   let x=e.clientX,y=e.clientY
+   this.fire.onpointermove=move=>{
+    if(move.pointerId!==e.pointerId)return
+    const gain=2.1/Math.max(375,Math.min(innerWidth,innerHeight))
+    this.onLook?.((move.clientX-x)*gain,(move.clientY-y)*gain)
+    x=move.clientX;y=move.clientY
+   }
+  }
+  this.fire.onlostpointercapture=()=>{this.trigger=false;this.focus(false);this.fire.onpointermove=null}
+  this.magazine.onclick=()=>this.reload()
+  document.getElementById('hud')!.append(this.menu,this.cross,this.vitals,this.targetMeter)
+  net.onCombat=e=>{
+   if(e.action==='fire'&&e.start&&e.end){
+    if(e.id!==net.playerID){
+     this.shots.trace(new T.Vector3(...e.start),new T.Vector3(...e.end))
+     if(Math.hypot(d.x-e.start[0],d.z-e.start[2])<22)sound.practiceShot(false)
+    }else if(e.target)this.confirm(e.health??0)
+   }
+   if(e.target===net.playerID&&e.health!==undefined){
+    if(e.health<this.hp){this.lastHurt=performance.now();sound.action('hit')}
+    this.hp=e.health
+    if(!this.hp)this.onDown?.()
+   }
+  }
   net.onPop=id=>{
    const p=id===net.playerID?d:net.peers.find(v=>v.id===id)
    if(!p)return
@@ -78,6 +126,55 @@ export class StreetPlay{
  perform(kind:Gesture){this.action=kind;this.age=0;this.armed=false}
  get showing(){return !this.armed&&this.age<1.35}
  get aiming(){return this.armed}
+ get focused(){return this.armed&&this.zoom}
+ onLook?:(dx:number,dy:number)=>void
+ focus(active:boolean){
+  if(active&&!this.canPlay())return
+  if(active)this.armed=true
+  this.zoom=active
+ }
+ reload(){
+  if(!this.armed||!this.canPlay()||this.rounds===8||this.loadingUntil)return
+  this.loadingUntil=performance.now()+1250
+  this.sound.cue('select')
+  this.net.send({type:'combat',action:'reload'})
+ }
+ restore(){this.hp=100;this.rounds=8;this.loadingUntil=0}
+ private confirm(health:number){
+  this.lastHit=performance.now()
+  this.targetMeter.querySelector('meter')!.value=health
+ }
+ private shoot(t:number){
+  if(t-this.shot<220||!this.rounds||this.loadingUntil)return
+  const {camera,d,land}=this
+  const dir=camera.getWorldDirection(new T.Vector3())
+  const from=camera.position.clone()
+  from.x+=land.origin.x;from.z+=land.origin.z
+  const view=obstructed(land,from,dir,50)
+  // Converge the muzzle ray on what is under the crosshair. Using the
+  // far plane for close targets would miss by the full shoulder offset.
+  let aim=this.people.sight(from,dir,view)?.distance??view
+  if(localStorage.duels==='on')for(const p of this.net.peers){
+   if(p.model!=='walk'||p.y===undefined||this.net.muted.has(p.id))continue
+   aim=Math.min(aim,sightDistance(from,dir,p.x,p.y,p.z,2.02,.42))
+  }
+  const end=from.addScaledVector(dir,Math.min(view,aim+.1))
+  const start=new T.Vector3(d.x,d.y+1.55,d.z)
+  dir.subVectors(end,start)
+  const length=dir.length()
+  if(length<.08||dir.dot(camera.getWorldDirection(this.look))<=0)return
+  dir.normalize()
+  const solid=obstructed(land,start,dir,length)
+  const hit=this.people.tag(start,dir,solid)
+  end.copy(start).addScaledVector(dir,hit?.distance??solid)
+  const wall=!hit&&(solid<length||aim===view&&view<50)
+  if(hit)this.confirm(hit.health)
+  if(hit||wall)this.effects.burst(end,hit?'hit':'spark')
+  this.shots.trace(start.addScaledVector(dir,Math.min(.84,solid*.5)),end,wall)
+  this.net.shoot(end)
+  this.shot=t;this.rounds--;this.sound.practiceShot(!!hit)
+  if(!this.rounds)this.loadingUntil=t+1250
+ }
  private findCounter(){
   const {land,d}=this
   let old=this.stand
@@ -118,16 +215,10 @@ export class StreetPlay{
   if(!this.canPlay())return
   const t=performance.now(),{d,people,net,sound}=this
   if(key==='I'){
-   this.armed=!this.armed;this.age=2;sound.cue('select');return
+   this.zoom=false;this.armed=!this.armed;this.age=2;sound.cue('select');return
   }
   if(key==='L'&&this.armed){
-   if(t-this.shot<200||!this.rounds)return
-   const q=this.camera.position.clone();q.x+=this.land.origin.x;q.z+=this.land.origin.z
-   const dir=this.camera.getWorldDirection(new T.Vector3())
-   const hit=people.tag(q,dir)
-   this.shot=t;this.rounds--;sound.practiceShot(!!hit)
-   if(hit)this.effects.burst(hit,'pop')
-   this.cross.classList.toggle('hit',!!hit)
+   this.shoot(t)
    return
   }
   if(t<this.nextAction)return
@@ -170,26 +261,47 @@ export class StreetPlay{
   this.steal.hidden=!this.close()
   const title=s&&!s.goods.visible?'Return · K':'Take · K'
   if(this.steal.textContent!==title){this.steal.textContent=title;this.steal.setAttribute('aria-label',title)}
-  this.fire.hidden=!this.armed
+  this.fire.hidden=this.magazine.hidden=!this.armed
+  this.vitals.hidden=this.d.mode!=='walk'
+  const hp=this.vitals.querySelector('meter')!
+  if(hp.value!==this.hp){hp.value=this.hp;this.vitals.querySelector('b')!.textContent=String(this.hp)}
   this.aim.setAttribute('aria-pressed',String(this.armed))
-  if(!this.rounds&&now-this.shot>=1220){this.rounds=8;this.sound.cue('ready')}
-  this.fire.textContent=this.rounds?String(this.rounds):'…'
+  if(this.loadingUntil&&now>=this.loadingUntil){this.loadingUntil=0;this.rounds=8;this.sound.cue('ready')}
+  const ammo=this.loadingUntil?'…':String(this.rounds)
+  if(this.fire.textContent!==ammo)this.fire.textContent=ammo
  }
  animate(dt:number,falling:boolean){
   this.age+=dt
-  if(!this.canPlay())this.armed=false
-  if(falling)pose(this.actor,'fall',Math.max(.2,-this.d.verticalSpeed*.1))
+  if(!this.canPlay())this.armed=this.zoom=false
+  if(this.trigger&&this.armed)this.shoot(performance.now())
+  if(this.armed){
+   pose(this.actor,'shoot',1)
+   const pitch=Math.asin(this.camera.getWorldDirection(this.look).y)
+   const raise=(this.loadingUntil?-.85:pitch)+.16*Math.max(0,1-(performance.now()-this.shot)/145)
+   this.actor.arms.value.x+=raise;this.actor.arms.value.y+=raise
+  }else if(falling)pose(this.actor,'fall',Math.max(.2,-this.d.verticalSpeed*.1))
   else oneShot(this.actor,this.action,this.age)
  }
  draw(dt:number){
   const {origin}=this.land
   if(this.stand)this.stand.group.position.set(this.stand.x-origin.x,this.stand.y,this.stand.z-origin.z)
+  this.shots.update(dt,origin)
+  const now=performance.now()
+  this.vitals.classList.toggle('hurt',now-this.lastHurt<360)
   this.gun.visible=this.armed;this.cross.hidden=!this.armed
+  this.targetMeter.hidden=!this.armed||now-this.lastHit>1400
   if(this.armed){
-   const kick=Math.max(0,1-(performance.now()-this.shot)/180)
-   this.gun.position.set(.124,-.165,-.43+.04*kick).applyQuaternion(this.camera.quaternion).add(this.camera.position)
-   this.gun.quaternion.copy(this.camera.quaternion);this.gun.rotateY(.11);this.gun.rotateX(.09+.23*kick)
-   if(!this.rounds)this.gun.rotateZ(-.68)
+   const kick=Math.max(0,1-(now-this.shot)/145)
+   this.cross.classList.toggle('hit',now-this.lastHit<220)
+   this.cross.classList.toggle('kick',kick>.45)
+   const {x,y,z,a}=this.d
+   this.gun.quaternion.copy(this.camera.quaternion)
+   if(this.loadingUntil)this.gun.rotation.set(-.85,-a,-.4,'YXZ')
+   else this.gun.rotateX(.16*kick)
+   this.gun.position.set(0,.063,-.696).applyQuaternion(this.gun.quaternion)
+   this.gun.position.x+=x-origin.x+.042*Math.cos(a)
+   this.gun.position.z+=z-origin.z+.042*Math.sin(a)
+   this.gun.position.y+=y+1.54
   }
   this.charge.visible=!!this.arc
   if(this.arc){

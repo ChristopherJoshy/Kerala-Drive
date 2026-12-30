@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const voiceRange = 30.0
+const voiceRange = 1500.0
 const textRange = 25.0
 
 type voicePosition struct {
@@ -79,17 +79,24 @@ func (w *world) relayConversation(speaker *client, m message, now time.Time) {
 	if !speaker.ready || len(m.Data) == 0 {
 		return
 	}
-	voice := m.Type == "voice"
-	if voice {
+	audio := m.Type == "voice" || m.Type == "music"
+	if audio {
 		const maxPCM = 4096
-		if now.Sub(speaker.lastVoice) < 40*time.Millisecond || len(m.Data) > base64.StdEncoding.EncodedLen(maxPCM) {
+		last := &speaker.lastVoice
+		if m.Type == "music" {
+			if speaker.Model == "walk" || speaker.riding != "" || speaker.carry != nil && speaker.carry.target == speaker {
+				return
+			}
+			last = &speaker.lastMusic
+		}
+		if now.Sub(*last) < 40*time.Millisecond || len(m.Data) > base64.StdEncoding.EncodedLen(maxPCM) {
 			return
 		}
 		pcm, err := base64.StdEncoding.DecodeString(m.Data)
 		if err != nil || len(pcm) == 0 || len(pcm) > maxPCM {
 			return
 		}
-		speaker.lastVoice = now
+		*last = now
 	} else {
 		if now.Sub(speaker.lastText) < 400*time.Millisecond || len(m.Data) > 300 {
 			return
@@ -102,7 +109,7 @@ func (w *world) relayConversation(speaker *client, m message, now time.Time) {
 			continue
 		}
 		radius, distance := textRange, dist(speaker, listener)
-		if voice {
+		if audio {
 			// Leave room for clock, movement and traffic packets on a congested socket.
 			if len(listener.out) >= cap(listener.out)/2 {
 				continue

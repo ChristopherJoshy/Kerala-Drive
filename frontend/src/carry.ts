@@ -27,19 +27,45 @@ export class Carry{
  private bar=document.createElement('div')
  private last=''
  private charging=0
+ private aimPointer=-1
+ private range?:number
+ private vertical=0
+ private readout=document.createElement('output')
  private guide=new T.Line(new T.BufferGeometry().setAttribute('position',new T.BufferAttribute(new Float32Array(25*3),3)),
   new T.LineBasicMaterial({color:0xffde54,transparent:true,opacity:.97}))
  private marker=new T.Mesh(new T.RingGeometry(.21,.29,32),new T.MeshBasicMaterial({color:0xffde54,side:T.DoubleSide}))
- private distance(){return Math.min(8,2+(performance.now()-this.charging)*.005)}
- beginThrow(){
-  if(!this.lifting||this.charging)return
+ get aiming(){return !!this.charging}
+ private distance(){return this.range??Math.min(8,2+(performance.now()-this.charging)*.005)}
+ beginThrow(pointer=-1){
+  if(!this.lifting||this.aiming)return false
+  this.aimPointer=pointer
   this.charging=performance.now()
+  this.readout.hidden=false
+  this.bar.classList.add('aiming')
+  return true
  }
- finishThrow(){
-  if(this.charging&&this.lifting)this.net.carryAction('throw',undefined,{speed:this.distance()})
+ adjustAim(turn:number,metres:number){
+  if(!this.aiming)return
+  this.driver.a+=turn
+  this.vertical+=metres
+  // Ignore finger jitter while auto-charging. Once aimed vertically,
+  // hold the chosen range until release, even at maximum charge.
+  if(this.range===undefined&&Math.abs(this.vertical)<.22)return
+  this.range=T.MathUtils.clamp(this.distance()+this.vertical,1.5,8)
+  this.vertical=0
+ }
+ finishThrow(pointer=-1){
+  if(!this.aiming||this.aimPointer!==pointer)return
+  // carryAction submits the final facing before the server validates the throw.
+  if(this.lifting&&!this.net.carryAction('throw',undefined,{speed:this.distance()}))this.notify('Waiting for the world server')
   this.cancelThrow()
  }
- cancelThrow(){this.charging=0;this.guide.visible=this.marker.visible=false}
+ cancelThrow(){
+  this.charging=this.vertical=0;this.range=undefined;this.aimPointer=-1
+  this.bar.classList.remove('aiming')
+  this.readout.hidden=true
+  this.guide.visible=this.marker.visible=false
+ }
  private aim(){
   if(!this.charging||!this.lifting)return
   const {x,z}=this.land.origin
@@ -48,7 +74,11 @@ export class Carry{
   for(let i=0;i<25;i++){
    const v=arc(i*flightTime/24)
    points.setXYZ(i,v.x-x,v.y+.09,v.z-z)
-   if(i===24)this.marker.position.set(v.x-x,v.y+.09,v.z-z)
+   if(i===24){
+    this.marker.position.set(v.x-x,v.y+.09,v.z-z)
+    const label=dist(v,this.driver).toFixed(1)+' m'
+    if(this.readout.value!==label)this.readout.value=label
+   }
   }
   points.needsUpdate=true
   this.guide.visible=this.marker.visible=true
@@ -61,7 +91,9 @@ export class Carry{
   this.guide.frustumCulled=false;this.marker.rotation.x=-Math.PI/2
   this.cancelThrow();scene.add(this.guide,this.marker)
   this.bar.id='carryActions'
-  document.getElementById('hud')!.append(this.bar)
+  this.readout.id='throwRange'
+  this.readout.setAttribute('aria-live','off')
+  document.getElementById('hud')!.append(this.bar,this.readout)
   net.onCarry=e=>e?this.receive(e):this.clear()
  }
  private get me(){return this.net.playerID}
@@ -241,6 +273,8 @@ export class Carry{
     if(npc&&npc.distance<=2.5)options.push(['G',npc.dog?'Pick up dog':'Carry'])
    }
   }
+  // Keep the captured button mounted if walking past the car changes the tie option.
+  if(this.aiming&&this.lifting)return
   const id=JSON.stringify(options)
   if(this.last===id)return
   this.last=id
@@ -249,10 +283,24 @@ export class Carry{
    b.textContent=title+(key?' · '+key:'')
    b.disabled=!key
    if(key==='Y'){
-    b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);this.beginThrow()}
-    b.onpointerup=()=>this.finishThrow()
-    b.onpointercancel=()=>this.cancelThrow()
-    b.onclick=e=>{if(!e.detail){this.beginThrow();this.finishThrow()}}
+    b.textContent=matchMedia('(pointer:coarse)').matches?'Drag to throw':'Hold Y · Aim'
+    b.title='Hold and drag to aim. Release to throw.'
+    let x=0,y=0
+    b.onpointerdown=e=>{
+     if(e.button!==0||!this.beginThrow(e.pointerId))return
+     x=e.clientX;y=e.clientY
+     b.setPointerCapture(e.pointerId)
+    }
+    const drag=(e:PointerEvent)=>{
+     if(e.pointerId!==this.aimPointer)return
+     const unit=Math.max(320,Math.min(innerWidth,innerHeight))
+     this.adjustAim((e.clientX-x)*5/unit,(y-e.clientY)*16/unit)
+     x=e.clientX;y=e.clientY
+    }
+    b.onpointermove=drag
+    b.onpointerup=e=>{drag(e);this.finishThrow(e.pointerId)}
+    b.onlostpointercapture=b.onpointercancel=e=>{if(this.aimPointer===e.pointerId)this.cancelThrow()}
+    b.onclick=e=>{if(!e.detail&&this.beginThrow())this.finishThrow()}
    }else b.onclick=()=>this.act('Key'+key)
    return b
   }))

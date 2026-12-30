@@ -121,13 +121,7 @@ with sync_playwright() as playwright:
     page.locator("#mic").tap()
     page.wait_for_function("n=>heard>n", arg=received, timeout=10000)
     page.locator("#mic").tap()
-    if page.locator("#mangoPrompt").is_visible():
-        page.locator("#mangoHide").tap()
-    page.locator("#radio").tap()
-    page.wait_for_selector("#radio.on")
-    assert page.locator("#mangoListen").get_attribute("href") == "https://www.radiomango.fm/home.html"
-    page.locator("#radio").tap()
-    page.wait_for_selector("#radio:not(.on)")
+    assert page.locator('#radio').count() == 0
     assert not page.evaluate("performance.getEntriesByType('resource').some(r=>r.name.endsWith('/monsoon.mp3'))")
     page.screenshot(path=output / "touch-drive.jpg", quality=92)
     page.locator("#menu").tap()
@@ -173,4 +167,4 @@ with sync_playwright() as playwright:
     page.screenshot(path=output / "touch-pala.jpg", quality=92)
     browser.close()
     assert not errors, errors
-    print("Username, return cookie, nameplate, map, speaking icons, rename, touch pedals, radio, voice, mutes and travel passed.")
+    print("Username, return cookie, nameplate, map, speaking icons, rename, touch pedals, voice, mutes and travel passed.")

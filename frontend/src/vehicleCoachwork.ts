@@ -127,6 +127,21 @@ export function paintBody(a:Assembly,s:Shape,b:Body,axles:readonly number[],far:
  for(const [a0,a1] of [[-L,b.front],[b.rear,L]]){
   const rows=sorted.filter(z=>z>=a0&&z<=a1).map(z=>[-1,-.76,-.37,0,.37,.76,1].map(v=>b.wrap(b.deck(z,v))))
   if(rows.length>1)a.loft('paint',color,rows,[0,1,0])
+  if(!far&&a0===-L&&a1-a0>.34){
+   for(const sign of [-1,1]){
+    const ridge=Array.from({length:9},(_,i)=>{
+     const u=i/8,z=lerp(a0+.088,a1-.032,u)
+     const rise=Math.sin(Math.PI*u)*(isSport(style)?.023:.012)
+     const centre=.50+.22*smooth(u)
+     return [-.082,0,.037].map((v,j)=>{
+      const p=b.wrap(b.deck(z,sign*(centre+v)))
+      p[1]+=.002+(j===1?rise:0)
+      return p
+     })
+    })
+    a.loft('paint',color,ridge,[0,1,0])
+   }
+  }
  }
  const margins=sorted.filter(z=>z>=b.front&&z<=b.rear)
  if(margins.length>1)for(const k of [-1,1]){

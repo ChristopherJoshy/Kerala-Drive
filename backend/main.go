@@ -53,23 +53,24 @@ type client struct {
 	trafficClient
 	voicePosition
 	carryClient
-	life                   *lifeState
-	profileToken           string
-	profileTaken           bool
-	token                  string
-	conn                   *websocket.Conn
-	out                    chan []byte
-	until                  time.Time
-	active, ready          bool
-	binary                 bool
-	muted                  map[string]bool
-	known                  map[string]string
-	lastMap                time.Time
-	lastRanks              time.Time
-	resume                 *lifePoint
-	lastGesture, lastPrank time.Time
-	travelCredit           float64
-	lastVoice, lastText    time.Time
+	combatant
+	life                           *lifeState
+	profileToken                   string
+	profileTaken                   bool
+	token                          string
+	conn                           *websocket.Conn
+	out                            chan []byte
+	until                          time.Time
+	active, ready                  bool
+	binary                         bool
+	muted                          map[string]bool
+	known                          map[string]string
+	lastMap                        time.Time
+	lastRanks                      time.Time
+	resume                         *lifePoint
+	lastGesture, lastPrank         time.Time
+	travelCredit                   float64
+	lastVoice, lastMusic, lastText time.Time
 }
 type world struct {
 	sync.Mutex
@@ -397,6 +398,8 @@ func (w *world) receive(c *client, m message) {
 		return
 	}
 	switch m.Type {
+	case "combat":
+		w.combat(c, m, time.Now())
 	case "gesture":
 		w.gesture(c, m, time.Now())
 	case "carry":
@@ -508,7 +511,7 @@ func (w *world) receive(c *client, m message) {
 		}
 	case "unmute":
 		delete(c.muted, m.Data)
-	case "voice", "say":
+	case "voice", "music", "say":
 		w.relayConversation(c, m, time.Now())
 	}
 }

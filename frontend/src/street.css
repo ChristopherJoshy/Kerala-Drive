@@ -2,8 +2,22 @@
 #street button{min-width:43px;height:43px;border-radius:24px;font-size:20px;background:#10263cee;border:1px solid #aec7dd80;box-shadow:0 3px 9px #10243955}
 #street button:is(:hover,[aria-pressed=true]),#street button:first-child{background:#ffde54;color:#132139}
 #street button:first-child{font-size:13px;padding:0 15px;font-weight:800}
-#sight{position:absolute;left:50%;top:50%;width:10px;height:10px;border:2px solid white;border-radius:50%;box-shadow:0 1px 5px #111;transform:translate(-50%,-50%)}
-#sight.hit{border-color:#ff7ca2}
+#sight{position:absolute;left:50%;top:50%;width:4px;height:4px;background:currentColor;border-radius:50%;filter:drop-shadow(0 1px 2px #071327);transform:translate(-50%,-50%);transition:transform .065s}
+#sight::before,#sight::after{content:"";position:absolute;left:-11px;top:1px;width:7px;height:2px;background:currentColor;box-shadow:19px 0 currentColor}
+#sight::after{transform-origin:13px 1px;transform:rotate(90deg)}
+#sight.kick{transform:translate(-50%,-50%) scale(1.45)}
+#sight.hit{color:#ff5759;transform:translate(-50%,-50%) rotate(45deg) scale(1.25)}
+#vitals,#targetHealth{position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:7px}
+#vitals{bottom:var(--edge);background:#0c1d32df;padding:5px 11px;border-radius:14px;font:800 16px 'Barlow Condensed'}
+#vitals span{color:var(--mint);font-size:20px}
+#vitals.hurt{background:#ad2036}
+#targetHealth{top:calc(50% + 24px)}
+#vitals meter,#targetHealth meter{width:72px;height:11px}
+#targetHealth meter{width:46px}
+#vitals meter::-webkit-meter-optimum-value{background:#53e5be}
+#targetHealth meter::-webkit-meter-optimum-value{background:#ff5d54}
+#street #fire{background:#ec6745;border:3px solid #ffd6bc;color:white;touch-action:none;min-width:52px;height:52px;font:800 23px 'Barlow Condensed'}
+@media(pointer:coarse){#street #fire{position:fixed;right:21vw;bottom:23vh;width:60px;height:60px}#vitals{bottom:6px}}
 #sceneCue{position:fixed;inset:0;z-index:18;display:grid;justify-items:center;align-items:start;padding-top:18vh;text-shadow:0 2px 8px #310c1e;font:italic 700 clamp(24px,3vw,46px) 'Barlow Condensed';text-transform:uppercase;background:linear-gradient(#07101caa,transparent 15%,transparent 84%,#07101c88);pointer-events:none}
 #sceneCue[data-kind=grab]{animation:grabPulse 1.4s ease-out forwards}
 #sceneCue[data-kind=burst]{background:radial-gradient(transparent 36%,#2a071adc)}

@@ -202,8 +202,8 @@ func TestProximityAndMute(t *testing.T) {
 	for _, p := range []*client{a, b, c} {
 		w.receive(p, message{Type: "move", State: State{Model: "gt"}})
 	}
-	w.receive(b, message{Type: "move", State: State{X: 15, Model: "gt"}})
-	w.receive(c, message{Type: "move", State: State{X: 30, Model: "gt"}})
+	w.receive(b, message{Type: "move", State: State{X: 750, Model: "gt"}})
+	w.receive(c, message{Type: "move", State: State{X: 1500, Model: "gt"}})
 	w.receive(a, message{Type: "voice", Data: "invalid@@"})
 	if len(b.out) > 0 {
 		t.Fatal("invalid audio forwarded")
@@ -223,7 +223,7 @@ func TestProximityAndMute(t *testing.T) {
 		t.Fatal("continuous voice blocked text")
 	}
 	<-b.out
-	w.receive(c, message{Type: "move", State: State{X: 1000, Model: "gt"}})
+	w.receive(c, message{Type: "move", State: State{X: 1501, Model: "gt"}})
 	w.receive(a, message{Type: "say", Data: "Flood"})
 	w.receive(a, message{Type: "voice", Data: "gICA"})
 	if len(b.out) != 0 {

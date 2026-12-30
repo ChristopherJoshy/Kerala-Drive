@@ -13,7 +13,7 @@ def enter(browser, name, touch=False):
     p.on("pageerror", lambda e: errors.append(str(e)[:250]))
     p.on("console", lambda m: errors.append(m.text[:250]) if m.type == 'error' else None)
     p.add_init_script(f"document.cookie='kerala_driver={name}; Path=/';" + """
-        localStorage.graphics="Fast";localStorage.mangoJoin="off";localStorage.mic="muted";window.events=[]
+        localStorage.graphics="Fast";localStorage.mic="muted";window.events=[]
         window.WebSocket=class extends WebSocket{
          constructor(...args){super(...args);window.conn=this
           this.addEventListener('message',e=>{
@@ -37,7 +37,7 @@ def pickup(a, b):
     a.locator('#carryActions button', has_text="Ask").wait_for()
     a.keyboard.press('g')
     b.locator('#carryActions button', has_text="Allow").tap()
-    a.locator('#carryActions button', has_text="Hold to throw").wait_for()
+    a.locator('#carryActions button[title^="Hold and drag"]').wait_for()
     b.locator('#carryActions button', has_text="Get free").wait_for()
 
 
@@ -54,7 +54,14 @@ with sync_playwright() as pw:
         a.wait_for_timeout(300)
         a.screenshot(path="backend/data/carry.jpg")
         a.keyboard.down('y')
-        a.wait_for_timeout(640)
+        a.wait_for_function("!throwRange.hidden")
+        initial=a.evaluate("pose.a")
+        a.mouse.move(460,265)
+        a.wait_for_timeout(180)
+        a.mouse.move(510,265,steps=3)
+        a.wait_for_timeout(450)
+        assert abs(a.evaluate('pose.a')-initial)>.05
+        a.screenshot(path="backend/data/throw-aim.jpg")
         a.keyboard.up('y')
         b.wait_for_function("events.includes('throw')")
         b.wait_for_timeout(1100)
@@ -125,6 +132,26 @@ with sync_playwright() as pw:
             b.keyboard.press(key)
         a.wait_for_function("events.filter(e=>e==='release').length>=2")
         print("Ride, shared wave, confetti, first grab, kidnapping scene, paid rope, ADDA escape passed", flush=True)
+        # The mobile throw button owns its touch until release.
+        a.close()
+        b.close()
+        a,b=enter(browser,'Asha',True),enter(browser,'Vinu',True)
+        pickup(a,b)
+        btn=a.locator('#carryActions button[title^="Hold and drag"]').bounding_box()
+        x,y=btn['x']+btn['width']/2,btn['y']+btn['height']/2
+        touch=a.context.new_cdp_session(a)
+        start=position(a)
+        angle=a.evaluate("pose.a")
+        for event,dx,dy in [('touchStart',0,0),('touchMove',25,-65)]:
+            touch.send("Input.dispatchTouchEvent",dict(type=event,touchPoints=[dict(x=x+dx,y=y+dy)]))
+            a.wait_for_timeout(320)
+        assert a.evaluate("!throwRange.hidden") and abs(a.evaluate("pose.a")-angle)>.05
+        touch.send("Input.dispatchTouchEvent",dict(type="touchEnd",touchPoints=[]))
+        b.wait_for_function("events.includes('throw')")
+        b.wait_for_timeout(1100)
+        travel=math.dist(start,position(b))
+        assert 3<travel<=8.01,travel
+        print("Touch throw",round(travel,2),"m",flush=True)
         assert not errors, errors
     except Exception:
         for p in (a, b):
