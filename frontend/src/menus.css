@@ -1,0 +1,105 @@
+/* Shared artwork and actions for the drive menu, job board and map. */
+#panel{--ink:#141630;--mint:#5affd7;--coral:#ff4e67;--sun:#ffdc48;--paper:#fffdf2;--panel-edge:clamp(16px,3.55vw,60px);background:#131832f7;border:0;border-radius:16px;isolation:isolate}
+#panel #close{display:grid;place-items:center;padding:0;position:absolute;z-index:6;right:18px;top:18px;width:42px;height:42px;min-height:0;border:0;border-radius:50%;background:var(--paper);color:var(--ink);box-shadow:0 3px 0 #11142e,0 5px 14px #10142e44;transition:transform .16s,color .16s,background .16s}
+#panel #close svg{width:21px;height:21px;stroke-width:3}
+#panel #close:hover{background:var(--coral);color:white;transform:rotate(9deg)}
+#panel #close:active{transform:scale(.9)}
+#panel.settings,#panel.atlas{margin:0;max-width:none;max-height:none;overflow:hidden;padding:0;width:100vw;height:100dvh;border-radius:0;box-shadow:none}
+#panel.settings::backdrop,#panel.atlas::backdrop{backdrop-filter:none}
+#panel.settings #close,#panel.atlas #close{top:max(3.6dvh,env(safe-area-inset-top),14px);right:max(var(--panel-edge),env(safe-area-inset-right))}
+#panel.settings{background:linear-gradient(104deg,#111431fb 2%,#171536ed 32%,#27215059 75%),center/cover url(/backwaters.webp)}
+.deck{position:absolute;left:max(6vw,env(safe-area-inset-left));top:5.5dvh;bottom:4dvh;width:min(930px,86vw);display:flex;flex-direction:column;gap:clamp(14px,3dvh,34px)}
+.deck .brand{font-size:clamp(34px,6dvh,72px);width:100%;padding-right:36px;flex-shrink:0;letter-spacing:-.03em}
+.deck .brand span{color:var(--sun)}
+.deck .brand small,.jobs>strong{font:800 16px Manrope;letter-spacing:0;color:var(--mint);margin-left:auto;display:inline-flex;align-items:center;gap:8px}
+.deck .brand small:before,.jobs>strong:before{content:'';display:block;width:11px;height:11px;transform:rotate(45deg);background:var(--mint);outline:1px solid var(--mint);outline-offset:2px;margin-right:3px}
+.deck [role=tablist]{display:flex;gap:clamp(4px,1vw,16px);flex:none;border-bottom:2px solid #e1deff40;padding:0 0 8px}
+.deck button,.deck select,.deck input{border-radius:6px;backdrop-filter:none;font-size:14px}
+.deck button,.deck select{background:#35385ccc;font-weight:800;min-height:44px}
+.deck [role=tab]{padding:0 1.1vw;display:flex;align-items:center;gap:8px;justify-content:center;background:none;color:#d9ddf1;min-height:42px;border:0;position:relative}
+.deck [role=tab] svg{width:19px;height:19px}
+.deck [role=tab][aria-selected=true]{background:var(--sun);color:var(--ink)}
+.deck [role=tab][aria-selected=true]:after{content:'';height:3px;position:absolute;background:var(--sun);left:0;right:0;bottom:-10px}
+.deck [role=tab]:focus-visible{outline-color:#fff;outline-offset:3px}
+.deck section{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#fff8 transparent;touch-action:pan-y;padding:5px}
+.deck section:not(.roam){width:min(530px,100%);background:#11132adb;padding:clamp(14px,2.6vw,30px);border-radius:13px}
+.deck h2,.jobs h2{font:italic 700 clamp(34px,6.3dvh,68px)/.96 'Barlow Condensed';margin:0;letter-spacing:-.015em}
+.deck section:not(.roam) h2{margin:0 0 15px;font-size:36px}
+.deck .roam-title{display:flex;align-items:flex-end;justify-content:space-between;margin:0 0 clamp(14px,3dvh,34px)}
+.deck p{color:#d9defc;line-height:1.65;margin:7px 0 0;opacity:1}
+.deck #yourPlace{font-size:14px;letter-spacing:.02em}
+.deck #rename{display:flex;align-items:center;gap:10px;border-radius:22px;background:#191934d9;border:1px solid #fff5;min-height:36px;font-size:13px;max-width:44%;overflow-wrap:anywhere}
+#rename:after{content:'';display:block;width:12px;height:12px;background:currentColor;clip-path:polygon(0 100%,7% 71%,74% 4%,91% 6%,98% 22%,28% 92%)}
+.deck .destinations,.deck .drive-tools{display:grid;gap:clamp(7px,1.2vw,16px);grid-template-columns:1.32fr 1fr 1fr}
+.deck .destinations button{display:flex;align-items:end;position:relative;isolation:isolate;overflow:hidden;min-height:124px;height:min(30dvh,260px);padding:clamp(14px,2vw,25px);border:0;border-radius:8px;color:var(--ink);box-shadow:inset 0 -4px 0 #0002;transition:transform .17s,filter .2s}
+.destinations button:before{position:absolute;content:'';inset:0;z-index:-1;background:radial-gradient(#fff6 .85px,transparent 1.3px) 0 0/6px 6px;mask-image:linear-gradient(38deg,transparent 40%,#000)}
+.destinations button svg{position:absolute;width:clamp(96px,14vw,180px);height:auto;right:-3%;top:-6%;stroke-width:1.1;transform:rotate(-15deg);color:#fff9;z-index:-1}
+.destinations button span{font:italic 700 clamp(26px,4vw,50px)/.93 'Barlow Condensed';text-transform:uppercase;letter-spacing:-.022em;max-width:100%}
+.destinations #district{background:linear-gradient(0deg,#141831e8,#24235200 77%),center 60%/cover url(/ghats.webp);color:white}
+.destinations #district:before{display:none}
+#district svg{color:#fff;width:32px;left:20px;top:19px;transform:none;filter:drop-shadow(0 1px 4px #131332);stroke-width:2}
+#jobmenu{background:linear-gradient(145deg,#fff372,#ffb629)}
+#jobmap{background:linear-gradient(145deg,#63f6df,#2ac6de)}
+#jobmap svg{transform:rotate(-14deg) translate(0,-7%)}
+.deck .drive-tools{margin-top:clamp(7px,1.2vw,16px)}
+.deck .drive-tools button{min-height:54px;display:flex;align-items:center;gap:11px;background:#23264ded}
+.drive-tools #recover svg{color:#ff8a90}
+.drive-tools #talk svg{color:var(--mint)}
+.deck button:hover,.deck button[aria-pressed=true],.jobs button:hover,#panel #rename:hover{background:var(--sun);color:var(--ink)}
+.deck .destinations button:is(:hover,:focus-visible){transform:translateY(-4px);filter:brightness(1.1);outline:3px solid white;outline-offset:-3px}
+.deck kbd{margin-left:auto;box-shadow:none}
+.destinations kbd{position:absolute;top:16px;right:16px;background:var(--ink);color:white;font:800 12px Manrope;border:0;padding:4px 8px}
+.deck .binding,.deck label{border-bottom:1px solid #fff2;min-height:44px;margin:0;line-height:1.5;padding:7px 0}
+.deck .binding{display:flex;align-items:center;font-size:14px}
+.deck input[type=checkbox]{width:22px;min-height:22px;accent-color:var(--mint)}
+.deck input[type=range]{padding:0;accent-color:var(--mint)}
+.deck select,.deck input{background:#393d68}
+.deck .audio-mixer-row label{min-height:0;border:0}
+#listeners{font-size:13px}
+#panel:has(.jobs){padding:26px 0 0;overflow:hidden}
+.jobs{display:flex;flex-direction:column;max-height:calc(90dvh - 26px);padding:0}
+.jobs h2{padding-left:25px;font-size:34px;padding-bottom:18px}
+.jobs>strong{top:30px;right:80px}
+#opportunities{overflow:auto;touch-action:pan-y;scrollbar-width:thin;padding:0 22px 22px;background:#090e223d}
+.jobs button{background:#252b50;min-height:46px}
+.jobs button svg{color:var(--mint)}
+.jobs button:hover svg{color:inherit}
+.jobs h4{color:var(--sun)}
+@media(max-width:870px){
+ .deck [role=tab]{flex:1;padding:5px;gap:5px;font-size:12px}
+ .deck .drive-tools button{font-size:13px;padding:9px;gap:6px}
+ .deck .drive-tools kbd{display:none}
+ .destinations button span{font-size:clamp(22px,4vw,38px)}
+}
+@media(max-width:640px){
+ .deck{inset:4dvh 5vw;width:auto}
+ .deck .brand{padding-right:54px}
+ .deck [role=tab] span{display:none}
+ .deck .destinations{grid-template-columns:1fr 1fr}
+ .deck .destinations #district{grid-column:1/-1;height:21dvh}
+ .deck .destinations button{height:17dvh;min-height:98px}
+ .deck .drive-tools{grid-template-columns:1fr 1.3fr 1fr}
+ .deck .drive-tools button{justify-content:center;flex-direction:column;text-align:center;font-size:11px}
+ .deck #yourPlace{font-size:11px}
+ .deck #rename{font-size:12px;padding:8px}
+ .destinations kbd{display:none}
+ .jobs h2{font-size:26px;max-width:58%;padding-left:17px}
+ .jobs>strong{font-size:12px;right:70px}
+}
+@media(max-height:545px){
+ .deck{top:3dvh;bottom:3dvh;gap:8px}
+ .deck .brand{font-size:30px;padding-right:62px}
+ .deck [role=tablist]{padding:0 0 4px}
+ .deck [role=tab]{min-height:35px}
+ .deck [role=tab][aria-selected=true]:after{bottom:-6px}
+ .deck .roam-title{margin-bottom:11px}
+ .deck h2{font-size:30px}
+ .deck #yourPlace{margin:0;font-size:11px}
+ .deck .destinations button{min-height:90px;height:31dvh}
+ .deck .destinations button span{font-size:29px}
+ .deck .drive-tools button{min-height:40px}
+ .destinations kbd{display:none}
+ .destinations button svg{width:80px}
+ .deck .drive-tools{margin-top:8px}
+ .deck .audio-mixer-row label{font-size:12px}
+}

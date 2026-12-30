@@ -6,13 +6,35 @@ import {ALL_EXTENSIONS} from '@gltf-transform/extensions'
 import sharp from 'sharp'
 import {readFile,readdir} from 'node:fs/promises'
 import {finishes,textureVehicle} from '../src/materials.ts'
-import {grove,trimGrove,woods} from '../src/grove.ts'
+import {grove,meadow,trimGrove,woods} from '../src/grove.ts'
 import {finish} from '../encode.mjs'
-import {dispose,splitBlocks,onlySoil} from '../src/districtGeometry.ts'
+import {dispose,splitBlocks,onlySoil,streetDetail,terrainRing} from '../src/districtGeometry.ts'
 import {wallFaces,WallCuller} from '../src/visibility.ts'
 import {packNormals} from '../src/decodeChunk.ts'
 import {prepareSky} from '../src/lighting.ts'
 import {driverName} from '../src/driverName.ts'
+import {buildTerrain} from '../src/worldGeometry.ts'
+
+test('terrain culling retains every potentially visible triangle after a shift, including rim skirts',()=>{
+ const terrain={height:()=>80,surface:()=>80,coverCode:()=>10,waterSurface:()=>undefined,
+  road:()=>({edge:65}),landuse:()=>'',blocked:()=>false}
+ const g=finish(buildTerrain(terrain,0,0,{step:4,size:256,radius:320})).parts.get('terrain')
+ const index=g.index,original=index.array.slice(),p=g.attributes.position
+ const clip=terrainRing(g,256,320)
+ for(const [x,z] of [[-210,30],[480,-12],[95,140],[70,510],[-210,30]]){
+  clip(x,z)
+  if(x<0)assert.ok(g.drawRange.count<original.length*.65)
+  const seen=new Set()
+  for(let i=0;i<g.drawRange.count;i+=3)seen.add(index.array.slice(i,i+3).join(','))
+  for(let i=0;i<original.length;i+=3){
+   const ids=original.slice(i,i+3)
+   if(ids.some(k=>Math.hypot(p.getX(k)-x,p.getZ(k)-z)<320*.98+10))assert.ok(seen.has(ids.join(',')))
+  }
+  const version=index.version
+  clip(x,z)
+  assert.equal(index.version,version)
+ }
+})
 
 test('driver names support Malayalam and reject markup or invisible overrides',()=>{
  assert.equal(driverName('  അനു  22  '),'അനു 22')
@@ -144,6 +166,38 @@ test('dense building batches preserve indices above the 16 bit range',()=>{
  assert.deepEqual(block.index.array,triangles)
 })
 
+test('distant trim uses projected width while walls, close views and sun shadows keep full geometry',()=>{
+ const source=new T.BufferGeometry()
+ const pos=new T.Float32BufferAttribute([
+  0,0,0, 2,0,0, 2,.08,0, // narrow sill
+  0,0,0, 2,0,0, 2,.6,0,  // awning
+  0,0,0, .1,0,0, .1,4,0  // full-height column
+ ],3)
+ source.setAttribute('position',pos)
+ source.setIndex(Array.from({length:1000},()=>[0,1,2,3,4,5,6,7,8]).flat())
+ const [g]=finish(splitBlocks(source,true))
+ assert.equal(g.attributes.position,pos)
+ const mesh=new T.Mesh(g),eye=new T.PerspectiveCamera(60,16/9),sun=new T.OrthographicCamera()
+ mesh.onBeforeRender=streetDetail
+ const renderer={getDrawingBufferSize:v=>v.set(1920,1080)}
+ function count(distance,cam=eye,shift=0){
+  mesh.position.z=shift
+  mesh.updateMatrixWorld()
+  cam.position.z=shift+distance
+  cam.updateMatrixWorld()
+  mesh.onBeforeRender(renderer,null,cam)
+  return g.drawRange.count
+ }
+ for(const shift of [0,-12650]){
+  assert.equal(count(42,eye,shift),9000)
+  assert.equal(count(350,eye,shift),6000)
+  assert.equal(count(1450,eye,shift),3000)
+  assert.deepEqual([...g.index.array.slice(0,3)],[6,7,8])
+  assert.equal(count(1450,sun,shift),9000)
+  assert.equal(count(42,eye,shift),9000)
+ }
+})
+
 test('both sets of scanned surfaces have complete KTX2 mip chains',async()=>{
  const base=(await readdir('textures')).filter(n=>n.endsWith('.ktx2'))
  assert.equal(base.length,25)
@@ -248,8 +302,36 @@ test('grove culling retains shadows and recovers hidden trees when the view rota
   assert.deepEqual(trees(g).map(m=>m.instanceMatrix.version),versions)
   trimGrove(g,64,64,hidden)
   assert.equal(count(g),g===near?total:0)
+  if(g===near)for(const camera of [new T.PerspectiveCamera(),new T.OrthographicCamera()]){
+   for(const tree of trees(g))tree.onBeforeRender(null,null,camera)
+   assert.equal(count(g),camera.isPerspectiveCamera?0:total)
+   for(const tree of trees(g))tree.onAfterRender(null,null,camera)
+   assert.equal(count(g),total)
+  }
+  trimGrove(g,64,64,hidden,new T.Frustum(new T.Plane(new T.Vector3(1,0,0),1000)))
+  assert.equal(count(g),total)
   trimGrove(g,64,64)
   assert.equal(count(g),total)
+ }
+})
+
+test('partly visible meadow tiles retain each clump and tint on return',()=>{
+ const atlas={road:()=>({edge:12}),water:()=>false,landuse:()=>'',blocked:()=>false,surface:()=>4}
+ for(const low of [false,true]){
+  const g=meadow(atlas,0,0,low)
+  g.userData.x=0;g.userData.z=0
+  const [mesh]=g.children,n=mesh.count
+  const transforms=mesh.instanceMatrix.array.slice(),colours=mesh.instanceColor.array.slice()
+  const view=new T.Frustum(new T.Plane(new T.Vector3(1,0,0),-12))
+  trimGrove(g,8,8,view)
+  assert.ok(mesh.count>0&&mesh.count<n)
+  const version=mesh.instanceMatrix.version
+  trimGrove(g,8,8,view)
+  assert.equal(mesh.instanceMatrix.version,version)
+  trimGrove(g,8,8)
+  assert.equal(mesh.count,n)
+  assert.deepEqual(mesh.instanceMatrix.array,transforms)
+  assert.deepEqual(mesh.instanceColor.array,colours)
  }
 })
 
@@ -276,7 +358,7 @@ test('canopy gaps, tree heights and mapped trees agree across both detail levels
  const near=inspect(true)
  assert.ok(near.length>1&&near.some(([x])=>x===12))
  assert.deepEqual(near,inspect(false))
- const distant=woods(atlas,0,0,false)
+ const distant=finish(woods(atlas,0,0,false))
  for(const m of distant.children)if(m.isInstancedMesh)
   for(let i=0;i<m.count;i++)assert.ok(m.instanceMatrix.array[i*16+12]>=64)
 })
@@ -339,7 +421,7 @@ test('towns use measured crown width at both detail levels and avoid distant pal
  const near=collect(true)
  assert.ok(near.some(([kind])=>kind==='tree')&&near.some(([kind])=>kind==='palm'))
  assert.deepEqual(near,collect(false))
- const blocked=woods({...atlas,landuse:()=>'yard'},0,0,false)
+ const blocked=finish(woods({...atlas,landuse:()=>'yard'},0,0,false))
  assert.ok(!blocked.children.some(m=>m.isInstancedMesh))
 })
 
@@ -356,9 +438,9 @@ test('staged tree levels share placements and lowland forests have a distant sil
   const near=placements(finish(job))
   assert.ok(near.some(([kind])=>kind==='palm'))
   assert.deepEqual(near,placements(finish(grove(atlas,128,-256,false,low))))
-  const coast=woods(atlas,0,0,low)
+  const coast=finish(woods(atlas,0,0,low))
   const palms=coast.children.find(m=>m.geometry.userData.kind==='skyline')
   assert.ok(palms?.count&&palms.material.roughnessNode&&palms.material.maskNode)
-  assert.equal(woods({...atlas,coverCode:()=>80},0,0,low).children.length,0)
+  assert.equal(finish(woods({...atlas,coverCode:()=>80},0,0,low)).children.length,0)
  }
 })

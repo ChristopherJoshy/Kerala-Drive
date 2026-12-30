@@ -27,7 +27,7 @@ with sync_playwright() as pw:
     page.goto(url,wait_until="domcontentloaded")
     try:
         # A cold HTTPS load fetches the terrain, textures and vehicle models.
-        page.locator("#loading").wait_for(state="hidden",timeout=300000 if remote else 45000)
+        page.locator("#loading:visible, #transferStatus:visible").wait_for(state="hidden",timeout=300000 if remote else 45000)
     except Exception:
         print('Startup failed',page.locator('#loading').inner_text(),errors[:5],flush=True)
         raise
@@ -49,7 +49,7 @@ with sync_playwright() as pw:
                 page.locator('#results button').get_by_text(name+" district",exact=True).or_(page.get_by_role('button',name=name+" district",exact=True)).first.click()
                 assert name.upper() in page.locator('#region').inner_text().upper()
                 page.locator('#travel').click()
-                page.locator("#loading").wait_for(state='hidden',timeout=120000 if remote else 40000)
+                page.locator("#loading:visible, #transferStatus:visible").wait_for(state='hidden',timeout=120000 if remote else 40000)
             page.wait_for_timeout(1300)
             page.keyboard.down('w')
             fps=page.evaluate('''async()=>{let a=performance.now(),last=a,ts=[];while(last-a<1400){await new Promise(requestAnimationFrame);let n=performance.now();ts.push(n-last);last=n}return [Math.round(1000*ts.length/(last-a)),Math.round(ts.sort((a,b)=>a-b)[Math.floor(ts.length*.95)])]}''')

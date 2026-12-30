@@ -1,15 +1,92 @@
+import {selectedCar,type PlayerCarId} from './vehicleCatalog.ts'
+import type {TyrePatch} from './surface.ts'
+
 export const step=1/120
 export type Controls={gas:number,brake:number,turn:number,slide:boolean,boost:boolean}
-export type Mode='gt'|'coast'|'time'|'walk'|'bus'|'taxi'|'auto'|'sedan'|'truck'|'suv'|'van'
+export type Mode=PlayerCarId|'gt'|'coast'|'time'|'walk'|'bus'|'taxi'|'auto'|'sedan'|'truck'|'suv'|'van'
 const limited=(v:number,max:number)=>Math.min(max,Math.max(-max,v))
 const damp=(a:number,b:number,rate:number)=>a+(b-a)*(1-Math.exp(-step*rate))
+const ease=(a:number,b:number,v:number)=>Math.min(1,Math.max(0,(v-a)/(b-a)))
+const gravity=9.81
+// Relative game tuning. Steering is rack response and lock, not a yaw assist.
+// The two grip columns scale both axles, including the ABS slip threshold force.
+type Tune={steering:number,road:number,loose:number,roll:number}
+const tunes:Record<PlayerCarId|'bus',Tune>={
+ sundown: {steering:1.06,road:1.06,loose:1.14,roll:.94},
+ lagoon:  {steering:1.12,road:1.08,loose:1,   roll:.85},
+ kaveri:  {steering:1.01,road:1.08,loose:1,   roll:.90},
+ monsoon: {steering:1.02,road:1.01,loose:1.24,roll:1.17},
+ scarlet: {steering:1.10,road:1.13,loose:.96, roll:.69},
+ pepper:  {steering:1.10,road:1.01,loose:1.09,roll:1.13},
+ coconut: {steering:.95, road:1,   loose:1.05,roll:1.2},
+ backwater:{steering:.98,road:1.02,loose:1.01,roll:1.15},
+ neelam:  {steering:1.04,road:1.07,loose:1.02,roll:.90},
+ firefly: {steering:1.09,road:1.09,loose:1,   roll:.81},
+ thumba:  {steering:1.13,road:1.03,loose:1.03,roll:1},
+ ponmudi: {steering:1.03,road:1.06,loose:1.11,roll:.95},
+ periyar: {steering:.99, road:1.02,loose:1.21,roll:1.12},
+ anila:   {steering:1.10,road:1.11,loose:.98, roll:.76},
+ kadal:   {steering:1.04,road:1.10,loose:1.01,roll:.84},
+ nilgiri: {steering:1.12,road:1.16,loose:.94, roll:.58},
+ bus:     {steering:.94, road:.96, loose:.98, roll:1.32},
+}
+function tyreForce(angle:number,stiffness:number){
+ const slip=Math.abs(angle)
+ return Math.tanh(stiffness*angle)*(1-.28*ease(.14,.58,slip))
+}
+// The bicycle model has two rolling speeds. Track the tread speed deficit
+// of each axle independently so a rear wheel on gravel can release its
+// brake while the front still grips. Pressure is in equivalent m/s².
+class AxleBrake {
+ slip=0
+ pressure=0
+ releasing=false
+ reset(){this.slip=this.pressure=0;this.releasing=false}
+ apply(speed:number,demand:number,capacity:number){
+  if(!demand||capacity<=0||speed<1.8){
+   this.reset()
+   return Math.min(demand,capacity)
+  }
+  // Four short wheel steps resolve the tyre spring even near walking
+  // pace. The tyre force peaks at 12% slip then falls towards lockup.
+  let force=0
+  const dt=step/4
+  for(let i=0;i<4;i++){
+   if(this.slip>.145)this.releasing=true
+   else if(this.slip<.097)this.releasing=false
+   // A pedal lift can drop the request straight to regenerative braking.
+   // Don't retain hydraulic pressure above the new command during release.
+   if(this.releasing)this.pressure=Math.min(demand,Math.max(0,Math.min(this.pressure,capacity)-dt*68))
+   else this.pressure=Math.min(demand,this.pressure+dt*340)
+   const reaction=capacity*Math.min(1,this.slip/.12)*(1-.31*ease(.16,1,this.slip))
+   // Effective wheel inertia divided by tyre radius squared and axle mass.
+   this.slip=Math.max(0,Math.min(1,this.slip+(this.pressure-reaction)*dt/(.055*speed)))
+   force+=reaction*.25
+  }
+  return force
+ }
+}
 export class Driver {
  x=0;z=0;a=0;y=0
  speed=0;side=0;yaw=0;steer=0;pitch=0;roll=0;weight=0
  rpm=850;gear=1;odo=0;spin=0;manual=false;mode:Mode='gt'
  power:'petrol'|'turbo'|'electric'='petrol'
  boost=0;regen=0;intake=28;rotor=28;tread=35;core=35
- aquaplane=0;compression=0;private bounce=0
+ aquaplane=0;compression=0;normalLoad=1;grounded=true;verticalSpeed=0
+ wheelTravel:[number,number,number,number]=[0,0,0,0]
+ tyreRadius=.358
+ roadOffset=0;roadPitch=0;roadRoll=0
+ private supportHeight?:number
+ private supportSpeed=0
+ private pitchSpeed=0
+ private rollSpeed=0
+ private frontSlip=0
+ private rearSlip=0
+ private frontBrake=new AxleBrake()
+ private rearBrake=new AxleBrake()
+ private absTime=0
+ get absActive(){return this.absTime>0}
+ get brakeSlip(){return (this.frontBrake.slip+this.rearBrake.slip)*.5}
  damage=0
  private shiftTime=0
  private reverseDelay=0
@@ -18,7 +95,12 @@ export class Driver {
   this.x=x;this.z=z;this.a=a
   this.speed=this.side=this.yaw=this.steer=this.pitch=this.roll=this.weight=0
   this.gear=1;this.rpm=850
-  this.previousGear=1;this.reverseDelay=this.shiftTime=this.boost=this.regen=this.compression=this.bounce=this.aquaplane=0
+  this.previousGear=1;this.reverseDelay=this.shiftTime=this.boost=this.regen=this.compression=this.aquaplane=0
+  this.supportHeight=undefined
+  this.frontBrake.reset();this.rearBrake.reset();this.absTime=0
+  this.roadOffset=this.roadPitch=this.roadRoll=0
+  this.supportSpeed=this.verticalSpeed=this.pitchSpeed=this.rollSpeed=this.frontSlip=this.rearSlip=0
+  this.wheelTravel.fill(0);this.normalLoad=1;this.grounded=true
   this.damage=0
  }
  submerge(){
@@ -33,15 +115,60 @@ export class Driver {
   this.pitch=damp(this.pitch,-.18,5)
   this.rpm=damp(this.rpm,0,9)
  }
- move(input:Controls,grip:number,grade:number,offroad:boolean,surfaceDrag=0,pool=0,draft=0,bank=0,bump=0){
-  const walk=this.mode==='walk',van=this.mode==='coast',v=this.speed,s=Math.abs(v)
-  const oldA=this.a
+ private ride(contact:TyrePatch,heavy:boolean){
+  const {centre,front,rear,halfTrack,wheels}=contact
+  // The average axle plane drives the springs. Underbody clearance
+  // constrains the center only after tyre travel has been exhausted.
+  const rest=Math.max(contact.height,centre-.11)
+  if(this.supportHeight===undefined){
+   this.supportHeight=rest
+   this.y=Math.max(this.y,centre-.07)
+   this.pitch=Math.atan(contact.grade);this.roll=contact.bank
+  }
+  const delta=rest-this.supportHeight
+  this.supportHeight=rest
+  this.supportSpeed=damp(this.supportSpeed,limited(delta/step,15),19)
+  const travel=rest-this.y
+  const spring=heavy?102:158,damper=heavy?13:16
+  const droop=heavy?.33:.25
+  const force=travel < -droop?0:Math.min(32,Math.max(0,gravity+spring*travel+damper*(this.supportSpeed-this.verticalSpeed)))
+  const previous=this.verticalSpeed
+  const next=previous+(force-gravity)*step
+  this.verticalSpeed=Math.max(-43,Math.min(force>0?12:7,next))
+  this.y+=(previous+this.verticalSpeed)*.5*step
+  const floor=Math.max(centre-.115,rest-.22)
+  if(this.y<floor){
+   this.y=floor
+   this.verticalSpeed=Math.max(this.verticalSpeed,Math.min(3,this.supportSpeed))
+  }
+  this.grounded=force>gravity*.07
+  this.normalLoad=damp(this.normalLoad,Math.min(1.48,force/gravity),force?23:38)
+  this.compression=damp(this.compression,limited((force-gravity)*-.0026,.04),15)
+  this.roadPitch=Math.atan(contact.grade)
+  this.roadRoll=Math.atan(Math.tan(contact.bank)*Math.cos(this.roadPitch))
+  // Resolve the patch along the strut axis. The contact sample is taken
+  // before advancing the chassis, so carry its plane through the step.
+  const rise=step*(contact.grade*this.speed+Math.tan(contact.bank)*this.side)
+  const body=this.y+this.compression
+  this.roadOffset=centre+rise-body
+  const p=Math.sin(this.pitch),c=Math.cos(this.pitch)
+  const r=Math.sin(this.roll)*c,up=c*Math.cos(this.roll)
+  for(let i=0;i<4;i++){
+   const height=body+(i<2?front:-rear)*p+(i%2?halfTrack:-halfTrack)*r
+   this.wheelTravel[i]=damp(this.wheelTravel[i],limited((wheels[i]+rise-height)/up,.21),48)
+  }
+ }
+ move(input:Controls,grip:number,grade:number,offroad:boolean,surfaceDrag=0,pool=0,draft=0,bank=0,bump=0,contact?:TyrePatch,loose=offroad){
+  const walk=this.mode==='walk',van=this.mode==='coast'||this.mode==='coconut'||this.mode==='bus',v=this.speed,s=Math.abs(v)
+  const oldA=this.a,oldSide=this.side
   if(walk){
    this.a+=input.turn*step*2.4
    this.speed=damp(v,(input.gas-input.brake)*(input.boost?6.8:3.2),14)
    this.spin=(this.spin+this.speed*step*4.85)%(2*Math.PI)
    this.side=this.yaw=this.roll=this.pitch=0
+   this.grounded=true;this.normalLoad=1
   }else{
+   if(contact)this.ride(contact,van)
    // A held pedal must first arrest forward motion. Releasing and pressing
    // again at rest selects reverse immediately, as does starting from rest.
    if(!input.brake)this.reverseDelay=0
@@ -51,7 +178,9 @@ export class Driver {
    const electric=this.power==='electric'
    const brake=reverse?0:Math.max(input.brake,v<0?input.gas:0)
    const throttle=reverse?-input.brake:brake||input.slide?0:input.gas
-   const top=van?38:this.mode==='time'?54:82
+   const spec=selectedCar(this.mode)
+   const tune=tunes[this.mode==='bus'?'bus':spec?.id??'sundown']
+   const top=this.mode==='bus'?25:spec&&this.mode===spec.id?spec.topSpeed/3.6:van?38:this.mode==='time'?54:82
    const range=[0,.23,.36,.51,.67,.84,1.04]
    if(electric)this.gear=1
    else if(!this.manual){
@@ -70,65 +199,107 @@ export class Driver {
    const clutch=electric?1:1-this.shiftTime*4.6
    const drive=reverse?(s>10?0:-4*input.brake):pct>1?0:throttle*torque*clutch*(input.boost?1.15:1)
    // Regen supplies the first part of pedal braking and fades near rest.
-   const demand=brake*(1.25-.25*brake)*14
+   const demand=brake*(1.36-.36*brake)*15.5
    this.regen=electric&&v>0?Math.min(1,v*.42)*Math.max(1.95*(1-throttle),Math.min(3.4,demand)):0
    const friction=Math.max(0,demand-this.regen)
-   this.rotor+=step*(friction*s*.092-(this.rotor-28)*(.012+.001*s*(1-draft)))
    const fade=limited(Math.max(0,this.rotor-390)/580,.4)
    const heat=Math.abs(this.side)*s*.13+Math.abs(this.weight)*.68+(input.slide?2.3*s:0)
    this.tread+=step*(heat+(this.core-this.tread)*.38+(28-this.tread)*(.043+.8*pool))
    this.core+=step*((this.tread-this.core)*.068+(28-this.core)*.013)
    this.aquaplane=damp(this.aquaplane,pool*limited(Math.max(0,s-17)/15,1),pool>0?29:7)
    const thermal=1-Math.min(.24,Math.max(0,this.tread-94)*.003+Math.max(0,32-this.tread)*.002)
-   grip*=thermal*(1-.59*this.aquaplane)*(1+.000044*s*s*Math.max(.4,1-2*Math.abs(this.pitch)))
-   const rolling=.24+s*(offroad?.086:.013)+.00052*s*s*(1-.34*draft)+surfaceDrag*Math.min(s*.6,1)
-   // Peak straight-line grip is higher than lateral grip on tarmac. Reserve
-   // some tyre force for steering under braking. Water still reduces both.
-   const brakeLimit=grip*(offroad?9.81:11.65)*(1-.11*Math.abs(input.turn))
-   const braking=Math.min(brakeLimit,this.regen+friction*grip*(1-fade)+(input.slide?7.6*grip:0))
+   const tyreFactor=(loose?tune.loose:tune.road)*thermal*(1-.59*this.aquaplane)*(1+.000044*s*s*Math.max(.4,1-2*Math.abs(this.pitch)))
+   grip*=tyreFactor
+   const loadScale=!contact?1:this.grounded?Math.pow(Math.max(0,this.normalLoad),.86):0
+   const onGround=Math.min(1,loadScale)
+   const rolling=(.24+s*(offroad?.086:.013)+surfaceDrag*Math.min(s*.6,1))*onGround+.00052*s*s*(1-.34*draft)
+   const front=contact?.front??1.19,rear=contact?.rear??1.5,wheelbase=front+rear
+   const frontSurface=(contact?.frontGrip===undefined?grip:contact.frontGrip*tyreFactor)*loadScale
+   const rearSurface=(contact?.rearGrip===undefined?grip:contact.rearGrip*tyreFactor)*loadScale
+   const frontShare=rear/wheelbase-limited(this.weight*(van?.014:.011),.13)
+   // Leave room in the friction ellipse for cornering. Hold that reserve
+   // until the chassis straightens, even if the driver releases the key.
+   const corner=ease(.4,6,s)*Math.min(1,Math.max(Math.abs(input.turn),Math.abs(this.yaw*v)/12,Math.abs(this.rearSlip)*6))
+   // Reserve lateral force on the friction ellipse. A small lane correction
+   // costs only a few percent of the brake force, even at highway speed.
+   const lateral=corner*(.81-.21*corner)
+   const peak=offroad?9.81:11.95
+   const request=this.regen+friction*(1-fade)
+   const brakeF=this.frontBrake.apply(s,request,frontSurface*peak*Math.sqrt(1-lateral*lateral))
+   const brakeR=this.rearBrake.apply(s,request,rearSurface*peak*Math.sqrt(1-1.24*lateral*lateral))
+   const service=brakeF*frontShare+brakeR*(1-frontShare)
+   const braking=Math.min(grip*loadScale*peak,service+(input.slide?7.6*grip*loadScale:0))
+   if(!brake||s<1.8||!onGround)this.absTime=0
+   else if(this.frontBrake.releasing||this.rearBrake.releasing)this.absTime=.14
+   else this.absTime=Math.max(0,this.absTime-step)
+   this.regen=Math.min(this.regen,service)
+   this.rotor+=step*(Math.max(0,service-this.regen)*s*.092-(this.rotor-28)*(.012+.001*s*(1-draft)))
    // Leave steering headroom as the driver turns under power. At full
    // throttle the old friction circle left only 20% lateral force in rain.
    const steeringLoad=Math.min(1,s/7)*Math.abs(input.turn)
-   const longitudinal=limited(drive,grip*9.81*(1-.25*steeringLoad))
-   const acc=longitudinal-grade*8
+   const longitudinal=limited(drive,grip*loadScale*gravity*(1-.42*steeringLoad))
+   const acc=longitudinal-gravity*grade/Math.hypot(1,grade)*onGround
    const drag=(rolling+braking)*step
    const next=v+acc*step
    this.speed=Math.sign(next)*Math.max(0,Math.abs(next)-drag)
    if(s<.25&&!throttle)this.speed=0
    this.weight=damp(this.weight,(this.speed-v)/step,7)
-   const steerLimit=.68/(1+.011*s+.00365*s*s)
-   const turn=input.turn*(1.14-.14*Math.abs(input.turn))
+   const steerLimit=Math.min(.74,.71*tune.steering/(1+.009*s+.00325*s*s))
+   const turn=input.turn*(1.04-.04*Math.abs(input.turn))
    const requested=turn*steerLimit
    const returning=requested*this.steer<0||Math.abs(requested)<Math.abs(this.steer)
-   this.steer=damp(this.steer,requested,returning?24:21-5*Math.min(1,s/30))
+   this.steer=damp(this.steer,requested,returning?32:tune.steering*(28-9*Math.min(1,s/36)))
    // Two-axle bicycle model. Lateral tire force saturates at the grip limit.
-   const front=1.19,rear=1.5,low=Math.min(1,s/5)
+   const low=ease(.4,5,s)
    const angleF=this.steer*Math.sign(v)-Math.atan2(this.side+front*this.yaw,Math.max(s,3))
    const angleR=-Math.atan2(this.side-rear*this.yaw,Math.max(s,3))
-   const load=limited(this.weight*.016,.15)
+   this.frontSlip=damp(this.frontSlip,angleF,38+Math.min(32,s*1.65))
+   this.rearSlip=damp(this.rearSlip,angleR,22+Math.min(26,s*1.45))
+   const frontLoad=contact?Math.max(0,1+Math.min(0,(this.wheelTravel[0]+this.wheelTravel[1])*.5)*2.6):1
+   const rearLoad=contact?Math.max(0,1+Math.min(0,(this.wheelTravel[2]+this.wheelTravel[3])*.5)*2.6):1
    // The driven rear axle carries most of the launch torque. A shared
    // friction circle used to starve the front tyres at full throttle.
-   const utilisation=braking>0?.94*braking/Math.max(.01,brakeLimit):Math.min(.98,Math.abs(longitudinal)/Math.max(.01,grip*9.81))
-   const frontUse=braking>0?utilisation:utilisation*.64
-   const rearUse=braking>0?utilisation:utilisation*.8
-   const frontGrip=grip*Math.sqrt(1-frontUse**2)
-   const rearGrip=grip*Math.sqrt(1-rearUse**2)
-   const f=Math.tanh(10.5*angleF)*frontGrip*10.6*(.56-load)
-   const r=Math.tanh(12*angleR)*rearGrip*11.4*(.44+load)*(input.slide?.28:1)
-   const yaw=limited(this.yaw+((front*f-rear*r)/1.64-this.yaw*(input.slide?.42:1.5))*step,1.7)
-   this.yaw=damp(yaw,Math.tan(this.steer)*v/2.69,(1-low)*32)
-   this.side=damp(this.side+(f+r-this.yaw*v)*step,0,(1-low)*30+(input.slide?.6:2.95))
-   this.a+=this.yaw*step
-   const damper=this.bounce>0?12:17
-   this.bounce+=((limited(bump,.13)-this.compression)*163-this.bounce*damper)*step
-   this.compression+=this.bounce*step
-   this.roll=damp(this.roll,limited(this.yaw*v*.006+bank,.19),9)
-   this.pitch=damp(this.pitch,Math.atan(grade)+limited(this.weight*.003,.035),13)
-   this.spin=(this.spin+this.speed*step/.358)%(2*Math.PI)
+   const utilisation=Math.min(.98,Math.abs(longitudinal)/Math.max(.01,grip*loadScale*gravity))
+   const frontUse=service>0?Math.min(.98,brakeF/Math.max(.01,frontSurface*peak)):utilisation*.64
+   const rearUse=service>0?Math.min(.98,brakeR/Math.max(.01,rearSurface*peak)):utilisation*.8
+   const frontGrip=frontSurface*frontLoad*Math.sqrt(1-frontUse**2)
+   const rearGrip=rearSurface*rearLoad*Math.sqrt(1-rearUse**2)
+   const f=tyreForce(this.frontSlip,loose?10:14)*frontGrip*11.85*frontShare
+   const r=tyreForce(this.rearSlip,loose?13:18)*rearGrip*12.65*(1-frontShare)*(input.slide?.28:1)
+   const rotation=(front*f-rear*r)/(1.62*(wheelbase/2.69)**2)
+   // A corrective yaw moment resists oversteer once the rear starts
+   // sliding. It cannot steer for the player or act in the air.
+   const brakingLoad=Math.min(1,service/Math.max(.01,grip*loadScale*peak))
+   const yawLimit=(grip*loadScale*gravity+.7)*Math.sqrt(1-.68*brakingLoad**2)/Math.max(4,s)
+   const excess=this.yaw-limited(this.yaw,yawLimit)
+   const slideAngle=this.rearSlip-limited(this.rearSlip,.034)
+   const correction=input.slide?0:limited(excess*(12+16*brakingLoad)+slideAngle*(10+14*brakingLoad),4.5*grip)*onGround
+   const yaw=limited(this.yaw+(rotation-correction-this.yaw*(onGround*.66+.12))*step,2.1)
+   this.yaw=damp(yaw,Math.tan(this.steer)*v/wheelbase,(1-low)*26*onGround)
+   const turnStep=this.yaw*step
+   this.a+=turnStep
+   // Rotate the velocity basis with the chassis. World-space momentum
+   // survives a change of heading until the tyres can redirect it.
+   const crossSlope=gravity*Math.sin(bank)*onGround*ease(.4,4,Math.hypot(v,this.side))
+   const side=this.side+(f+r-crossSlope)*step
+   // The front axle's lateral force acts across the steered wheels. Its
+   // rearward component prevents the chassis gaining speed in a tight arc.
+   const scrub=f*Math.tan(this.steer)*low
+   const nextForward=(this.speed-scrub*step)*Math.cos(turnStep)+side*Math.sin(turnStep)
+   this.side=damp(side*Math.cos(turnStep)-this.speed*Math.sin(turnStep),0,(1-low)*23*onGround)
+   if(this.speed!==0)this.speed=nextForward
+   const targetRoll=limited(bank+limited((f+r)*.0085*tune.roll,.13),.42)
+   const targetPitch=Math.atan(grade)+limited(this.weight*(van?.008:.0054),.08)
+   if(!contact)this.compression=damp(this.compression,limited(bump,.10),12)
+   this.rollSpeed+=((targetRoll-this.roll)*(van?75:125)*onGround-this.rollSpeed*(van?10:12))*step
+   this.pitchSpeed+=((targetPitch-this.pitch)*(van?85:138)*onGround-this.pitchSpeed*(van?11:13))*step
+   this.roll=limited(this.roll+this.rollSpeed*step,.49)
+   this.pitch=limited(this.pitch+this.pitchSpeed*step,.85)
+   this.spin=(this.spin+this.speed*(1-this.brakeSlip)*step/this.tyreRadius)%(2*Math.PI)
    this.odo+=Math.abs(this.speed)*step
   }
-  const mid=(oldA+this.a)*.5
-  this.x+=(Math.sin(mid)*this.speed+Math.cos(mid)*this.side)*step
-  this.z+=(-Math.cos(mid)*this.speed+Math.sin(mid)*this.side)*step
+  const nowSin=Math.sin(this.a),nowCos=Math.cos(this.a),oldSin=Math.sin(oldA),oldCos=Math.cos(oldA)
+  this.x+=(oldSin*v+oldCos*oldSide+nowSin*this.speed+nowCos*this.side)*step*.5
+  this.z+=(-oldCos*v+oldSin*oldSide-nowCos*this.speed+nowSin*this.side)*step*.5
  }
 }

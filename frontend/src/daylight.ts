@@ -33,5 +33,15 @@ export function daylight(seconds:number){
  const warm=smooth(-.16,.035,sun.y)*(1-smooth(.05,.51,sun.y))
  const night=1-smooth(-.13,.15,sun.y)
  const moonlight=(1-Math.cos(phase))*.5*smooth(0,.42,moon.y)
- return {sun,moon,phase,light,warm,night,moonlight,progress}
+ // Keep the shadow caster on the visible disc, including the last few
+ // degrees of sunset. Lifting the light shortens every evening shadow.
+ const moonlit=sun.y<-.09
+ return {sun,moon,phase,light,warm,night,moonlight,progress,moonlit,source:moonlit?moon:sun}
+}
+
+// Forward scattering grows along the longer path near the horizon. A
+// dense rain curtain blocks the direct beam even when the air is bright.
+export function shaftStrength(elevation:number,rain:number,mist:number){
+ const lowSun=1-smooth(.07,.64,elevation)
+ return smooth(0,.105,elevation)*(.29+.67*lowSun+.25*mist)*(1-smooth(.12,.88,rain))
 }

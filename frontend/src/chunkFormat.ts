@@ -1,10 +1,10 @@
 import {bands,tileDistance} from './terrain.ts'
 import {cell} from './map.ts'
 
-export const revision=14
+export const revision=20
 export const attributes={position:'POSITION',normal:'NORMAL',uv:'TEXCOORD_0',color:'COLOR_0',
  roadProfile:'_ROADPROFILE',parentGrid:'_PARENTGRID',crop:'_CROP'}
-export const surfaces=['cascade','rock','signs','steel','glazing','plaster','asphalt','gravel','marking','roof','detail','buildings','water','terrain','hillside'] as const
+export const surfaces=['cascade','rock','signs','steel','glazing','plaster','asphalt','gravel','marking','roof','detail','water','terrain','hillside'] as const
 export type Surface=typeof surfaces[number]|`lamp${number}${number}`
 export type Entry=[offset:number,length:number,bytes:number]
 export type Manifest={revision:number,id:string,entries:Record<string,Entry>}

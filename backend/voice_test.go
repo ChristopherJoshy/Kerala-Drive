@@ -7,20 +7,19 @@ import (
 	"time"
 )
 
-func TestVoiceRangeBeyondSnapshot(t *testing.T) {
+func TestVoiceRangeAcrossGridAndRoles(t *testing.T) {
 	w, now := makeWorld(), time.Now()
 	speaker := add(w, now)
-	speaker.ready = true
+	w.receive(speaker, message{Type: "move", State: State{X: 29, Model: "walk"}})
 	speaker.Name = "Voice Driver"
 	var listeners []*client
 	for i := 0; i < 120; i++ {
 		p := add(w, now)
-		p.ready = true
-		p.X = 550 + float64(i)
+		w.receive(p, message{Type: "move", State: State{X: 55 + float64(i)*.02, Model: "bus"}})
 		listeners = append(listeners, p)
 	}
 	distant := add(w, now)
-	distant.ready, distant.X, distant.Y = true, 800, 600
+	w.receive(distant, message{Type: "move", State: State{X: 53, Y: 18, Model: "gt"}})
 	muted := listeners[0]
 	muted.muted[speaker.ID] = true
 	w.relayConversation(speaker, message{Type: "voice", Data: "gICA"}, now)
@@ -32,7 +31,7 @@ func TestVoiceRangeBeyondSnapshot(t *testing.T) {
 			t.Fatalf("listener at %.0f m received %d messages", listener.X, len(listener.out))
 		}
 		var packet conversation
-		if err := json.Unmarshal(<-listener.out, &packet); err != nil || packet.Type != "voice" || packet.ID != speaker.ID || packet.Name != speaker.Name || packet.Data != "gICA" || math.Abs(packet.Gain-(1-listener.X/1000)) > .00001 {
+		if err := json.Unmarshal(<-listener.out, &packet); err != nil || packet.Type != "voice" || packet.ID != speaker.ID || packet.Name != speaker.Name || packet.Data != "gICA" || math.Abs(packet.Gain-(1-(listener.X-speaker.X)/voiceRange)) > .00001 {
 			t.Fatalf("invalid voice packet: %#v (%v)", packet, err)
 		}
 	}
@@ -47,10 +46,10 @@ func TestVoiceRangeBeyondSnapshot(t *testing.T) {
 func TestVoiceRelayWithManySpeakersAndBackpressure(t *testing.T) {
 	w, now := makeWorld(), time.Now()
 	listener := add(w, now)
-	listener.ready = true
+	w.receive(listener, message{Type: "move", State: State{Model: "gt"}})
 	for i := 0; i < 24; i++ {
 		speaker := add(w, now)
-		speaker.ready = true
+		w.receive(speaker, message{Type: "move", State: State{Model: "gt"}})
 		w.relayConversation(speaker, message{Type: "voice", Data: "gICA"}, now)
 		if len(listener.out) != 1 {
 			t.Fatalf("speaker %d was excluded", i)
@@ -61,7 +60,7 @@ func TestVoiceRelayWithManySpeakersAndBackpressure(t *testing.T) {
 		listener.out <- []byte("queued")
 	}
 	speaker := add(w, now)
-	speaker.ready = true
+	w.receive(speaker, message{Type: "move", State: State{Model: "gt"}})
 	w.relayConversation(speaker, message{Type: "voice", Data: "gICA"}, now)
 	if len(listener.out) != cap(listener.out)/2 {
 		t.Fatal("voice filled room reserved for gameplay updates")

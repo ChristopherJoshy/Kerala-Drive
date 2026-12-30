@@ -9,22 +9,27 @@ type SyncFile=FileSystemFileHandle&{createSyncAccessHandle:()=>Promise<Access>}
 const limit=96*1024*1024
 const files=new Map<string,number>()
 let used=0
+let writes=Promise.resolve()
+let queuedWrites=0
 async function openStore(){
  const root=await navigator.storage.getDirectory()
- const dir=await root.getDirectoryHandle('kerala-meshes',{create:true})
+ return root.getDirectoryHandle('kerala-meshes',{create:true})
+}
+const store=openStore().catch(()=>undefined)
+const index=store.then(async dir=>{
+ if(!dir)return
  for await(const [key,h] of dir.entries()){
   if(h.kind!=='file')continue
   const file=await h.getFile()
   files.set(key,file.size);used+=file.size
  }
- return dir
-}
-const store=openStore().catch(()=>undefined)
+}).catch(()=>{})
 async function cache(name:string,bytes?:Uint8Array){
  const dir=await store
- if(!dir||!bytes&&!files.has(name))return
+ if(!dir)return
  try{
   if(bytes){
+   await index
    while(used+bytes.length>limit&&files.size){
     const [old,size]=files.entries().next().value!
     await dir.removeEntry(old)
@@ -32,13 +37,16 @@ async function cache(name:string,bytes?:Uint8Array){
    }
   }
   const file=await dir.getFileHandle(name,{create:!!bytes}) as SyncFile
+  if(!bytes){
+   const data=await file.getFile()
+   if(data.size>limit)return
+   const size=files.get(name)
+   if(size!==undefined){files.delete(name);files.set(name,size)}
+   return new Uint8Array(await data.arrayBuffer())
+  }
   const handle=await file.createSyncAccessHandle()
   try{
-   if(!bytes){
-    if(handle.getSize()>limit)return
-    const data=new Uint8Array(handle.getSize())
-    if(handle.read(data)===data.length)return data
-   }else if(handle.write(bytes)===bytes.length){
+   if(handle.write(bytes)===bytes.length){
     used+=bytes.length-(files.get(name)??0)
     files.set(name,bytes.length)
    }
@@ -75,7 +83,12 @@ async function load(id:string,key:string,[offset,length,bytes]:Entry,token:numbe
  }
  if(loaded!==length)throw Error('Truncated map range')
  const result=await decode(data)
- await cache(name,data)
+ // Disk writes can stall while other tabs open the browser cache. Deliver
+ // decoded geometry first and serialize these background writes.
+ if(queuedWrites<4){
+  queuedWrites++
+  writes=writes.then(async()=>{await cache(name,data)}).catch(()=>{}).finally(()=>{queuedWrites--})
+ }
  return result
 }
 self.onmessage=async ({data:{id,key,entry,token}}:MessageEvent<{id:string,key:string,entry:Entry,token:number}>)=>{

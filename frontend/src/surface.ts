@@ -1,5 +1,5 @@
-import {clamp} from './map.ts'
-import type {Atlas} from './map.ts'
+import {clamp,project,roadWidth} from './map.ts'
+import type {Atlas,Segment} from './map.ts'
 
 // One periodic depression field for the tyres and the material. Samples are
 // 25 cm apart. The texture origin stays fixed when the renderer recentres.
@@ -41,30 +41,67 @@ export function traction(off:boolean,dirt:boolean,use:string,wet:number,pool:num
  return {grip,drag}
 }
 
+export type TyrePatch={
+ height:number
+ centre:number
+ grade:number
+ bank:number
+ bump:number
+ pool:number
+ front:number
+ rear:number
+ halfTrack:number
+ wheels:[number,number,number,number]
+ frontGrip?:number
+ rearGrip?:number
+}
+export function wheelRoadContact(road:Segment,p:{x:number,z:number,a:number},wheelbase:number,halfTrack:number,front=wheelbase*.48){
+ const sn=Math.sin(p.a),cs=Math.cos(p.a)
+ const coverage=(axle:number)=>{
+  let share=0
+  for(const side of [-halfTrack,halfTrack]){
+   const hit=project(road,p.x+axle*sn+side*cs,p.z-axle*cs+side*sn)
+   const edge=hit.d-roadWidth(road.road,road.index,hit.t/road.length)*.5
+   share+=clamp(.5-edge/.6,0,1)
+  }
+  return share*.5
+ }
+ return {front:coverage(front),rear:coverage(front-wheelbase)}
+}
 // Sample the actual travelled level under each wheel, including on flyovers.
 // Use the same periodic surface depression field as the asphalt shader.
-export function wheelContact(map:Atlas,p:{x:number,y:number,z:number,a:number},rain:number,dirt:boolean){
+export function wheelContact(map:Pick<Atlas,'surface'>,p:{x:number,y:number,z:number,a:number},rain:number,dirt:boolean,wheelbase=2.69,halfTrack=.81,front=wheelbase*.48):TyrePatch{
  const sn=Math.sin(p.a),cs=Math.cos(p.a)
- let water=0,bank=0,rise=0,h=0
- for(const axle of [-1,1])for(const side of [-1,1]){
-  const x=p.x+1.345*axle*sn+.81*side*cs,z=p.z-1.345*axle*cs+.81*side*sn
-  const depth=map.surface(x,z,p.y)-p.y
-  const roughness=(dirt?.021:.0035)*(Math.sin(x*5.6+z*8.2)+Math.sin(x*13.7-z*7.2))
-  const y=clamp(depth,-.32,.32)+roughness
-  h+=y;bank+=side*y;rise+=axle*y
+ const rear=wheelbase-front,centre=map.surface(p.x,p.z,p.y)
+ const wheels:TyrePatch['wheels']=[0,0,0,0]
+ let water=0,i=0
+ // Keep sub-wheel noise broad enough to be resolved at motorway speeds.
+ // Wheelbase spans the mapped grade itself and cannot lift a car to an
+ // adjacent deck above it.
+ for(const axle of [front,-rear])for(const side of [-halfTrack,halfTrack]){
+  const x=p.x+axle*sn+side*cs,z=p.z-axle*cs+side*sn
+  const surface=map.surface(x,z,p.y)
+  const roughness=(dirt?.022:.004)*(Math.sin(x*1.45+z*.78)+.4*Math.sin(x*4.6-z*3.2))
+  wheels[i++]=centre+clamp(surface-centre,-2.5,2.5)+roughness
   if(rain)water+=standingWater(x,z,rain)
  }
- const slope=Math.hypot(rise/5.38,bank/3.24)
+ const [fl,fr,rl,rr]=wheels
+ const fore=(fl+fr)*.5,aft=(rl+rr)*.5
+ const height=(fore*rear+aft*front)/wheelbase
+ const grade=clamp((fore-aft)/wheelbase,-.90,.90)
+ const cross=clamp((fr-fl+rr-rl)/(4*halfTrack),-.90,.90)
+ const slope=Math.hypot(grade,cross)
  const drain=clamp((slope-.018)/.078,0,1)
- return {bank:Math.atan(bank/3.24),grade:rise/5.38,bump:h*.25,pool:water*.25*(1-.88*drain*drain*(3-2*drain))}
+ return {height,centre,bank:Math.atan(cross),grade,bump:height-centre,front,rear,halfTrack,wheels,
+  pool:water*.25*(1-.88*drain*drain*(3-2*drain))}
 }
 
-export function slipstream(p:{x:number,z:number,a:number,speed:number},cars:{id:string,x:number,z:number,a:number,velocity:number}[]){
+export function slipstream(p:{x:number,z:number,a:number,speed:number,y?:number},cars:{id:string,x:number,z:number,a:number,velocity:number,y?:number}[]){
  if(p.speed<10)return 0
  let strength=0
  const sn=Math.sin(p.a),cs=Math.cos(p.a)
  for(const c of cars){
-  if(c.velocity<6||Math.cos(p.a-c.a)<.93)continue
+  if(c.velocity<6||Math.cos(p.a-c.a)<.93||p.y!==undefined&&c.y!==undefined&&Math.abs(p.y-c.y)>2.2)continue
   const dx=c.x-p.x,dz=c.z-p.z,d=sn*dx-cs*dz
   if(d<3||d>48)continue
   const alignment=Math.max(0,1-Math.abs(dx*cs+dz*sn)/(1.6+d*.055))

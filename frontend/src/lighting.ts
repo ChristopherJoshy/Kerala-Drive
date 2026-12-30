@@ -1,11 +1,35 @@
 import * as T from 'three/webgpu'
-import {uniform,mix,normalWorldGeometry} from 'three/tsl'
+import {uniform,mix,normalWorldGeometry,pmremTexture} from 'three/tsl'
+
+export function savedQuality(value:string|null){
+ if(value==='Eco')return 'Fast'
+ if(value==='Temporal')return 'FSR 1'
+ return value==='Fast'||value==='Native'||value==='FSR 1'?value:'Auto'
+}
+
+export function lightingBudget(mode:string,constrained:boolean){
+ const low=mode==='Fast'||mode==='Auto'&&constrained
+ const adaptive=low||mode==='Auto'
+ return {low,adaptive,samples:low?0:4,shadowSize:low?1024:adaptive?1536:2048,
+  mirrorScale:low?.25:adaptive?.5:.625,shaftScale:low?0:adaptive?.20:.32}
+}
+
+// Apply the changing incident light to the linear probe before the BRDF
+// integrates each roughness level, including the vehicle's clear coat.
+const tint=uniform(new T.Vector3(1,1,1))
+export function environment(hdr:T.DataTexture){
+ return pmremTexture(hdr).mul(tint)
+}
+export function skyTint(day:number,warm:number,rain:number){
+ const amber=warm*(1-rain),blue=(1-day)*.44+rain*.23
+ tint.value.set(1+.35*amber-blue,1-.11*amber-.32*blue,1-.46*amber+.39*blue)
+}
 
 // Diffuse irradiance of the panorama, integrated once for each pole. The
 // cosine weights include the solid angle of an equirectangular pixel.
 // Rough leaves and distant slopes need no per-fragment cube-map lookup.
 const sky=uniform(new T.Vector3()),ground=uniform(new T.Vector3())
-export const roughSky=mix(ground,sky,normalWorldGeometry.y.mul(.5).add(.5))
+export const roughSky=mix(ground,sky,normalWorldGeometry.y.mul(.5).add(.5)).mul(tint)
 export function prepareSky(hdr:T.DataTexture,low:boolean){
  const {width,height,data}=hdr.image
  if(!data||hdr.type!==T.HalfFloatType)throw Error('Expected decoded half-float sky')

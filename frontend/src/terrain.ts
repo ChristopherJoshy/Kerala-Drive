@@ -23,14 +23,16 @@ function landscape(map:Atlas,x:number,z:number,step:number):Sample{
  // Keep the river bed below the same surveyed pools on both meshes.
  if(step===16){
   const level=map.waterSurface(x,z,step)
-  if(level!==undefined)return {y:Math.min(h-.28,level-2.4),tint:new Color(0x356769)}
+  if(level!==undefined)return {y:Math.min(h-.28,level-(map.waterArea(x,z)?2.4:.42)),tint:new Color(0x356769)}
  }
  const forest=code===10,water=code===80
  if((water&&h<4)||(!code&&map.coastDistance(x,z)<0))
   return {y:-3.5,tint:new Color(0x1d5250)}
  const pixel=map.satellite?.sample(x,z,step>=64)
- const shade=forest?0x274829:water?0x356769:code===40?0x799237:code===50?0x796e61:
-  code===60?0xa19573:h>650?0x445a34:0x526435
+ // Distinct pigments for the deeper, blue-green shola canopy, open
+ // slopes and sunlit cultivated terraces. Retain the surveyed variation.
+ const shade=forest?0x246452:water?0x316e87:code===40?0x98b83b:code===50?0xb9a18f:
+  code===60?0xbda173:h>650?0x5f9849:0x739742
  // Sample the underlying raster at a fixed scale so crags keep their light
  // and dark faces when the mesh resolution changes. Test the horizon along
  // the horizontal direction of the sun to shade sheltered valleys.
@@ -38,11 +40,11 @@ function landscape(map:Atlas,x:number,z:number,step:number):Sample{
  const horizon=Math.max((map.height(x-115,z-88)-h)/145,(map.height(x-350,z-268)-h)/441)
  const exposure=clamp(.95+lightSlope*.66-Math.max(0,horizon-.24)*.83,.37,1.42)
  const tint=new Color(shade)
- if(pixel&&!water)tint.lerp(new Color(pixel.r,pixel.g,pixel.b),.77)
+ if(pixel&&!water)tint.lerp(new Color(pixel.r,pixel.g,pixel.b),code===50?.68:.43)
  tint.multiplyScalar(exposure)
- // No artificial ridges across low-lying polders, beaches or estuaries.
- const crown=forest?7*clamp(((pixel?.ndvi??.7)-.24)/.48,0,1)*clamp((h-4)/22,0,1):0
- return {y:h-.28+crown-(water?1:0),tint}
+ // Forest colour belongs on the ground, crown height belongs to trees.
+ // Mixing treetops into the parent grid raises the ground over distant roads.
+ return {y:h-.28-(water?1:0),tint}
 }
 
 // Interpolate the same diagonal as the index buffer. Bilinear interpolation
@@ -80,21 +82,25 @@ export function terrainSample(map:Atlas,x:number,z:number,step:number){
   y=Math.min(y,mid-clearance+Math.max(0,edge-2.45)*.33)
  }
  const level=map.waterSurface(x,z,step),wet=level!==undefined,use=map.landuse(x,z)
- if(wet)y=Math.min(y,level-2.4)
+ // A 2 m stream should not punch a lake-sized hole in a 4 m terrain
+ // cell. The local gravel banks close the space under narrow channels.
+ if(wet)y=Math.min(y,level-(map.waterArea(x,z)?2.4:.42))
  const rice=!wet&&edge>1.2&&paddy(use,bed)
  const tea=use==='t'
  const pixel=map.satellite?.sample(x,z)
  const hardscape=use==='yard'||use==='u'&&(map.coverCode(x,z)===50||map.blocked(x,z))&&(pixel?.ndvi??0)<.45
- const color=use==='e'?0xc6aa77:hardscape?0x77726a:rice?0x819c2e:tea?0x557532:use==='f'?0x37562c:bed>550?0x526531:0x667835
- const tint=new Color(edge<1&&!bridge?0x8e6039:color)
- if(pixel&&edge>1&&!wet&&!hardscape)tint.lerp(new Color(pixel.r,pixel.g,pixel.b),rice||tea?.24:.44)
+ const color=use==='e'?0xebc791:hardscape?0x98918e:rice?0xa6c93a:tea?0x67a537:use==='f'?0x38744a:bed>550?0x78a346:0x8caa48
+ const tint=new Color(edge<1&&!bridge?0xbc7045:color)
+ if(pixel&&edge>1&&!wet&&!hardscape)tint.lerp(new Color(pixel.r,pixel.g,pixel.b),rice||tea?.18:.34)
  if(tea&&edge>2)tint.multiplyScalar(.8+.24*Math.cos(bed*1.28+Math.sin(z/16)))
  if(rice&&edge>2){
   const row=Math.floor((x+z*.24)/43+.5),col=Math.floor((z-x*.24)/68+.5)
-  tint.multiplyScalar(.89+.21*Math.sin(row*95.4+col*42.1))
+  const maturity=.5+.5*Math.sin(row*95.4+col*42.1)
+  tint.lerp(new Color(0xe9bd4e),maturity**3*.74)
+  tint.multiplyScalar(.8+.23*maturity)
   y-=.15
  }
  // Border vertices must be identical whichever neighbouring tile loads first.
- tint.multiplyScalar(.78+Math.cos(z*.043)*Math.sin(x*.052)*.14+.04*Math.sin(x*13+z*17))
+ tint.multiplyScalar(.86+Math.cos(z*.043)*Math.sin(x*.052)*.15+.026*Math.sin(x*13+z*17))
  return {y,tint,crop:rice?1:0,paved:hardscape&&edge>1?1:0,sand:use==='e'?1:0}
 }

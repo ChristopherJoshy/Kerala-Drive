@@ -4,10 +4,67 @@ import {gunzipSync} from 'node:zlib'
 import {encodeChunk,finish} from '../encode.mjs'
 import {buildTerrain,buildTile} from '../src/worldGeometry.ts'
 import {decodeChunk} from '../src/decodeChunk.ts'
-import {Atlas,roadWidth} from '../src/map.ts'
+import {Atlas,roadWidth,roadOutline} from '../src/map.ts'
 import {lane} from '../src/traffic.ts'
 import {Barriers,contact} from '../src/contact.ts'
 import {nearby} from '../src/chunkFormat.ts'
+
+test('time-sliced normals match Three on a dense, sloping street mesh',()=>{
+ const map=new Atlas()
+ map.height=(x,z)=>3+x*.01-z*.02
+ map.coastDistance=()=>100
+ const streets=Array.from({length:3},(_,i)=>['r',14,1,'Main',103+i,[0,20+i*70,970,83+i*70]])
+ for(const road of streets)map.index(road)
+ const gravel=finish(buildTile(map,0,0,streets)).parts.get('gravel')
+ const normals=gravel.attributes.normal.array.slice()
+ assert.ok(gravel.attributes.position.count>8192)
+ gravel.computeVertexNormals()
+ assert.deepEqual(gravel.attributes.normal.array,normals)
+})
+
+test('2× streets share one taper between remote preview, paving, markings, physics and traffic',()=>{
+ const map=new Atlas()
+ map.height=()=>3
+ map.coastDistance=()=>100
+ const raw=[['r',7,1,'Main',11,[0,32,50,32,55,32,60,32]],['r',7,5,'Bridge',12,[60,32,160,32]],
+   ['r',1.8,8,'Path',13,[0,60,30,60]]]
+ map.carriageways.set(11,[8,2,1])
+ map.carriageways.set(12,[6,2,1])
+ const preview=map.tileFeatures('0_0',raw)
+ const streets=map.tileFeatures('0_0',raw,false)
+ assert.equal(raw[0][1],7)
+ assert.deepEqual(streets.map(r=>r[1]),[16,6,1.8])
+ for(const road of streets)map.index(road)
+ const [road,bridge]=streets
+ assert.deepEqual(road[5],raw[0][5])
+ assert.deepEqual(roadOutline(road),roadOutline(preview[0]))
+ assert.deepEqual(roadOutline(road).slice(0,8),[0,40,50,37,55,36,60,35])
+ assert.equal(map.road(25,32).edge,-6.5)
+ assert.equal(map.road(55,32).edge,-4)
+ assert.deepEqual(lane(road,4,1,5),lane(bridge,0,1,0))
+ const {position,uv,roadProfile}=finish(buildTile(map,0,0,[road])).parts.get('asphalt').attributes
+ for(let i=0;i<position.count;i++){
+  const x=position.getX(i),z=position.getZ(i)
+  const half=x<50?8-.06*x:5-.2*(x-50)
+  assert.ok(Math.abs(Math.abs(z-32)-half)<.00001)
+  assert.ok(Math.abs(roadProfile.getX(i)-half)<.00001)
+  assert.ok(Math.abs(uv.getX(i)*5-half-(z-32))<.00001)
+ }
+})
+
+test('a doubled street clips a usable unnamed home even when its original centre is at the edge',()=>{
+ const map=new Atlas()
+ map.height=()=>3
+ const [road]=map.tileFeatures('0_0',[['r',7,1,'Highway',19,[0,0,80,0]]])
+ const home=['b',4,[24,4,34,4,34,15,24,15],'house']
+ map.index(road);map.index(home)
+ assert.equal(map.clearOfRoad(home),false)
+ map.fitFrontage(home)
+ assert.ok(map.clearOfRoad(home))
+ assert.equal(map.blocked(29,8),false)
+ assert.equal(map.blocked(29,13),true)
+ assert.equal(Math.max(...home[2].filter((_,i)=>i%2)),15)
+})
 
 test('shallow bridge approaches stay drivable above solid piers in the baked map',async()=>{
  const map=new Atlas()

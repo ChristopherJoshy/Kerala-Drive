@@ -68,6 +68,21 @@ def sample(browser, renderer, mode, width, height, wet):
             return configure.call(this,options)
         }
     }""")
+    # Report internal pixel counts alongside the native canvas. The HUD
+    # and canvas stay full size even when Auto changes the scene buffer.
+    page.add_init_script("""window.__THREE_DEVTOOLS__=new EventTarget()
+    window.sceneSizes=[]
+    __THREE_DEVTOOLS__.addEventListener('observe',event=>{
+        const scene=event.detail
+        if(!scene.isScene)return
+        const before=scene.onBeforeRender
+        scene.onBeforeRender=function(renderer,...args){
+            before.call(this,renderer,...args)
+            const target=renderer.getRenderTarget()
+            if(target?.texture?.name==='output' && sceneSizes.at(-1)?.[0]!==target.width)
+                sceneSizes.push([target.width,target.height])
+        }
+    })""")
     start = time.monotonic()
     page.goto(url + "?renderer=" + renderer, wait_until="domcontentloaded", timeout=90000)
     page.locator("#loading").wait_for(state="hidden", timeout=300000)
@@ -84,23 +99,26 @@ def sample(browser, renderer, mode, width, height, wet):
         const a=driveGPU.adapterInfo
         return ['WebGPU',[a.vendor,a.architecture,a.description].join(' ').trim()]
     }""")
-    page.wait_for_timeout(1200)
+    # Desktop runs include a warm-up long enough for two Auto adjustments.
+    page.wait_for_timeout(5800 if args.desktop else 1200)
+    page.evaluate("sceneSizes=sceneSizes.slice(-1)")
     page.keyboard.down("w")
-    timings, elapsed, size = page.evaluate("""async()=>{
+    timings, elapsed, size, sizes = page.evaluate("""async duration=>{
         const tick=()=>new Promise(requestAnimationFrame)
         const canvas=document.querySelector('#world')
         let last=await tick(), start=last, a=[], wall=performance.now()
-        while(last-start<2400){const t=await tick();a.push(t-last);last=t}
+        while(last-start<duration){const t=await tick();a.push(t-last);last=t}
         // Drain queued GPU work once, outside the individual frame timings.
         if(window.driveGPU)await driveGPU.queue.onSubmittedWorkDone()
         else canvas.getContext('webgl2').finish()
-        return [a,performance.now()-wall,[canvas.width,canvas.height]]
-    }""")
+        return [a,performance.now()-wall,[canvas.width,canvas.height],sceneSizes]
+    }""", 5000 if args.desktop else 2400)
     page.keyboard.up("w")
     speed = int(page.locator("#speed").inner_text())
     tag='sunset' if args.sunset else 'perf'
-    page.screenshot(path=str(output / f"{tag}-{renderer}-{mode}.jpg"), quality=88)
-    print(json.dumps(dict(gpu=gpu, mode=mode, viewport=[width, height], canvas=size, rain=wet,
+    suffix = '-rain' if wet else ''
+    page.screenshot(path=str(output / f"{tag}-{renderer}-{mode}{suffix}.jpg"), quality=88)
+    print(json.dumps(dict(gpu=gpu, mode=mode, viewport=[width, height], canvas=size, scene=sizes, rain=wet,
                           uncapped=args.uncapped, drained_fps=round(1000*len(timings)/elapsed, 1),
                           road=page.locator("#road").inner_text(), kmh=speed,
                           startup=startup, fps=round(1000*len(timings)/sum(timings), 1),
@@ -119,7 +137,7 @@ with sync_playwright() as pw:
                ("webgl", "Auto", 1280, 720, True),
                ("webgl", "Fast", 844, 390, False)]
     if args.desktop:
-        configs = [("webgpu", mode, 1920, 1080, False) for mode in ("120 Hz", "Fast")]
+        configs = [("webgpu", mode, 1920, 1080, wet) for mode in ("Auto", "Fast") for wet in (False, True)]
     if args.sunset:
         configs = [(renderer, "Auto", 1280, 720, False) for renderer in ("webgpu", "webgl")]
     for config in configs:

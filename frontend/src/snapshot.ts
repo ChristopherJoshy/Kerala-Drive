@@ -1,4 +1,8 @@
-const models=['gt','time','coast','walk','bus','taxi','van','suv','sedan','truck']
+const models=['gt','time','coast','walk','bus','taxi','van','suv','sedan','truck',
+ 'sundown','lagoon','kaveri','monsoon','scarlet','pepper','coconut','backwater','neelam','firefly',
+ 'thumba','ponmudi','periyar','anila','kadal','nilgiri']
+const rollingModels=new Set(['gt',...models.slice(10)])
+export const animatedWheels=(model:string)=>rollingModels.has(model)
 export type Peer={id:string,x:number,z:number,a:number,model:string,y?:number,speed?:number,pitch?:number,roll?:number,steer?:number,spin?:number,yaw?:number,age?:number}
 
 export function snapshot(bytes:ArrayBuffer){
@@ -40,7 +44,7 @@ export function interpolate(out:Peer,a:Peer,b:Peer,t:number,dt:number){
   const spin=a.spin??0,turn=(b.spin??0)-spin
   out.spin=spin+Math.atan2(Math.sin(turn),Math.cos(turn))*t
  }
- if(b.model==='gt'){
+ if(animatedWheels(b.model)){
   out.steer=(a.steer??0)*u+(b.steer??0)*t
   // Recover complete turns between packets, including at highway speed.
   const spin=a.spin??0,delta=(b.spin??0)-spin
@@ -92,7 +96,7 @@ export class MotionTrack{
     out.x+=(b.p.x-a.p.x)*t;out.z+=(b.p.z-a.p.z)*t
     out.y=(b.p.y??0)+((b.p.y??0)-(a.p.y??0))*t
     out.a+=(b.p.yaw??0)*duration*t*.001
-    if(out.model==='gt')out.spin=(out.spin??0)+(out.speed??0)*duration*t*.001/.358
+    if(animatedWheels(out.model))out.spin=(out.spin??0)+(out.speed??0)*duration*t*.001/.358
    }
   }
   if(this.predicted&&!predicted&&b&&at-dt>=a.stamp&&dt<100){

@@ -2,12 +2,65 @@ package main
 
 import (
 	"encoding/base64"
+	"iter"
 	"math"
 	"time"
 )
 
-const voiceRange = 1000.0
+const voiceRange = 30.0
 const textRange = 25.0
+
+type voicePosition struct {
+	cell       [2]int
+	registered bool
+}
+
+func voiceCell(x, z float64) [2]int {
+	return [2]int{int(math.Floor(x / voiceRange)), int(math.Floor(z / voiceRange))}
+}
+
+func (w *world) removeVoicePosition(c *client) {
+	if !c.voicePosition.registered {
+		return
+	}
+	cell := c.voicePosition.cell
+	delete(w.voiceGrid[cell], c)
+	if len(w.voiceGrid[cell]) == 0 {
+		delete(w.voiceGrid, cell)
+	}
+	c.voicePosition.registered = false
+}
+
+func (w *world) updateVoicePosition(c *client, x, z float64) {
+	cell := voiceCell(x, z)
+	if c.voicePosition.registered && c.voicePosition.cell == cell {
+		return
+	}
+	w.removeVoicePosition(c)
+	if w.voiceGrid == nil {
+		w.voiceGrid = make(map[[2]int]map[*client]struct{})
+	}
+	if w.voiceGrid[cell] == nil {
+		w.voiceGrid[cell] = make(map[*client]struct{})
+	}
+	w.voiceGrid[cell][c] = struct{}{}
+	c.voicePosition = voicePosition{cell, true}
+}
+
+func (w *world) conversationNeighbors(c *client) iter.Seq[*client] {
+	cell := voiceCell(c.X, c.Z)
+	return func(yield func(*client) bool) {
+		for x := cell[0] - 1; x <= cell[0]+1; x++ {
+			for z := cell[1] - 1; z <= cell[1]+1; z++ {
+				for e := range w.voiceGrid[[2]int{x, z}] {
+					if e != c && e.active && e.ready && e.conn != nil && !yield(e) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
 
 func voiceDistanceSq(a, b *client) float64 {
 	y := a.Y - b.Y
@@ -44,8 +97,8 @@ func (w *world) relayConversation(speaker *client, m message, now time.Time) {
 		speaker.lastText = now
 	}
 	packet := conversation{Type: m.Type, ID: speaker.ID, Name: speaker.Name, Data: m.Data}
-	for _, listener := range w.members {
-		if listener == speaker || !listener.active || !listener.ready || listener.conn == nil || listener.muted[speaker.ID] {
+	for listener := range w.conversationNeighbors(speaker) {
+		if listener.muted[speaker.ID] {
 			continue
 		}
 		radius, distance := textRange, dist(speaker, listener)

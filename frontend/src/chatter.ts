@@ -23,6 +23,7 @@ export class Chatter{
  private next=3
  private last=''
  private current?:SpeechSynthesisUtterance
+ private gain=1
  private enabled=localStorage.getItem('chatter')!=='off'
  get active(){return this.enabled}
  set active(value:boolean){
@@ -33,8 +34,12 @@ export class Chatter{
  stop(){
   if(this.current){speechSynthesis.cancel();this.current=undefined}
  }
+ volume(gain:number){
+  this.gain=gain
+  if(gain===0)this.stop()
+ }
  hear(t:number,person:{distance:number,seed:number}|undefined,walking:boolean,speed:number,place:ReturnType<typeof topic>){
-  if(!this.enabled||!person||t<this.next||speed>13||this.current||!window.speechSynthesis)return
+  if(!this.enabled||this.gain===0||!person||t<this.next||speed>13||this.current||!window.speechSynthesis)return
   const reach=walking?24:15
   if(person.distance>=reach)return
   this.next=t+2
@@ -52,7 +57,7 @@ export class Chatter{
   line.voice=voice;line.lang=voice.lang
   line.pitch=.91+(person.seed%11)*.017+Math.random()*.04
   line.rate=.94+Math.random()*.13
-  line.volume=(walking?.52:.34)*(1-person.distance/reach)
+  line.volume=Math.min(1,this.gain*(walking?.52:.34)*(1-person.distance/reach))
   line.onend=line.onerror=()=>{if(this.current===line)this.current=undefined}
   this.last=text;this.current=line
   this.next=t+13+Math.random()*17

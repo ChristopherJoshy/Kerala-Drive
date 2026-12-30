@@ -35,7 +35,7 @@ with sync_playwright() as playwright:
     assert any(c["name"] == "kerala_driver" and c["value"] == "Test%20Pilot" and c["expires"] > 0
                for c in page.context.cookies())
     page.reload()
-    page.locator("#loading").wait_for(state="hidden", timeout=60000)
+    page.locator("#loading:visible, #transferStatus:visible").wait_for(state="hidden", timeout=60000)
     assert not page.locator("#identity").is_visible()
     page.wait_for_function("window.position!==undefined")
     # Use an independent local client to check received frames, not just UI state.
@@ -50,7 +50,7 @@ with sync_playwright() as playwright:
                 if(m.type==='welcome'){
                     window.peerID=m.id
                     const a=position.a
-                    window.other={...position,x:position.x+12*Math.sin(a),z:position.z-12*Math.cos(a)}
+                    window.other={...position,model:'gt',x:position.x+12*Math.sin(a),z:position.z-12*Math.cos(a)}
                     peer.send(JSON.stringify(other))
                     resolve()
                 }
@@ -65,18 +65,29 @@ with sync_playwright() as playwright:
     page.wait_for_selector(".nameplate:not(.speaking)")
     page.screenshot(path=output / "touch-driver.jpg", quality=90)
     for model in ("coast", "time", "gt"):
-        if model != "gt":
-            with page.expect_response(origin + "/" + model + "-lod.glb") as asset:
-                page.evaluate("model=>peer.send(JSON.stringify({...other,model}))", model)
-            assert asset.value.ok
-        else:
-            page.evaluate("peer.send(JSON.stringify(other))")
+        # Legacy wire aliases now use the procedural fleet, including at low detail.
+        page.evaluate("model=>peer.send(JSON.stringify({...other,model}))", model)
         page.wait_for_timeout(350)
         tag.wait_for(state="visible")
         page.screenshot(path=output / ("touch-driver-" + model + ".jpg"), quality=90)
     assert not page.evaluate("performance.getEntriesByType('resource').some(r=>/\\/(coast|time|gt)\\.glb$/.test(r.name))")
+    tag.tap()
+    assert page.locator("#locality").inner_text() == "HillDriver"
+    assert page.locator("#waypoint").inner_text().lower() == "track driver"
+    page.locator("#waypoint").tap()
+    page.wait_for_selector(".nameplate.tracking")
+    page.locator("#guide").wait_for()
+    assert "HillDriver" in page.locator("#landmark").text_content()
+    page.evaluate("peer.send(JSON.stringify({...other,x:other.x+55}))")
+    page.wait_for_function("parseInt(document.querySelector('#guide span').textContent)>35")
+    page.evaluate("peer.send(JSON.stringify(other))")
+    page.wait_for_function("parseInt(document.querySelector('#guide span').textContent)<18")
     page.locator("#map").tap()
-    page.wait_for_timeout(1500)
+    page.locator("#findDriver").tap()
+    page.locator("#results button", has_text="HillDriver").tap()
+    page.locator("#unfollow").tap()
+    page.locator("#guide").wait_for(state="hidden")
+    page.locator("#map").tap()
     page.locator("#search").fill("HillDriver")
     page.get_by_role("button", name="HillDriver · Online driver").tap()
     page.screenshot(path=output / "touch-drivers-map.jpg", quality=90)
@@ -154,7 +165,7 @@ with sync_playwright() as playwright:
     assert "Baburaj V" in page.locator("#photo").inner_text()
     page.screenshot(path=output / "touch-map.jpg", quality=92)
     page.locator("#travel").tap()
-    page.locator("#loading").wait_for(state="hidden", timeout=50000)
+    page.locator("#loading:visible, #transferStatus:visible").wait_for(state="hidden", timeout=50000)
     page.wait_for_function("document.querySelector('#landmark').textContent.includes('St. Thomas')")
     page.screenshot(path=output / "touch-pala.jpg", quality=92)
     browser.close()

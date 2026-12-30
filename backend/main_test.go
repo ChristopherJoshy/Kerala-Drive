@@ -67,7 +67,7 @@ func TestMotionSnapshot(t *testing.T) {
 
 func makeWorld() *world { return &world{members: make(map[string]*client)} }
 func add(w *world, now time.Time) *client {
-	c := w.join(new(websocket.Conn), "", "Driver", now)
+	c := w.join(new(websocket.Conn), "", "Driver", now, false, "")
 	<-c.out
 	return c
 }
@@ -82,7 +82,7 @@ func TestCapacityQueueAndReconnect(t *testing.T) {
 			defer wg.Done()
 			w.Lock()
 			defer w.Unlock()
-			w.join(new(websocket.Conn), "", "Driver", now)
+			w.join(new(websocket.Conn), "", "Driver", now, false, "")
 		}()
 	}
 	wg.Wait()
@@ -103,7 +103,7 @@ func TestCapacityQueueAndReconnect(t *testing.T) {
 	if first.active {
 		t.Fatal("reassigned a held place")
 	}
-	back := w.join(new(websocket.Conn), active.token, "Driver", now.Add(119*time.Second))
+	back := w.join(new(websocket.Conn), active.token, "Driver", now.Add(119*time.Second), false, "")
 	if back != active || w.used != capacity || back.ready {
 		t.Fatal("reconnect lost identity or retained pose")
 	}
@@ -202,8 +202,8 @@ func TestProximityAndMute(t *testing.T) {
 	for _, p := range []*client{a, b, c} {
 		w.receive(p, message{Type: "move", State: State{Model: "gt"}})
 	}
-	b.X = 500
-	c.X = 1000
+	w.receive(b, message{Type: "move", State: State{X: 15, Model: "gt"}})
+	w.receive(c, message{Type: "move", State: State{X: 30, Model: "gt"}})
 	w.receive(a, message{Type: "voice", Data: "invalid@@"})
 	if len(b.out) > 0 {
 		t.Fatal("invalid audio forwarded")
@@ -216,14 +216,14 @@ func TestProximityAndMute(t *testing.T) {
 	if err := json.Unmarshal(<-b.out, &voice); err != nil || voice.Gain != .5 {
 		t.Fatal("incorrect attenuation")
 	}
-	b.X = 12.5
-	c.X = 25
+	w.receive(b, message{Type: "move", State: State{X: 12.5, Model: "gt"}})
+	w.receive(c, message{Type: "move", State: State{X: 25, Model: "gt"}})
 	w.receive(a, message{Type: "say", Data: "Hello"})
 	if len(b.out) != 1 {
 		t.Fatal("continuous voice blocked text")
 	}
 	<-b.out
-	c.X = 1000
+	w.receive(c, message{Type: "move", State: State{X: 1000, Model: "gt"}})
 	w.receive(a, message{Type: "say", Data: "Flood"})
 	w.receive(a, message{Type: "voice", Data: "gICA"})
 	if len(b.out) != 0 {

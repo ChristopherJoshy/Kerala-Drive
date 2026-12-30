@@ -1,0 +1,33 @@
+.audio-mixer {
+ display: grid;
+ gap: .45rem;
+ min-width: 0;
+ margin: .75rem 0 1rem;
+ padding: .7rem .75rem;
+ border: 1px solid rgb(180 225 219 / 27%);
+ border-radius: .55rem;
+}
+.audio-mixer legend {
+ padding: 0 .3rem;
+ font-weight: 700;
+}
+.audio-mixer .audio-mixer-row {
+ display: grid;
+ grid-template-columns: minmax(6rem, .8fr) minmax(4rem, 1.2fr) 3.2rem;
+ align-items: center;
+ gap: .6rem;
+}
+.audio-mixer .audio-mixer-row label {
+ display: block;
+ margin: 0;
+ padding: 0;
+ min-width: 0;
+}
+.audio-mixer-row input {
+ width: 100%;
+ min-width: 0;
+}
+.audio-mixer-row output {
+ text-align: right;
+ font-variant-numeric: tabular-nums;
+}

@@ -21,7 +21,8 @@
     "@fontsource/manrope": "^6.0.0",
     "@fontsource/noto-sans-malayalam": "^6.0.0",
     "polygon-clipping": "^0.15.7",
-    "three": "^0.188.0"
+    "three": "^0.188.0",
+    "tinyqueue": "^3.0.0"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

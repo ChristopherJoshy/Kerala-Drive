@@ -1,201 +1,88 @@
-import type {Sound} from './audio'
-import {chooseExit,curveSpeed,departure,follow,lane,type Exit} from './traffic'
-import {driftAfterImpact,type TrafficBody} from './contact'
-import {autoRickshaw,livery} from './trafficModels'
-import {seat} from './people'
-import {DistantTraffic,trafficLights} from './distantTraffic'
-import {finishes,textureVehicle} from './materials'
+import type {Sound} from './audio.ts'
+import {chooseExit,curveSpeed,departure,evasiveBrake,follow,lane,planTrafficTrip,trafficCruise,trafficImpact,type Exit,type TrafficTrip} from './traffic.ts'
+import {driftAfterImpact,type TrafficBody} from './contact.ts'
+import {createPlayerVehicle,createPoliceVehicle,createTrafficVehicle,isTrafficKind,livery,trafficVariant} from './trafficModels.ts'
+import {DistantTraffic} from './distantTraffic.ts'
+import {fleetLights,flashPolice} from './vehicleSurfaces.ts'
+import {addInstruments,disposeInstruments,vehicleSpeed} from './vehicleInstruments.ts'
+import {selectedCar} from './vehicleCatalog.ts'
 import * as T from 'three/webgpu'
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
-import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
-import {type Mode,Driver} from './drive'
-import {signalPhase,project,clamp,type Road,type Point,dist} from './map'
-import {type Scenery} from './scenery'
-import {MotionTrack,type Peer} from './snapshot'
-import {worldClock} from './clock'
-import {download} from './downloads'
-const templates=new Map<string,T.Group>()
-const requests=new Map<string,Promise<void>>()
-const retryAt=new Map<string,number>()
-const loader=new GLTFLoader()
-const headlight=new T.MeshStandardMaterial({color:0xadb5bd,emissive:0xffefd2,roughness:.14,roughnessMap:finishes.glass.roughnessMap})
-const tail=new T.MeshStandardMaterial({color:0x791405,emissive:0xf32009,roughness:.16,roughnessMap:finishes.glass.roughnessMap})
-const glass=new T.SphereGeometry(1,10,6)
-const projectors=new Set<T.MeshStandardMaterial>()
-const auto=autoRickshaw()
-lights(auto,'auto',1.12,2.1)
-templates.set('auto',auto)
-export function vehicleLights(strength:number){
- trafficLights(strength)
- for(const projector of projectors)projector.emissiveIntensity=.14+strength*12
- headlight.emissiveIntensity=.28+strength*7
- tail.emissiveIntensity=.25+strength*2.9
-}
-function lights(group:T.Group,id:string,width:number,length:number){
- const bus=id==='bus'
- group.userData.nose=length*.5
- if(id==='gt')return
- const front=[-1,1].map(side=>glass.clone().scale(bus?.145:id==='auto'?.102:.163,.071,.093)
-  .translate(side*width*.35,bus?.69:id==='auto'?.79:.61,-length*.495))
- const back=[-1,1].map(side=>glass.clone().scale(.122,.079,.066)
-  .translate(side*width*.38,bus?.82:.72,id==='auto'?1.3:length*.499))
- group.add(new T.Mesh(mergeGeometries(front)!,headlight),new T.Mesh(mergeGeometries(back)!,tail))
-}
-export function loadModel(key:string){
- const id=key.replace('-lod','')
- const pending=requests.get(key)
- if(pending)return pending
- const job=download()
- requests.set(key,loader.loadAsync('/'+key+'.glb',job.progress).then(({scene})=>{
-  scene.rotation.y=id==='bus'?Math.PI/2:id==='coast'?-Math.PI/2:id==='gt'?0:Math.PI
-  const box=new T.Box3().setFromObject(scene)
-  const size=box.getSize(new T.Vector3())
-  const scale=id==='time'?100:id==='coast'?1.18:id==='bus'||id==='gt'?1:Math.min(1.36,4.25/size.z)
-  const center=box.getCenter(new T.Vector3())
-  scene.position.set(-center.x,-box.min.y,-center.z).multiplyScalar(scale)
-  scene.scale.multiplyScalar(scale)
-  const paint=new Map<T.Material,T.MeshPhysicalMaterial>()
-  let wheels:T.MeshStandardMaterial|undefined
-  scene.traverse(obj=>{
-   if(!(obj instanceof T.Mesh))return
-   let m=obj.material as T.MeshStandardMaterial
-   const wheel=m.name==='colormap'&&obj.name.startsWith('wheel')
-   if(wheel){
-    if(!wheels){
-     wheels=m.clone()
-     wheels.roughnessMap=null
-     wheels.roughness=.92;wheels.metalness=0
-    }
-    obj.material=m=wheels
-   }else if(m.name==='colormap'){
-    m.roughness=.39;m.metalness=.18
-   }
-   textureVehicle(obj.geometry,m,wheel)
-   if((id==='gt'&&m.name==='Body_Color')||m.name==='paint'||/body.?paint|car.?paint/i.test(m.name)){
-    let finish=paint.get(m)
-    if(!finish){
-     finish=new T.MeshPhysicalMaterial()
-     T.MeshStandardMaterial.prototype.copy.call(finish,m)
-     if(id==='gt')finish.color.set(0xa41307)
-     if(id==='bus')finish.color.set(0xa6160c)
-     finish.roughness=.29;finish.metalness=.39;finish.clearcoat=.74;finish.clearcoatRoughness=.16
-     finish.envMapIntensity=.94;paint.set(m,finish)
-    }
-    obj.material=finish
-   }
-   if(id==='gt'){
-    if(obj.name==='lights'){projectors.add(m);m.emissive.set(0xfff3dd)}
-    if(/Leather|Interior|Carpet|plastic|Carbon/.test(m.name)){m.metalness=.05;m.color.multiplyScalar(.22);m.roughness=.64}
-    if(m.name==='metal_chrome'){m.metalness=.92;m.roughness=.15}
-    if(m.name==='Tires'){m.roughness=.81;m.color.set(0x171a1c)}
+import type {Mode} from './drive.ts'
+import {signalPhase,project,clamp,laneOffset,roadWidth,type Road,type Point,dist} from './map.ts'
+import type {Scenery} from './scenery.ts'
+import {MotionTrack,type Peer} from './snapshot.ts'
+import {worldClock} from './clock.ts'
+import {poseHands} from './vehicleCockpit.ts'
+import {animateShifter} from './vehicleGearshift.ts'
 
-    if(obj.name==='body'&&!paint.has(m)){m.color.set(0xac1608);m.metalness=.42;m.roughness=.27}
-    if(obj.name==='glass'){m.color.set(0x243849);m.opacity=.5}if(obj.name==='lights_red'){m.emissive.set(0xe10400);m.emissiveIntensity=.6}
-    if(obj.name==='rim_fl'||obj.name.startsWith('rim_'))m.color.set(0x494947)
-   }
-   if(/^(glass|Glass_Windows)|:Window_Geo/.test(obj.name)){
-    m.color.set(0xaccce5);m.transparent=true;m.opacity=id==='gt'?.43:.17;m.depthWrite=false;m.roughness=.07
-   }
-   if(id==='bus'){
-    if(m.name==='glass'||m.name==='screen'){m.color.set(0x587586);m.transparent=true;m.opacity=.47;m.depthWrite=false;m.metalness=.23;m.roughness=.12}
-    if(m.name==='lamp'){m.emissive.set(0xffcb74);m.emissiveIntensity=1.35}
-    if(m.name==='band')m.color.set(0xffebad)
-   }
-   obj.castShadow=!m.transparent&&(!['gt','time'].includes(id)||/body|rim|tire|chassis/i.test(obj.name));obj.receiveShadow=true
-  })
-  // The dashboard column is fixed in the parent. Only the rim, spokes
-  // and hub rotate around the imported steering shaft's local Y axis.
-  const steering=scene.getObjectByName('steering_wheel')
-  const column=steering?.getObjectByName('steering_column')
-  if(steering?.parent&&column)steering.parent.attach(column)
-  const group=new T.Group();group.add(scene)
-  lights(group,id,size.x*scale,size.z*scale)
-  const canvas=document.createElement('canvas');canvas.width=canvas.height=128
-  const ctx=canvas.getContext('2d')!
-  const shade=ctx.createRadialGradient(64,64,19,64,64,64)
-  shade.addColorStop(0,'#000e');shade.addColorStop(.68,'#000a');shade.addColorStop(1,'#0000')
-  ctx.fillStyle=shade;ctx.fillRect(0,0,128,128)
-  const shadow=new T.Mesh(new T.PlaneGeometry(size.x*scale*1.5,size.z*scale*1.42),new T.MeshBasicMaterial({map:new T.CanvasTexture(canvas),transparent:true,depthWrite:false}))
-  shadow.rotation.x=-Math.PI/2;shadow.position.y=.023;group.add(shadow)
-  templates.set(key,group)
- }).catch(error=>{
-  requests.delete(key)
-  retryAt.set(key,performance.now()+10000)
-  throw error
- }).finally(job.finish))
- return requests.get(key)!
-}
-// Never block a frame or attach a late download to a player who switched
-// cars. Only clone a ready template, and share downloads across the meet.
-function available(key:string){
- const body=templates.get(key)
- if(!body&&!requests.has(key)&&performance.now()>=(retryAt.get(key)??0)){
-  void loadModel(key).catch(()=>console.warn('Retrying vehicle download',key))
+const templates=new Map<string,T.Group>()
+export function animatePoliceLights(){flashPolice(worldClock.now())}
+export function vehicleLights(strength:number){fleetLights(strength);animatePoliceLights()}
+
+function template(id:string,far:boolean,variant=0,publicBus=false){
+ const key=JSON.stringify([id,far,variant,publicBus])
+ let asset=templates.get(key)
+ if(!asset){
+  asset=id==='police'?createPoliceVehicle(far,variant):isTrafficKind(id)?createTrafficVehicle(id,variant,far,publicBus):createPlayerVehicle(id,far)
+  if(asset)templates.set(key,asset)
  }
- return body
+ return asset
 }
-export function remoteModel(id:string,car:T.Group|undefined,distanceSq:number,low:boolean){
- if(id!=='gt'&&id!=='time'&&id!=='coast')return car??model(id)
- const near=!low&&distanceSq<(car?.userData.detail===id?14*14:11*11)
- const key=near&&available(id)?id:id+'-lod'
- if(car?.userData.detail===key)return car
- const template=available(key)
- if(!template)return car
- const body=template.clone()
- if(!car){
-  car=new T.Group()
-  car.add(new T.Group())
-  seat(car,id)
- }
- const mount=car.children[0]
- if(mount.children.length)removeModel(mount.children[0] as T.Group)
- mount.add(body)
- parts.delete(mount)
- car.userData.detail=key
- car.userData.nose=body.userData.nose
+
+export async function loadModel(key:string){
+ const far=key.endsWith('-lod'),id=far?key.slice(0,-4):key
+ if(!template(id,far))throw new Error('Unknown vehicle '+id)
+}
+
+export async function playerModel(id:string,_low:boolean){
+ const asset=template(id,false)
+ if(!asset||!selectedCar(id))throw new Error('Unknown player vehicle '+id)
+ const car=asset.clone()
+ addInstruments(car)
  return car
 }
-// Keep the driver outside the LOD so switching cameras cannot duplicate
-// occupants. Both levels keep their original pivots and cast shadows.
-export async function playerModel(id:string,low:boolean){
- const key=low?id+'-lod':id
- const chase=!low&&id==='gt'
- await Promise.all([loadModel(key),chase&&loadModel(id+'-lod')])
- const full=templates.get(key)!.clone()
- const group=new T.Group()
- group.userData.nose=full.userData.nose
- if(chase){
-  const lod=new T.LOD()
-  lod.addLevel(full,0)
-  lod.addLevel(templates.get(id+'-lod')!.clone(),5.8,.12)
-  group.add(lod)
- }else group.add(full)
- seat(group,id)
- return group
+
+export function remoteModel(id:string,car:T.Group|undefined,distanceSq:number,low:boolean){
+ if(!selectedCar(id))return car??model(id)
+ const near=low?18:32,far=distanceSq>(near*(car?.userData.detail==='far'?1:1.18))**2
+ const detail=far?'far':'near'
+ if(car?.userData.detail===detail)return car
+ const source=template(id,far)
+ if(!source)return car
+ if(!car)car=new T.Group()
+ car.clear().add(source.clone())
+ car.userData={...source.userData,detail}
+ parts.delete(car)
+ return car
 }
-// Clones share their geometry and materials with the model templates.
+
 export function removeModel(group:T.Group){
+ disposeInstruments(group)
  group.removeFromParent()
- group.traverse(object=>object.dispose())
+ group.traverse(object=>{
+  if(object instanceof T.Mesh)brakeLights.get(object)?.dispose()
+  object.dispose()
+ })
 }
-export function model(id:string){
- const full=templates.get(id)?.clone()
- if(!full)return
- const far=templates.get(id+'-lod')?.clone()
- if(!far)return full
- far.traverse(c=>{c.castShadow=false})
- seat(full,id)
+
+export function model(id:string,variant=0,publicBus=false,destination=''){
+ if(id!=='police'&&!isTrafficKind(id))return
+ const near=template(id,false,variant,publicBus)!.clone()
+ const far=template(id,true,variant,publicBus)!.clone()
+ if(id==='bus')livery(near,publicBus,destination,variant)
  const group=new T.Group(),lod=new T.LOD()
- group.userData.nose=full.userData.nose
- lod.addLevel(full,0);lod.addLevel(far,id==='bus'?90:65,.16)
+ lod.autoUpdate=false
+ lod.addLevel(near,0);lod.addLevel(far,1)
+ far.visible=false
  group.add(lod)
+ group.userData={...near.userData}
  return group
 }
 export function setPose(g:T.Group,p:Point&{a:number,y?:number},land:Scenery){
  const {x,z,a}=p
  const dx=Math.sin(a),dz=-Math.cos(a),h=(x:number,z:number)=>land.atlas.surface(x,z,p.y)
  const y=p.y??h(x,z)
- g.position.set(x-land.origin.x,y+.04,z-land.origin.z)
+ g.position.set(x-land.origin.x,y+.006,z-land.origin.z)
  const pitch=Math.atan((h(x+dx*2,z+dz*2)-h(x-dx*2,z-dz*2))/4)
  g.rotation.set(pitch,-a,0,'YXZ')
 }
@@ -203,23 +90,34 @@ const vertical=new T.Vector3(0,1,0),axle=new T.Vector3(1,0,0)
 const turn=new T.Quaternion(),roll=new T.Quaternion()
 const rests=new WeakMap<T.Object3D,T.Quaternion>()
 const parts=new WeakMap<T.Object3D,ReturnType<typeof wheelParts>>()
+const handsByCar=new WeakMap<T.Group,T.Object3D|null>()
 function wheelParts(body:T.Object3D){
  const nodes=['fl','fr','rl','rr'].map(name=>body.getObjectByName('wheel_'+name))
- return {nodes,rim:body.getObjectByName('steering_wheel'),lamp:body.getObjectByName('lights_red') as T.Mesh}
+ return {nodes,heights:nodes.map(node=>node?.position.y??0),rim:body.getObjectByName('steering_wheel'),lamp:body.getObjectByName('lights_red') as T.Mesh}
 }
 function rest(obj:T.Object3D){
  let saved=rests.get(obj)
  if(!saved){saved=obj.quaternion.clone();rests.set(obj,saved)}
  return saved
 }
-export function wheels(car:T.Group,steer:number,spin:number,braking?:boolean){
+export function wheels(car:T.Group,steer:number,spin:number,braking?:boolean,speedMps?:number,gear?:number,dt=0,electric?:boolean,wheelTravel?:readonly number[]){
  const body=car.children[0]
+ if(!body)return
+ let hands=handsByCar.get(car)
+ if(hands===undefined){hands=car.getObjectByName('cockpit_hands')??null;handsByCar.set(car,hands)}
+ const shift=gear===undefined?undefined:animateShifter(car,gear,dt,speedMps??0,electric)
+ if(hands?.visible)poseHands(hands,steer,shift)
+ const {track,wheelbase,modelScale=1}=car.userData
  if(body instanceof T.LOD){
-  for(const {object} of body.levels)animateWheels(object,steer,spin,braking)
- }else animateWheels(body,steer,spin,braking)
+  for(const {object} of body.levels)animateWheels(object,steer,spin,track,wheelbase,braking,modelScale,wheelTravel)
+ }else animateWheels(body,steer,spin,track,wheelbase,braking,modelScale,wheelTravel)
+ if(speedMps!==undefined){
+  addInstruments(car)
+  vehicleSpeed(car,speedMps)
+ }
 }
-const brakeLight=tail.clone()
-function animateWheels(car:T.Object3D,steer:number,spin:number,braking?:boolean){
+const brakeLights=new WeakMap<T.Mesh,T.MeshStandardMaterial>()
+function animateWheels(car:T.Object3D,steer:number,spin:number,track=.84,wheelbase=2.65,braking?:boolean,scale=1,travel?:readonly number[]){
  let rig=parts.get(car)
  if(!rig){rig=wheelParts(car);parts.set(car,rig)}
  const tangent=Math.tan(steer)
@@ -227,9 +125,12 @@ function animateWheels(car:T.Object3D,steer:number,spin:number,braking?:boolean)
  for(let i=0;i<4;i++){
   const node=rig.nodes[i]
   if(!node)continue
+  // Driver samples the tyres front-left through rear-right in metres.
+  // Each rig has its own local rest height and the model root scales it.
+  node.position.y=rig.heights[i]+(travel?.[i]??0)/scale
   // Ackermann geometry. Spin in the steered frame, never around world X.
   const side=i%2?1:-1
-  const angle=i<2?Math.atan(tangent/(1-side*.84*tangent/2.65)):0
+  const angle=i<2?Math.atan(tangent/(1-side*track*tangent/wheelbase)):0
   const initial=rest(node)
   turn.setFromAxisAngle(vertical,-angle)
   node.quaternion.copy(turn).multiply(roll).multiply(initial)
@@ -241,16 +142,17 @@ function animateWheels(car:T.Object3D,steer:number,spin:number,braking?:boolean)
  }
  const lamp=rig.lamp
  if(lamp&&braking!==undefined){
-  // Only the local driver has a brake input. Isolate it from shared GLB materials.
-  if(lamp.material!==brakeLight){
-   brakeLight.copy(lamp.material as T.MeshStandardMaterial)
-   lamp.material=brakeLight
+  let brakeLight=brakeLights.get(lamp)
+  if(!brakeLight){
+   brakeLight=(lamp.material as T.MeshStandardMaterial).clone()
+   brakeLights.set(lamp,brakeLight);lamp.material=brakeLight
   }
   brakeLight.emissiveIntensity=braking?3:.5
  }
 }
-export type TrafficPose={id:string,kind:string,owner:string,x:number,y:number,z:number,a:number,v:number,road:number,dir:number,wait?:number,sign?:string,stamp:number,horn?:number}
-export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number,uid?:string,sent?:number,horn?:number,remote?:{motion:MotionTrack,pos:Peer}}
+export type TrafficPose={id:string,kind:string,owner:string,x:number,y:number,z:number,a:number,v:number,road:number,dir:number,wait?:number,sign?:string,stamp:number,horn?:number,goal?:[number,number]}
+export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number,uid?:string,sent?:number,horn?:number,remote?:{motion:MotionTrack,pos:Peer},
+ trip?:TrafficTrip,goal?:Point,planAfter?:number,tripCount?:number,bias?:number,passUntil?:number}
 export class Traffic {
  cars:NPC[]=[]
  distant=new DistantTraffic()
@@ -264,11 +166,14 @@ export class Traffic {
   const traffic=[]
   for(const c of this.cars){
    if(c.remote||!c.initialized)continue
-   c.uid??=self+'-'+(++this.serial).toString(16).padStart(8,'0')
+   // Preserve the same appearance on each client and across simulator handover.
+   const variant=c.vehicle.userData.variant as number
+   c.uid??=self+'-'+(4*++this.serial+variant).toString(16).padStart(8,'0')
    c.sent??=seq
    traffic.push({id:c.uid,kind:c.label==='KSRTC Fast Passenger'?'ksrtc':c.id,
     x:+c.x.toFixed(2),z:+c.z.toFixed(2),y:+(c.y??0).toFixed(2),a:+c.a.toFixed(4),v:+c.velocity.toFixed(2),
-    road:c.track[4],dir:c.dir,wait:+c.wait.toFixed(2),sign:c.vehicle.userData.destination,horn:c.horn})
+    road:c.track[4],dir:c.dir,wait:+c.wait.toFixed(2),sign:c.vehicle.userData.destination,horn:c.horn,
+    goal:c.goal?[c.goal.x,c.goal.z]:undefined})
   }
   return {type:'traffic',seq,traffic,retired:[...this.retired]}
  }
@@ -309,17 +214,18 @@ export class Traffic {
     if(p.owner===self)continue
     this.retired.delete(p.id)
    }
-   if(dist(p,player)>470)continue
+   if(dist(p,player)>(p.owner===self&&p.goal?1000:470))continue
    let c=this.cars.find(v=>v.uid===p.id)
    if(!c){
     const route=this.locate(p)
     if(!route)continue
     const state=p.kind==='ksrtc',id=(state?'bus':p.kind) as Mode
-    const vehicle=this.acquire(id)
+    const variant=parseInt(p.id.slice(-1),16)&3
+    const vehicle=this.acquire(id,variant,state,p.sign??'')
     if(!vehicle)continue
-    if(id==='bus')livery(vehicle,state,p.sign??'')
     const label=state?'KSRTC Fast Passenger':id==='bus'?'Private bus':id==='taxi'?'Town taxi':id==='auto'?'Auto-rickshaw':'Local lift'
-    c={...route,uid:p.id,vehicle,id,label,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,initialized:true,horn:p.horn}
+    c={...route,uid:p.id,vehicle,id,label,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,initialized:true,horn:p.horn,
+     goal:p.goal?{x:p.goal[0],z:p.goal[1]}:undefined}
     setPose(vehicle,c,this.land)
     this.scene.add(vehicle)
     this.cars.push(c)
@@ -328,12 +234,13 @@ export class Traffic {
     if(c.remote){
      const route=this.locate(p)
      if(!route)continue
-     Object.assign(c,route,{turn:undefined,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,remote:undefined})
+     Object.assign(c,route,{turn:undefined,trip:undefined,planAfter:undefined,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,remote:undefined})
     }
     c.sent=ack
    }else{
     if(p.horn&&c.horn!==p.horn)this.honk(c,player)
     c.horn=p.horn;c.wait=p.wait??0
+    c.goal=p.goal?{x:p.goal[0],z:p.goal[1]}:undefined
     const pose={id:p.id,model:c.id,x:p.x,y:p.y,z:p.z,a:p.a,speed:p.v}
     c.remote??={motion:new MotionTrack(),pos:{...pose}}
     c.remote.motion.push(pose,p.stamp)
@@ -345,18 +252,19 @@ export class Traffic {
   this.shared=false;this.retired.clear()
   for(const c of this.cars){c.uid=undefined;c.sent=undefined;c.remote=undefined}
  }
- constructor(private scene:T.Scene,private land:Scenery,private sound:Sound){
-  void this.distant.load(scene).catch(()=>console.warn('Using 3D traffic at all distances'))
+ private scene:T.Scene
+ private land:Scenery
+ private sound:Sound
+ constructor(scene:T.Scene,land:Scenery,sound:Sound){
+  this.scene=scene;this.land=land;this.sound=sound
  }
- private acquire(id:string){
-  const vehicle=this.parked.get(id)?.pop()??model(id)
+ private acquire(id:string,variant:number,publicBus=false,destination=''){
+  const vehicle=this.parked.get(id+variant)?.pop()??model(id,variant,publicBus,destination)
   if(vehicle)vehicle.visible=true
   return vehicle
  }
  get shaderSamples(){
-  // Representative material layouts, including the secondary UV channel
-  // on the shared vehicle colour atlas. Templates never belong to a car.
-  return ['van','bus','auto'].map(id=>templates.get(id)!)
+  return ['van','bus','auto'].map(id=>template(id,false)!.clone())
  }
  clear(){this.shared=false;this.retired.clear();for(const c of [...this.cars])this.remove(c)}
  populate(p:Point&{a:number,y?:number},initial=false){
@@ -365,9 +273,8 @@ export class Traffic {
    if(kind!=='Bus stand'||this.cars.length>=12)continue
    const bay=departure(atlas,x,z)
    if(!bay||dist(p,bay)<(initial?10:145)||this.cars.some(c=>c.track===bay.track||dist(c,bay)<20))continue
-   const vehicle=model('bus')!
    const state=/k\.?s\.?r\.?t\.?c/i.test(name+' '+aliases)
-   livery(vehicle,state,atlas.locality(x,z)?.[3]??'')
+   const vehicle=this.acquire('bus',trafficVariant(name),state,atlas.locality(x,z)?.[3]??'')!
    this.scene.add(vehicle)
    this.cars.push({...bay,vehicle,id:'bus',label:state?'KSRTC Fast Passenger':'Private bus',
     dir:1,velocity:0,wait:22})
@@ -389,8 +296,7 @@ export class Traffic {
      const pose=lane(s.road,at,heading,remaining)
      if(!initial&&dist(p,pose)<145||this.cars.some(c=>dist(c,pose)<38))break
      const id=s.road[1]>=6.4&&(/highway|state road/i.test(s.road[3])||s.road[1]>8)?'bus':'taxi'
-     const vehicle=this.acquire(id)!
-     if(id==='bus')livery(vehicle,true,atlas.locality(p.x,p.z)?.[3]??'')
+     const vehicle=this.acquire(id,trafficVariant(s.road[4]+at),id==='bus',atlas.locality(p.x,p.z)?.[3]??'')!
      this.scene.add(vehicle)
      this.cars.push({x:path[at],z:path[at+1],a:0,vehicle,id,label:id==='bus'?'KSRTC Fast Passenger':'Town taxi',track:s.road,at:dir===heading?at:q,dir,velocity:id==='bus'?7:8,wait:0,distance:dir===heading?remaining:len-remaining})
      break
@@ -415,20 +321,25 @@ export class Traffic {
     if(d<(initial?28:145)||d>290||this.cars.some(c=>Math.hypot(c.x-x,c.z-z)<38))continue
     const dir=track[2]&16||n%2===1?1:-1
     if(dir<0&&j===0)continue
-    const vehicle=this.acquire(id)
-    if(!vehicle)break
     const state=id==='bus'&&!this.cars.some(c=>c.label==='KSRTC Fast Passenger')
+    const vehicle=this.acquire(id,trafficVariant(track[4]+j+n),state,id==='bus'?atlas.locality(x,z)?.[3]??'':'')
+    if(!vehicle)break
     const label=id==='bus'?(state?'KSRTC Fast Passenger':'Private bus'):id==='taxi'?'Town taxi':id==='auto'?'Auto-rickshaw':'Local lift'
-    if(id==='bus')livery(vehicle,state,atlas.locality(x,z)?.[3]??'')
     this.cars.push({x,z,a:0,vehicle,id,label,track,at:j,dir,velocity:id==='bus'?7:10+n%3,wait:0,distance:0})
     this.scene.add(vehicle)
     break
    }
   }
  }
- update(dt:number,p:Point&{speed:number,a:number,y?:number},ride?:NPC,wet=0,peers:Peer[]=[],at=worldClock.now()){
+ update(dt:number,p:Point&{speed:number,a:number,y?:number,mode?:Mode},ride?:NPC,wet=0,peers:Peer[]=[],at=worldClock.now()){
+  let planBudget=dt>0
+  const atlas=this.land.atlas
   for(const c of [...this.cars]){
-   if(c!==ride&&dist(p,c)>450){this.remove(c);continue}
+   const playerRange=dist(p,c)
+   if(c!==ride&&playerRange>(c.remote||!c.goal?470:990)){
+    if(c.uid&&!c.remote)this.retired.add(c.uid)
+    this.remove(c);continue
+   }
    if(c.remote){
     const {motion,pos}=c.remote
     motion.sample(pos,at-65)
@@ -445,31 +356,48 @@ export class Traffic {
     this.remove(c);continue
    }
    const dx=path[q]-path[k],dz=path[q+1]-path[k+1],length=Math.hypot(dx,dz)||1
-   const heavy=c.id==='bus'||c.id==='truck',half=c.id==='bus'?6.1:c.id==='auto'?1.45:2.1
+   const bus=c.id==='bus',heavy=bus||c.id==='truck',half=c.vehicle.userData.nose as number
+   const halfWidth=(c.vehicle.userData.width as number)*.5
    const tx=dx/length,tz=dz/length,remaining=length-c.distance
-   if(!c.turn&&remaining<Math.max(24,c.velocity*2)){
+   if(planBudget&&!c.trip&&c.wait<=0&&at>=(c.planAfter??0)&&playerRange<850){
+    planBudget=false
+    const seed=c.track[4]+c.at+(c.tripCount??0)*3791
+    c.trip=planTrafficTrip(atlas,c.track,c.at,c.dir,heavy,seed,c.goal)
+    if(!c.trip&&c.goal&&playerRange<470){
+     c.goal=undefined
+     c.trip=planTrafficTrip(atlas,c.track,c.at,c.dir,heavy,seed)
+    }
+    if(c.trip){
+     c.goal=c.trip.goal
+     c.tripCount=(c.tripCount??0)+1
+     c.turn=c.trip.steps[0]
+    }else c.planAfter=at+1900
+   }
+   if(!c.trip&&!c.turn&&remaining<Math.max(24,c.velocity*2)){
     const waiting:Point[]=this.cars.filter(v=>v!==c&&v.velocity<2)
     if(c!==ride&&Math.abs(p.speed)<2)waiting.push(p)
     c.turn=chooseExit(this.land.atlas.at(path[q],path[q+1]).roads,path[q],path[q+1],tx,tz,heavy,waiting)
    }
-   let gap=Infinity,leader=0
-   const watch=(other:Point&{y?:number},heading:number,speed:number,extent:number)=>{
+   let gap=Infinity,leader=0,crossing=false
+   const watch=(other:Point&{y?:number},heading:number,speed:number,extent:number,width:number)=>{
     if(other.y!==undefined&&c.y!==undefined&&Math.abs(c.y-other.y)>2.8)return
     const sx=other.x-c.x,sz=other.z-c.z
     const range=sx*tx+sz*tz
-    if(range<0||range>62||Math.abs(sx*tz-sz*tx)>(heavy?2.55:2.1))return
+    const tangent=Math.sin(heading)*tx-Math.cos(heading)*tz
+    if(range<0||range>75||Math.abs(sx*tz-sz*tx)>halfWidth+width+.45)return
     const clearance=range-half-extent
     if(clearance<gap){
      gap=clearance
-     leader=Math.max(0,speed*(Math.sin(heading)*tx-Math.cos(heading)*tz))
+     leader=Math.max(0,speed*tangent)
+     crossing=Math.abs(tangent)<.66
     }
    }
-   if(c!==ride)watch(p,p.a,p.speed,2.2)
-   for(const other of peers)if(other.model==='gt'||other.model==='time'||other.model==='coast'||other.model==='walk')watch(other,other.a,other.speed??0,other.model==='walk'?.3:2.2)
+   if(c!==ride)watch(p,p.a,p.speed,p.mode==='walk'?.3:2.5,p.mode==='walk'?.32:1.1)
+   for(const other of peers)if(selectedCar(other.model)||other.model==='walk')watch(other,other.a,other.speed??0,other.model==='walk'?.3:2.5,other.model==='walk'?.32:1.1)
    const playerGap=gap
-   for(const v of this.cars)if(v!==c)watch(v,v.a,v.velocity,v.id==='bus'?6.1:2)
+   for(const v of this.cars)if(v!==c)watch(v,v.a,v.velocity,v.vehicle.userData.nose as number,(v.vehicle.userData.width as number)*.5)
    const vehicleGap=gap
-   for(const [x,z,kind] of this.land.atlas.at(c.x,c.z).stops){
+   for(const [x,z,kind] of atlas.at(c.x,c.z).stops){
     const along=(x-c.x)*tx+(z-c.z)*tz
     if(along<half||Math.abs((x-c.x)*tz-(z-c.z)*tx)>5.6)continue
     if(kind==='bus_stop'){
@@ -480,17 +408,34 @@ export class Traffic {
     if(toLine<gap){gap=toLine;leader=0}
    }
    if(c.cruise===undefined)c.cruise=.91+.17*Math.abs(Math.sin(c.track[4]+c.at))
-   const max=c.id==='auto'?10.5:heavy?14.8:19.5
-   const urban=c.track[2]&1?max:Math.min(10,max)
+   const urban=c.id==='auto'?12:trafficCruise(heavy,bus,!!(c.track[2]&1))
    const bend=c.turn?.turn??0
    const limit=bend>.3?Math.sqrt((heavy?12:23)/bend+4*Math.max(0,remaining-4)):Infinity
-   const deadEnd=!c.turn&&(q+c.dir*2<0||q+c.dir*2>=path.length)
-   if(deadEnd&&remaining<24){gap=Math.min(gap,remaining-half);leader=0}
+   const endOfTrip=c.trip?.steps.length===0
+   const deadEnd=!c.turn&&(endOfTrip||q+c.dir*2<0||q+c.dir*2>=path.length)
+   if(deadEnd&&remaining<34){gap=Math.min(gap,remaining-half);leader=0}
    const desired=Math.min(urban*c.cruise,curveSpeed(c.track,k,c.dir,c.distance,heavy),limit)*(1-.21*wet)
    // No horns at lights or boarding stops. Warn only on a closing gap
    // or after the driver has been blocked by an idling player.
    const impeded=c.wait<=0&&gap===vehicleGap&&gap<12
    c.blocked=impeded&&leader<1?(c.blocked??0)+dt:0
+   if(planBudget&&c.trip&&c.turn&&c.blocked>2.6&&remaining<28&&at>=(c.planAfter??0)){
+    planBudget=false
+    c.planAfter=at+2800
+    const alternative=planTrafficTrip(atlas,c.track,c.at,c.dir,heavy,c.track[4],c.goal,c.turn)
+    if(alternative&&alternative.steps[0]){
+     c.trip=alternative;c.turn=alternative.steps[0]
+    }
+   }
+   const width=roadWidth(c.track,Math.min(k,q),c.dir>0?c.distance/length:1-c.distance/length)
+   const edgeClearance=laneOffset(width,c.track[2])-halfWidth-.25
+   const canPass=!heavy&&edgeClearance>.7&&!(c.track[2]&4)&&remaining>27
+   if(canPass&&c.blocked>1.8&&!this.cars.some(v=>v!==c&&Math.abs((v.x-c.x)*tx+(v.z-c.z)*tz)<30&&
+    (v.x-c.x)*tz-(v.z-c.z)*tx < -halfWidth&&Math.abs((v.x-c.x)*tz-(v.z-c.z)*tx)<halfWidth+3.7)){
+    c.passUntil=at+1750
+   }
+   const nudge=canPass&&at<(c.passUntil??0)?Math.min(2.4,edgeClearance):0
+   c.bias=(c.bias??0)+(nudge-(c.bias??0))*Math.min(1,dt*2.4)
    c.hornDelay=Math.max(0,(c.hornDelay??0)-dt)
    if(impeded&&!c.hornDelay&&(c.velocity-leader>3&&gap<(c.velocity-leader)*1.1||gap===playerGap&&c.blocked>2.6)){
     c.horn=(c.horn??0)+1
@@ -498,9 +443,19 @@ export class Traffic {
     c.hornDelay=7+c.cruise*4
    }
    if(c.wait>0){c.wait=Math.max(0,c.wait-dt);gap=0}
-   c.velocity=follow(c.velocity,desired,gap,leader,heavy,wet,dt)
+   c.velocity=gap===vehicleGap&&crossing&&c.velocity>9&&gap<7&&c.wait<=0?
+    evasiveBrake(c.velocity,desired,wet,dt):follow(c.velocity,desired,gap,leader,heavy,wet,dt)
+   if(endOfTrip&&remaining<half+3.2&&c.velocity<.36){
+    if(c!==ride&&playerRange>470){
+     if(c.uid)this.retired.add(c.uid)
+     this.remove(c);continue
+    }
+    c.trip=undefined;c.goal=undefined;c.turn=undefined
+    c.wait=bus?6:3
+   }
    c.distance+=dt*c.velocity
    const pose=lane(c.track,k,c.dir,c.distance)
+   pose.x-=tz*c.bias;pose.z+=tx*c.bias
    if(c.turn&&bend>.12){
     const preview=clamp((.52*c.velocity+2-remaining)/(.52*c.velocity+2),0,1)
     if(preview){
@@ -525,19 +480,37 @@ export class Traffic {
     x:path[Math.min(k,q)],z:path[Math.min(k,q)+1],dx:tx*c.dir,dz:tz*c.dir},c.x,c.z)
    if(c.distance>=length){
     c.at=q;c.distance-=length
-    if(c.turn){c.track=c.turn.track;c.at=c.turn.at;c.dir=c.turn.dir;c.turn=undefined}
+    if(c.turn){
+     c.track=c.turn.track;c.at=c.turn.at;c.dir=c.turn.dir
+     c.trip?.steps.shift()
+     c.turn=c.trip?.steps[0]
+    }
    }
    setPose(c.vehicle,c,this.land)
+  }
+  if(dt<=0)return
+  for(let i=0;i<this.cars.length;i++){
+   const a=this.cars[i]
+   if(a.remote||Math.hypot(a.x-p.x,a.z-p.z)>430)continue
+   for(let j=i+1;j<this.cars.length;j++){
+    const b=this.cars[j]
+    if(b.remote)continue
+    const aa=a.vehicle.userData,bb=b.vehicle.userData
+    if(!trafficImpact(a,b,{nose:aa.nose,width:aa.width,length:aa.length},{nose:bb.nose,width:bb.width,length:bb.length}))continue
+    setPose(a.vehicle,a,this.land)
+    setPose(b.vehicle,b,this.land)
+   }
   }
  }
  remove(c:NPC){
   // Bus liveries include a route-specific destination, so only pool
   // generic vehicles. The group owns no per-trip simulation state.
-  const pool=this.parked.get(c.id)??[]
+  const key=c.id+c.vehicle.userData.variant
+  const pool=this.parked.get(key)??[]
   if(c.id!=='bus'&&pool.length<2){
    c.vehicle.removeFromParent()
    pool.push(c.vehicle)
-   this.parked.set(c.id,pool)
+   this.parked.set(key,pool)
   }else removeModel(c.vehicle)
   this.cars.splice(this.cars.indexOf(c),1)
  }

@@ -2,6 +2,7 @@ import clip,{type Polygon,type Ring} from 'polygon-clipping'
 import {Satellite} from './satellite.ts'
 import {gameURL} from './gameOrigin.ts'
 import {worldClock} from './clock.ts'
+import {streamCells} from './driveStreaming.ts'
 export type Town=[x:number,z:number,name:string,ml:string,rank:number]
 export type Site=[x:number,z:number,name:string,ml:string,kind:string,aliases:string,district:string,source?:string,directoryPin?:boolean]
 export function directoryLink(source?:string){
@@ -138,14 +139,14 @@ export function siteHeight(kind:string,scale:number){
 export type Stream=['s',number,number[]]
 export type Feature=Road|Poly|House|Stream|['p',number,number,string,string]
 export type Segment={x:number,z:number,dx:number,dz:number,length:number,road:Road,index:number}
-type Edge={x:number,z:number,dx:number,dz:number,length:number}
+export type Edge={x:number,z:number,dx:number,dz:number,length:number}
 type Area={shape:Poly|House,minX:number,maxX:number,minZ:number,maxZ:number}
 export type Stop=[number,number,string,string]
 export function signalPhase(dx:number,dz:number,now=worldClock.now()){
  const phase=(now/1000+(Math.abs(dx)>Math.abs(dz)?24:0))%48
  return phase<20?2:phase<23?1:0
 }
-type Bucket={stops:Stop[],roads:Segment[],streams:(Edge&{width:number})[],areas:Area[]}
+type Bucket={stops:Stop[],roads:Segment[],streams:(Edge&{width:number,source:Stream})[],areas:Area[]}
 const key=(i:number,j:number)=>i*50000+j
 const bin=(x:number)=>Math.floor(x/32)
 const empty:Bucket={stops:[],roads:[],streams:[],areas:[]}
@@ -155,6 +156,22 @@ export function roadWidth(road:Road,index:number,t=0){
  if(!widths)return road[1]
  const a=widths.get(index)??road[1],b=widths.get(index+2)??road[1]
  return a+(b-a)*t
+}
+// Only variable-width approaches need a filled outline on the atlas.
+// Use the same bounded miter as the road mesh, including on sharp turns.
+export function roadOutline(road:Road){
+ const p=road[5],outline:number[]=[]
+ for(const side of [1,-1]){
+  for(let i=side>0?0:p.length-2;i>=0&&i<p.length;i+=2*side){
+   const x=p[i],z=p[i+1],prev=i===0?i:i-2,next=i===p.length-2?i:i+2
+   const l=Math.hypot(x-p[prev],z-p[prev+1])||1,r=Math.hypot(p[next]-x,p[next+1]-z)||1
+   const a=(x-p[prev])/l,b=(z-p[prev+1])/l,c=(p[next]-x)/r,d=(p[next+1]-z)/r
+   const scale=side*roadWidth(road,i)*.5/Math.max(.8,1+a*c+b*d)
+   outline.push(x-(b+d)*scale,z+(a+c)*scale)
+  }
+ }
+ outline.push(outline[0],outline[1])
+ return outline
 }
 // Match only opposite ends of consecutive ways. A flyover crossing the
 // street or a side road branching away must never narrow the approach.
@@ -171,7 +188,39 @@ function joinBridge(s:Segment,others:Segment[],index:number){
   if(at!==0&&at!==approach.road[5].length-2)continue
   if(approach.road[1]<=deck.road[1])continue
   const widths=approach.road.widths??=new Map()
-  widths.set(at,Math.min(widths.get(at)??Infinity,deck.road[1]))
+  const points=approach.road[5],step=at===0?2:-2
+  // Carry the taper through short survey segments, limiting each side
+  // to 1 m of lateral travel per 5 m driven. Keep all grade stations.
+  let w=deck.road[1]
+  for(let k=at;k>=0&&k<points.length&&w<approach.road[1];k+=step){
+   widths.set(k,Math.min(widths.get(k)??Infinity,w))
+   const next=k+step
+   if(next<0||next>=points.length)break
+   w+=.4*Math.hypot(points[next]-points[k],points[next+1]-points[k+1])
+  }
+ }
+}
+// Remote atlas previews do not use the driving collision index. Connect
+// matching ends within their own tile without indexing buildings or yards.
+function previewBridges(tile:Feature[]){
+ const decks=new Map<string,Segment[]>()
+ function end(road:Road,i:number):Segment{
+  const path=road[5],x=path[i],z=path[i+1],dx=path[i+2]-x,dz=path[i+3]-z,length=Math.hypot(dx,dz)||1
+  return {road,x,z,dx:dx/length,dz:dz/length,length,index:i}
+ }
+ for(const road of tile)if(road[0]==='r'&&road[2]&4){
+  const p=road[5]
+  for(const k of [0,p.length-2]){
+   const key=p[k]+','+p[k+1],list=decks.get(key)??[]
+   list.push(end(road,k?k-2:0));decks.set(key,list)
+  }
+ }
+ if(decks.size)for(const road of tile)if(road[0]==='r'&&!(road[2]&44)){
+  const p=road[5]
+  for(const k of [0,p.length-2]){
+   const others=decks.get(p[k]+','+p[k+1])
+   if(others)joinBridge(end(road,k?k-2:0),others,k)
+  }
  }
 }
 export function project(e:Edge,x:number,z:number) {
@@ -216,12 +265,20 @@ export function segments(line:number[],cb:(s:Edge,i:number)=>void){
 // Leave mapped centrelines, distances and paths intact. Give two-way roads
 // passing clearance for buses, and never narrow an existing wider carriageway.
 export function drivingWidth(width:number,flags:number,survey?:Survey){
+ // Widen the carriageway once, before indexing, clipping buildings or
+ // baking. Bridge decks and footpaths keep their original clearance.
+ return (flags&12?1:2)*baseWidth(width,flags,survey)
+}
+function baseWidth(width:number,flags:number,survey?:Survey){
  if(survey?.[0])return survey[0]
  if(survey?.[1]&&!(flags&8))return survey[1]*3.25
  if(flags&8)return width
  if(flags&1)return Math.max(width,flags&16?7.6:9.4)
  if(width<3.5)return Math.max(width,3.9)
  return Math.max(width,flags&16?4.8:6.4)
+}
+export function laneOffset(width:number,flags:number){
+ return flags&16&&width<10?0:width*.235
 }
 export const valiyazheekkal=691681452
 export type Deck={length:number,stations:number[],a:number,b:number,arch:boolean}
@@ -280,9 +337,9 @@ export function downhill(map:Atlas,x:number,z:number){
  return {dx:slope?gx/slope:1,dz:slope?gz/slope:0}
 }
 export class Atlas{
- readonly read:(path:string)=>Promise<Response>
+ readonly read:(path:string,priority?:number)=>Promise<Response>
  private tiled=false
- constructor(read:(path:string)=>Promise<Response>=path=>fetch(gameURL(path)),tiled=false){
+ constructor(read:(path:string,priority?:number)=>Promise<Response>=path=>fetch(gameURL(path)),tiled=false){
   this.read=read;this.tiled=tiled
  }
  private grades=new Int32Array(0)
@@ -343,6 +400,34 @@ export class Atlas{
  private supplemental=new Set<string>()
  private pendingHouses=new Map<string,House[]>()
  private clearances=new WeakMap<House,boolean>()
+ // Paving projects beyond a centreline buffer on the outside of a
+ // bend. Include the bounded miter, and the actual width of a bridge's
+ // footway and parapet, when fitting walls, balconies and canopies.
+ private buildingRadius(s:Segment,end:boolean){
+  const i=s.index+(end?2:0),path=s.road[5],j=i+(end?2:-2)
+  const width=roadWidth(s.road,i)/2+(s.road[2]&4?this.footway(s.road)+.14:0)
+  if(j<0||j>=path.length)return width
+  const x=path[j]-path[i],z=path[j+1]-path[i+1]
+  const dot=(end?1:-1)*(x*s.dx+z*s.dz)/(Math.hypot(x,z)||1)
+  return width*Math.max(1,Math.sqrt(Math.max(0,2+2*dot))/Math.max(.8,1+dot))
+ }
+ private buildingGap(s:Segment,x:number,z:number){
+  const p=project(s,x,z),u=p.t/s.length
+  let gap=p.d-roadWidth(s.road,s.index,u)/2
+  if(gap>12)return gap
+  if(s.road[2]&4)gap-=this.footway(s.road)+.14
+  return Math.min(gap,Math.hypot(x-s.x,z-s.z)-this.buildingRadius(s,false),
+   Math.hypot(x-s.x-s.dx*s.length,z-s.z-s.dz*s.length)-this.buildingRadius(s,true))
+ }
+ facadeDepth(x:number,z:number,X:number,Z:number){
+  const n=Math.max(1,Math.ceil(Math.hypot(X-x,Z-z)/1.5))
+  let gap=Infinity
+  for(let i=0;i<=n;i++){
+   const u=x+(X-x)*i/n,v=z+(Z-z)*i/n
+   for(const s of this.at(u,v).roads)if(!(s.road[2]&8))gap=Math.min(gap,this.buildingGap(s,u,v))
+  }
+  return Math.max(0,gap-.28)
+ }
  // Use the widened road footprint for both visual and collision filtering.
  // Sample entire walls, including those spanning a lane between corners.
  clearOfRoad(house:House){
@@ -368,8 +453,7 @@ export class Atlas{
     const x=p[j]+dx*a/n,z=p[j+1]+dz*a/n
     for(const s of this.at(x,z).roads){
      if(s.road[2]&8)continue
-     const q=project(s,x,z)
-     if(q.d<roadWidth(s.road,s.index,q.t/s.length)*.5+margin)return false
+     if(this.buildingGap(s,x,z)<margin)return false
     }
    }
   }
@@ -439,11 +523,12 @@ export class Atlas{
    }
   }
  }
- private indexStops(k:string,buckets=this.buckets){
+ private indexStops(k:string,buckets=this.buckets,touched?:Set<number>){
   for(const stop of this.stops.get(k)??[]){
    if(stop[2]!=='traffic_signals'&&stop[2]!=='bus_stop')continue
    for(let i=bin(stop[0]-35);i<=bin(stop[0]+35);i++)for(let j=bin(stop[1]-35);j<=bin(stop[1]+35);j++){
     const bucket=key(i,j)
+    touched?.add(bucket)
     if(!buckets.has(bucket))buckets.set(bucket,{stops:[],roads:[],areas:[],streams:[]})
     buckets.get(bucket)!.stops.push(stop)
    }
@@ -561,11 +646,17 @@ export class Atlas{
   if(grid)return grid[Math.floor(b/10.24)*400+Math.floor(a/10.24)]
   return this.horizon.get(key(i,j))?.[Math.floor(b/64)*64+Math.floor(a/64)]
  }
- private async coverTile(i:number,j:number){
+ private missingCover=new Set<string>()
+ private async coverTile(i:number,j:number,priority=0){
   const key=i+'_'+j
   if(this.cover.has(key)){const grid=this.cover.get(key)!;this.cover.delete(key);this.cover.set(key,grid);return}
-  const r=await this.read('/cover/'+key+'.gz')
-  if(r.status===404||!r.body)return
+  if(this.missingCover.has(key))return
+  const r=await this.read('/cover/'+key+'.gz',priority)
+  if(r.status===404||!r.body){
+   this.missingCover.add(key)
+   if(this.missingCover.size>40)this.missingCover.delete(this.missingCover.values().next().value!)
+   return
+  }
   if(!r.ok)throw Error('Land cover unavailable')
   const grid=new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
   if(grid.length!==160000)throw Error('Invalid cover grid')
@@ -599,6 +690,9 @@ export class Atlas{
  }
 
  cells=new Map<string,Feature[]>()
+ streamRevision=0
+ get pendingFinalization(){return this.newCells.size>0}
+ drawableTile(k:string){return this.newCells.has(k)?undefined:this.cells.get(k)}
  buckets=new Map<number,Bucket>()
  hospitals:[number,number,string][]=[]
  overview!:Overview
@@ -621,8 +715,8 @@ export class Atlas{
  private elevation!:Int16Array
  private grids=new Map<number,Int16Array>()
  private left=0;private top=0;private width=0
- private async raster(path:string){
-  const r=await this.read(path)
+ private async raster(path:string,priority=0){
+  const r=await this.read(path,priority)
   if(!r.ok||!r.body)throw Error('Elevation unavailable')
   const raw=path.endsWith('.gz')?new Response(r.body.pipeThrough(new DecompressionStream('gzip'))):r
   const bytes=new Int16Array(await raw.arrayBuffer()),w=bytes[2]
@@ -630,7 +724,7 @@ export class Atlas{
   for(let i=4;i<bytes.length;i+=w)for(let j=i+1;j<i+w;j++)bytes[j]+=bytes[j-1]
   return bytes
  }
- private async elevationsAround(x:number,z:number,id:number){
+ private async elevationsAround(x:number,z:number,id:number,priority=0){
   if(!this.tiled)return
   const lat=(10-z/110610)*rad
   const a=(x/(111330*Math.cos(lat))+256)*524288/360-this.left-.5
@@ -641,13 +735,13 @@ export class Atlas{
    for(let j=Math.max(0,Math.floor((b-416)/512));j*512<=b+416&&j*512<this.elevation.length/this.width*4;j++){
     const k=key(i,j)
     wanted.add(k)
-    if(!this.grids.has(k))jobs.push(this.raster('/elevation/'+i+'_'+j+'.gz').then(data=>{
+    if(!this.grids.has(k))jobs.push(this.raster('/elevation/'+i+'_'+j+'.gz',priority).then(data=>{
      if(data[2]!==513||data[3]!==513)throw Error('Invalid elevation tile')
-     if(id===this.generation)this.grids.set(k,data.subarray(4))
+     if(id===this.coverGeneration)this.grids.set(k,data.subarray(4))
     }))
    }
   await Promise.all(jobs)
-  if(id!==this.generation)return
+  if(id!==this.coverGeneration)return
   for(const k of this.grids.keys())if(!wanted.has(k))this.grids.delete(k)
  }
  async load(){
@@ -715,36 +809,53 @@ export class Atlas{
  // At a skew junction the two corners of a side road meet different
  // stations on the through road. Match that profile across the overlap
  // and blend back onto the branch over the next few metres.
- junctionLevel(road:Road,dx:number,dz:number,x:number,z:number,base:number){
+ junctionLevel(road:Road,dx:number,dz:number,x:number,z:number,base:number,width=road[1]){
   let hit:Segment|undefined,edge=3
-  const priority=road[1]+(road[2]&1)*20
+  const priority=width+(road[2]&1)*20
+  let total=0,weight=0,parallel=0,multiple=0,first=-1,firstWeight=0
   for(const s of this.at(x,z).roads){
    const other=s.road
-   if(other[4]===road[4]||other[2]&12||Math.abs(dx*s.dx+dz*s.dz)>.97)continue
-   const rank=other[1]+(other[2]&1)*20
+   if(other[2]&12)continue
+   const p=project(s,x,z),otherWidth=roadWidth(other,s.index,p.t/s.length)
+   const d=p.d-otherWidth/2
+   if(d>=6)continue
+   const h=this.roadLevel(other,s.index,p.t/s.length)
+   if(Math.abs(h-base)>1.65)continue
+   // A dual carriageway or a cluster of short connectors has no single
+   // through plane. Evaluate a common grade on both sides of every seam.
+   // The influence of a short connector is proportional to its length.
+   const influence=clamp(1-d/6,0,1)
+   const w=influence*influence*(3-2*influence)
+   const f=w*Math.min(1,s.length/8)
+   weight+=f;total+=f*h
+   if(other[4]===road[4])continue
+   // The two strongest different approaches, independent of tile load order.
+   if(other[4]===first)firstWeight=Math.max(firstWeight,w)
+   else if(w>firstWeight){multiple=firstWeight;first=other[4];firstWeight=w}
+   else multiple=Math.max(multiple,w)
+   if(Math.abs(dx*s.dx+dz*s.dz)>.97){parallel=Math.max(parallel,w);continue}
+   const rank=otherWidth+(other[2]&1)*20
    if(rank<priority||rank===priority&&other[4]>road[4])continue
-   const d=project(s,x,z).d-other[1]/2
    if(d<edge){edge=d;hit=s}
   }
-  if(!hit)return base
-  const level=this.roadHeight(hit,x,z)
-  if(Math.abs(level-base)>1.25)return base
-  const t=clamp(edge/3,0,1)
-  return level+(base-level)*t*t*(3-2*t)
+  const level=hit?this.roadHeight(hit,x,z):base
+  const t=clamp(edge/3,0,1),grade=level+(base-level)*t*t*(3-2*t)
+  return weight>0?grade+(total/weight-grade)*Math.max(multiple,parallel):grade
  }
  surface(x:number,z:number,y?:number){
   const {s,edge}=this.road(x,z,y),bed=this.height(x,z)
   if(!s||edge>=8)return bed
   const p=project(s,x,z),mid=this.roadHeight(s,p.x,p.z)
   if(s.road[2]&4)return edge<=0?mid:edge<=this.footway(s.road)?mid+.19:bed
-  const h=this.junctionLevel(s.road,s.dx,s.dz,x,z,mid)
+  const h=this.junctionLevel(s.road,s.dx,s.dz,x,z,mid,roadWidth(s.road,s.index,p.t/s.length))
   const t=clamp((edge-2.5)/5.5,0,1)
   return h+(bed-h)*t*t*(3-2*t)
  }
- private index(f:Feature,buckets=this.buckets){
+ private index(f:Feature,buckets=this.buckets,touched?:Set<number>){
   const add=(x:number,z:number,X:number,Z:number,apply:(b:Bucket)=>void)=>{
    for(let i=bin(x);i<=bin(X);i++)for(let j=bin(z);j<=bin(Z);j++){
     const k=key(i,j)
+    touched?.add(k)
     let b=buckets.get(k)
     if(!b){b={stops:[],roads:[],streams:[],areas:[]};buckets.set(k,b)}
     apply(b)
@@ -755,13 +866,17 @@ export class Atlas{
    const p=f[0]==='r'?f[5]:f[2],w=f[1]/2+8
    segments(p,(s,i)=>{
     const x=p[i],z=p[i+1],X=p[i+2],Z=p[i+3]
-    const store=(f[0]==='r'?{...s,road:f,index:i}:{...s,width:f[1]})
+    const store=(f[0]==='r'?{...s,road:f,index:i}:{...s,width:f[1],source:f})
     if('road'in store){
      if(i===0)joinBridge(store,(buckets.get(key(bin(x),bin(z)))??empty).roads,i)
      if(i+4===p.length)joinBridge(store,(buckets.get(key(bin(X),bin(Z)))??empty).roads,i+2)
     }
     add(Math.min(x,X)-w,Math.min(z,Z)-w,Math.max(x,X)+w,Math.max(z,Z)+w,b=>{
-      if('road'in store)b.roads.push(store);else b.streams.push(store)
+      if('road'in store){
+       b.roads.push(store)
+       // A road from a later streamed cell can reach an existing lot.
+       for(const a of b.areas)if(a.shape[0]==='b')this.clearances.delete(a.shape)
+      }else b.streams.push(store)
     })
    })
   }else{
@@ -773,6 +888,16 @@ export class Atlas{
   }
  }
  private pending=new Map<string,Promise<void>>()
+ private tileBuckets=new Map<string,Set<number>>()
+ private indexDeadline=0
+ private indexFrame?:Promise<void>
+ private nextIndexFrame(){
+  return this.indexFrame??=new Promise<void>(resolve=>requestAnimationFrame(()=>{
+   this.indexFrame=undefined
+   this.indexDeadline=performance.now()+1.05
+   resolve()
+  }))
+ }
  private complexes:Record<string,[number[][],House[]]>={}
  private indoorWays=new Set<number>()
  private async loadComplexes(){
@@ -784,7 +909,7 @@ export class Atlas{
  }
  // Apply the same surveyed outlines in the map preview, driving tiles and
  // offline bake. Each visit owns its copy because frontage fitting changes it.
- tileFeatures(k:string,raw:Feature[]){
+ tileFeatures(k:string,raw:Feature[],preview=true){
   const patch=this.complexes[k]
   let tile=raw.filter(f=>f[0]!=='r'||!this.indoorWays.has(f[4]))
   if(k==='36_53'){
@@ -806,39 +931,53 @@ export class Atlas{
    tile=tile.filter(f=>f[0]!=='b'||!remove.some(r=>r.length===f[2].length&&r.every((v,i)=>v===f[2][i])))
    tile.push(...structuredClone(add))
   }
-  for(const f of tile){
-   if(f[0]==='r')f[1]=drivingWidth(f[1],f[2],this.carriageways.get(f[4]))
+  for(let i=0;i<tile.length;i++){
+   const f=tile[i]
+   if(f[0]==='r')tile[i]=['r',drivingWidth(f[1],f[2],this.carriageways.get(f[4])),f[2],f[3],f[4],f[5]]
    else if(f[0]==='b')this.campusWing(f)
   }
+  if(preview)previewBridges(tile)
   return tile
  }
- loadTile(i:number,j:number){
+ loadTile(i:number,j:number,driving=false,priority=0){
   const k=i+'_'+j
   if(this.cells.has(k))return Promise.resolve()
   let request=this.pending.get(k)
   if(!request){
-   request=Promise.all([this.read('/tiles/'+k),this.supplemental.has(k)?this.read('/buildings/'+k+'.gz'):undefined,this.read('/infill/'+k)]).then(async ([r,h,extra])=>{
-    if(!r.ok)throw Error('Missing map tile')
-    const arr=this.tileFeatures(k,await r.json())
+   const optional=(path:string)=>this.read(path,driving?Math.min(950,priority+95):priority).catch(()=>undefined)
+   const base=this.read('/tiles/'+k,priority)
+   const supplementary=this.supplemental.has(k)?optional('/buildings/'+k+'.gz'):undefined
+   const infill=optional('/infill/'+k)
+   request=base.then(async r=>{
+    if(!r.ok&&r.status!==404)throw Error('Missing map tile '+k)
+    const arr=r.status===404?[]:this.tileFeatures(k,await r.json(),false)
+    const touched=new Set<number>()
+    if(driving&&performance.now()>=this.indexDeadline)await this.nextIndexFrame()
+    this.indexStops(k,this.buckets,touched)
     for(const f of arr){
      if(f[0]==='b'){
       const detail=this.details.get(f[2][0]+','+f[2][1])
       if(detail)this.architecture.set(f,detail)
      }
+     this.index(f,this.buckets,touched)
+     if(driving&&performance.now()>=this.indexDeadline)await this.nextIndexFrame()
     }
-    const houses:House[]=h?.ok&&h.body?await new Response(h.body.pipeThrough(new DecompressionStream('gzip'))).json():[]
-    if(extra.ok)houses.push(...await extra.json())
+    const [h,extra]=await Promise.all([supplementary,infill])
+    const houses:House[]=h?.ok&&h.body?await new Response(h.body.pipeThrough(new DecompressionStream('gzip'))).json().catch(()=>[]):[]
+    if(extra?.ok)houses.push(...await extra.json().catch(()=>[]))
     if(houses.length)this.pendingHouses.set(k,houses)
     this.cells.set(k,arr)
+    this.streamRevision++
+    this.tileBuckets.set(k,touched)
     this.newCells.add(k)
-    this.indexStops(k)
-    for(const f of arr)this.index(f)
    }).finally(()=>this.pending.delete(k))
    this.pending.set(k,request)
   }
   return request
  }
  private generation=0
+ private coverGeneration=0
+ private coverAnchor={x:Infinity,z:Infinity}
  // Keep the largest usable portion when widening cuts into a mapped wall.
  // The original spatial bounds still contain it. Collision and rendering
  // use the same ring, including for concave buildings on service roads.
@@ -881,8 +1020,10 @@ export class Atlas{
   for(let i=0;i<ring.length;i+=2){x+=ring[i];z+=ring[i+1]}
   x*=2/ring.length;z*=2/ring.length
   const named=!!h[7]||!!h[3]&&h[3]!=='house'
-  if(!named&&(!inside(ring,x,z)||this.road(x,z,-Infinity).edge<1.5))return
-  for(const scale of named?[.98]:[.95,.85,.72]){
+  // A wider road can now reach a home's centroid. Preserve whatever
+  // usable part remains behind the setback, even on unnamed homes.
+  const insettable=named||inside(ring,x,z)&&this.road(x,z,-Infinity).edge>=1.5
+  if(insettable)for(const scale of named?[.98]:[.95]){
    const inset=ring.map((v,i)=>v*scale+(1-scale)*(i%2?z:x))
    const candidate:House=[...h]
    candidate[2]=inset
@@ -891,7 +1032,6 @@ export class Atlas{
    this.clearances.set(h,true)
    return
   }
-  if(!named)return
   const piece=this.clipFrontage(ring,['shop','commercial','retail','restaurant'].includes(h[3]??'')?1.62:.62)
   if(piece){
    const candidate:House=[...h]
@@ -912,15 +1052,19 @@ export class Atlas{
     const n=Math.ceil(Math.hypot(dx,dz)/2)
     for(let k=0;k<n;k++){
      const u=path[j]+dx*k/n,v=path[j+1]+dz*k/n
-     for(const s of this.at(u,v).roads)if(!(s.road[2]&8)&&project(s,u,v).d<s.road[1]/2+5)roads.add(s)
+     for(const s of this.at(u,v).roads){
+      if(s.road[2]&8||roads.has(s))continue
+      if(this.buildingGap(s,u,v)<margin+1.25)roads.add(s)
+     }
     }
    }
    return wall
   })
   for(const s of roads){
-   const r=s.road[1]/2+margin
+   const r=this.buildingRadius(s,false)+margin,end=this.buildingRadius(s,true)+margin
    const at=(t:number,d:number):[number,number]=>[s.x+s.dx*t-s.dz*d,s.z+s.dz*t+s.dx*d]
-   cuts.push([[at(-r,-r),at(s.length+r,-r),at(s.length+r,r),at(-r,r)]])
+   cuts.push([[at(-r,-r),at(0,-r),at(s.length,-end),at(s.length+end,-end),
+    at(s.length+end,end),at(s.length,end),at(0,r),at(-r,r)]])
   }
   if(!cuts.length)return
   const area=(p:Ring)=>Math.abs(p.reduce((sum,[x,z],k)=>{const [a,b]=p[(k+1)%p.length];return sum+x*b-a*z},0))*.5
@@ -979,7 +1123,7 @@ export class Atlas{
     // separate infill structure there needs supporting roof observations.
     if(!this.buildingProfile(h).height||!this.acceptHouse(h)||!this.clearOfRoad(h))continue
     this.buildingSites.set(h,site)
-    tile.push(h);this.index(h)
+    tile.push(h);this.index(h,this.buckets,this.tileBuckets.get(k))
     break
    }
   }
@@ -1042,62 +1186,89 @@ export class Atlas{
   }
   return best
  }
- async around(x:number,z:number,r=760,driving=false){
+ async around(x:number,z:number,r=760,driving=false,lead:Point={x,z}){
   const id=++this.generation
-  const jobs=[this.satellite.around(this.read,x,z),this.elevationsAround(x,z,id)]
-  // The canopy and distant terrain need the surrounding 8 km square,
-  // independent of the smaller radius used for detailed streets.
-  for(let i=Math.floor(x/4096)-1;i<=Math.floor(x/4096)+1;i++)for(let j=Math.floor(z/4096)-1;j<=Math.floor(z/4096)+1;j++)jobs.push(this.coverTile(i,j))
-  for(let i=cell(x-r);i<=cell(x+r);i++)for(let j=cell(z-r);j<=cell(z+r);j++)jobs.push(this.loadTile(i,j))
-  await Promise.all(jobs)
+  const area=streamCells({x,z},r,lead)
+  const required=area.map(({i,j,priority})=>this.loadTile(i,j,driving,driving?Math.min(850,priority):0))
+  if(!driving||dist({x,z},this.coverAnchor)>600){
+   const coverCycle=++this.coverGeneration
+   this.coverAnchor={x,z}
+   const auxiliary=driving?(path:string)=>this.read(path,2500):this.read
+   const jobs=[this.satellite.around(auxiliary,x,z),this.elevationsAround(x,z,coverCycle,driving?75:0)]
+   // The canopy and distant terrain need the surrounding 8 km square,
+   // independent of the smaller radius used for detailed streets.
+   for(let i=Math.floor(x/4096)-1;i<=Math.floor(x/4096)+1;i++)
+    for(let j=Math.floor(z/4096)-1;j<=Math.floor(z/4096)+1;j++)jobs.push(this.coverTile(i,j,driving?2400:0))
+   const optional=Promise.allSettled(jobs)
+   if(!driving)await optional
+   else void optional.then(outcomes=>{
+    if(coverCycle===this.coverGeneration&&outcomes[1].status==='rejected')this.coverAnchor={x:Infinity,z:Infinity}
+   })
+  }
+  const roadRequests=Promise.allSettled(required)
+  let streets:PromiseSettledResult<void>[]
+  if(driving){
+   let timer:ReturnType<typeof setTimeout>|undefined
+   streets=await Promise.race([roadRequests,new Promise<[]>(resolve=>{timer=setTimeout(()=>resolve([]),850)})])
+   clearTimeout(timer)
+  }else streets=await roadRequests
   if(id!==this.generation)return
-  if(this.newCells.size)this.spillways=new WeakMap()
-  let deadline=performance.now()+1.5
-  for(const k of this.newCells)for(const f of this.cells.get(k)??[]){
+  const fresh=[...this.newCells].sort()
+  if(fresh.length)this.spillways=new WeakMap()
+  for(const k of fresh)for(const f of this.cells.get(k)??[]){
    if(f[0]!=='b')continue
    this.fitFrontage(f)
-   if(driving&&performance.now()>=deadline){
-    await new Promise(requestAnimationFrame)
+   if(driving&&performance.now()>=this.indexDeadline){
+    await this.nextIndexFrame()
     if(id!==this.generation)return
-    deadline=performance.now()+1.5
    }
   }
-  for(const [k,houses] of [...this.pendingHouses].sort(([a],[b])=>a.localeCompare(b))){
+  for(const k of fresh){
+   const houses=this.pendingHouses.get(k)??[]
    const tile=this.cells.get(k)
    if(tile)for(const f of houses){
-    if(this.acceptHouse(f)&&this.clearOfRoad(f)){this.campusWing(f);tile.push(f);this.index(f)}
-    if(driving&&performance.now()>=deadline){
-     await new Promise(requestAnimationFrame)
+    if(this.acceptHouse(f)&&this.clearOfRoad(f)){this.campusWing(f);tile.push(f);this.index(f,this.buckets,this.tileBuckets.get(k))}
+    if(driving&&performance.now()>=this.indexDeadline){
+     await this.nextIndexFrame()
      if(id!==this.generation)return
-     deadline=performance.now()+1.5
     }
    }
+   this.pendingHouses.delete(k)
   }
-  this.pendingHouses.clear()
-  const fresh=[...this.newCells].sort()
-  for(const k of fresh)this.attachSites(k)
-  for(const k of fresh)this.attachTenants(k)
-  this.newCells.clear()
-  if(this.cells.size>24){
-   // Gameplay keeps the complete old collision index until the new one
-   // is ready. A teleport cancels the rebuild without dropping any cells.
-   const next=new Map<number,Bucket>(),evict=[]
+  for(const k of fresh){
+   this.attachSites(k)
+   if(driving&&performance.now()>=this.indexDeadline)await this.nextIndexFrame()
+   if(id!==this.generation)return
+  }
+  for(const k of fresh){
+   this.attachTenants(k)
+   if(driving&&performance.now()>=this.indexDeadline)await this.nextIndexFrame()
+   if(id!==this.generation)return
+  }
+  for(const k of fresh)this.newCells.delete(k)
+  if(fresh.length)this.streamRevision++
+  if(this.cells.size>28){
+   const keep=new Set(area.map(({i,j})=>i+'_'+j))
+   const features=new Set<Feature>(),stops=new Set<Stop>(),touched=new Set<number>()
    for(const [k,tile] of this.cells){
-    const [i,j]=k.split('_').map(Number)
-    if(i<cell(x-r)||i>cell(x+r)||j<cell(z-r)||j>cell(z+r)){evict.push(k);continue}
-    this.indexStops(k,next)
-    for(const f of tile){
-     this.index(f,next)
-     if(driving&&performance.now()>=deadline){
-      await new Promise(requestAnimationFrame)
-      if(id!==this.generation)return
-      deadline=performance.now()+1.5
-     }
-    }
+    if(keep.has(k))continue
+    for(const f of tile)features.add(f)
+    for(const stop of this.stops.get(k)??[])stops.add(stop)
+    for(const bucket of this.tileBuckets.get(k)??[])touched.add(bucket)
+    this.cells.delete(k);this.tileBuckets.delete(k)
    }
-   for(const k of evict)this.cells.delete(k)
-   this.buckets=next
+   for(const k of touched){
+    const bucket=this.buckets.get(k)!
+    if(!bucket)continue
+    bucket.roads=bucket.roads.filter(s=>!features.has(s.road))
+    bucket.streams=bucket.streams.filter(s=>!features.has(s.source))
+    bucket.areas=bucket.areas.filter(a=>!features.has(a.shape))
+    bucket.stops=bucket.stops.filter(s=>!stops.has(s))
+    if(!bucket.roads.length&&!bucket.streams.length&&!bucket.areas.length&&!bucket.stops.length)this.buckets.delete(k)
+   }
   }
+  const failed=streets.find(outcome=>outcome.status==='rejected')
+  if(failed&&!this.cells.has(cell(x)+'_'+cell(z)))throw failed.reason
  }
  at(x:number,z:number){return this.buckets.get(key(bin(x),bin(z)))??empty}
  // Continue the miter across clipped segments and separate ways. Leave a
@@ -1178,6 +1349,12 @@ export class Atlas{
    if((f[0]==='o'||f[0]==='w')&&contains(a,x,z))return f
   }
  }
+ // A narrow stream follows the graded bank rather than the uncut DEM.
+ // A ground-level crossing carries it through a culvert. Exclude decks
+ // from this query so a bridge never lifts the channel to its own level.
+ streamLevel(x:number,z:number){
+  return this.surface(x,z,-Infinity)-.12
+ }
  waterSurface(x:number,z:number,bedStep=0){
   const area=this.waterArea(x,z)
   if(area){
@@ -1192,7 +1369,8 @@ export class Atlas{
   for(const s of this.at(x,z).streams){
    if(s.width<=1)continue
    const p=project(s,x,z)
-   if(p.d<s.width/2)return this.height(p.x,p.z)-.18
+   if(p.d>=s.width/2||this.road(x,z,-Infinity).edge<1.1)continue
+   return this.streamLevel(p.x,p.z)
   }
  }
  water(x:number,z:number){return this.waterSurface(x,z)!==undefined}
@@ -1242,8 +1420,8 @@ export class Atlas{
   }
   if(!best)return
   const width=roadWidth(best.road,best.index,project(best,px,pz).t/best.length)
-  const shift=width>5?width*.235:0
-  return {x:px+best.dz*shift,z:pz-best.dx*shift,a:Math.atan2(best.dx,-best.dz),y:this.roadHeight(best,px,pz)}
+  const shift=laneOffset(width,best.road[2])
+  return {x:px+best.dz*shift,z:pz-best.dx*shift,a:Math.atan2(best.dx,-best.dz),y:this.roadHeight(best,px,pz),shift}
  }
  hospital(x:number,z:number){
   let near=this.hospitals[0],min=Infinity

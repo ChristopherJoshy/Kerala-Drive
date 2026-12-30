@@ -1,0 +1,27 @@
+.pursuit-status {
+ position: fixed;
+ top: max(7.3vh, 3.7rem);
+ left: 50%;
+ display: grid;
+ min-width: 12.5rem;
+ transform: translateX(-50%);
+ padding: .55rem .83rem .45rem;
+ border: 1px solid #ed767975;
+ border-radius: .45rem;
+ background: #251c31df;
+ color: #fff3eb;
+ text-align: center;
+ font: 600 .71rem system-ui, sans-serif;
+ pointer-events: none;
+ z-index: 3;
+}
+.pursuit-status[hidden] { display: none; }
+.pursuit-status strong { color: #ff9b9b; font-size: .98rem; }
+.pursuit-status span { padding-top: .1rem; }
+.pursuit-status progress { width: 100%; height: .4rem; accent-color: #fb707e; }
+.pursuit-status.searching { border-color: #8ecaf487; }
+.pursuit-status.searching strong { color: #b8dffc; }
+.pursuit-status.searching progress { accent-color: #a7d3fa; }
+@media (max-width: 650px) {
+ .pursuit-status { min-width: 8.25rem; top: 4.4rem; }
+}

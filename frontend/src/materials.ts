@@ -13,7 +13,7 @@ function dataMap(data:Uint8Array){
  map.needsUpdate=true
  return map
 }
-function finish(kind:'paint'|'rubber'|'fabric'|'metal'|'glass'){
+function finish(kind:'paint'|'rubber'|'fabric'|'metal'|'glass'|'clay'){
  const height=new Float32Array(size*size)
  const rough=new Uint8Array(height.length*4),normal=new Uint8Array(rough.length)
  let seed=7531
@@ -23,7 +23,8 @@ function finish(kind:'paint'|'rubber'|'fabric'|'metal'|'glass'){
   const brush=rand()
   for(let x=0;x<size;x++){
    const grain=rand()
-   const h=kind==='fabric'?.5+.36*Math.sin(x*k*48)*Math.sin(y*k*48)+.25*(grain-.5):
+   const h=kind==='clay'?.42*grain+.36*Math.sin(y*k*23+Math.sin(x*k*5)*.64)**2+.22*brush:
+    kind==='fabric'?.5+.36*Math.sin(x*k*48)*Math.sin(y*k*48)+.25*(grain-.5):
     kind==='metal'?.62*brush+.38*grain:
     kind==='rubber'?.44*grain+.24*rand()+.32*Math.max(0,Math.cos(x*k*9+Math.sin(y*k*6)))**8:
     .5+.25*Math.sin(x*k*7+Math.sin(y*k*3))*Math.cos(y*k*9)+.48*(grain-.5)
@@ -42,7 +43,7 @@ function finish(kind:'paint'|'rubber'|'fabric'|'metal'|'glass'){
  return {roughnessMap:dataMap(rough),normalMap:dataMap(normal)}
 }
 export const finishes={
- paint:finish('paint'),rubber:finish('rubber'),fabric:finish('fabric'),
+ clay:finish('clay'),paint:finish('paint'),rubber:finish('rubber'),fabric:finish('fabric'),
  metal:finish('metal'),glass:finish('glass')
 }
 

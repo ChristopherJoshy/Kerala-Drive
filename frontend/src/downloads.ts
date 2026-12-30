@@ -2,13 +2,15 @@ import {gameURL} from './gameOrigin.ts'
 
 // File counts include cache hits. Body sizes are decoded bytes, which
 // can differ from Content-Length when a server uses HTTP compression.
-let batch=0,files=0,done=0,bytes=0,partial=0,scheduled=false,start=0
+let batch=0,files=0,done=0,bytes=0,partial=0,scheduled=false,start=0,lastPaint=-Infinity
 function paint(){
  if(scheduled)return
  scheduled=true
- requestAnimationFrame(()=>{
+ const update=()=>{
   scheduled=false
-  const loading=document.getElementById('loading')!
+  const loading=document.getElementById('loading')
+  if(!loading)return
+  lastPaint=performance.now()
   const meter=document.getElementById('meter') as HTMLProgressElement
   const info=document.getElementById('transfer')!
   const stream=document.getElementById('stream')!
@@ -19,7 +21,10 @@ function paint(){
   info.textContent=files?[done+' / '+files+' files',size].filter(Boolean).join('   ·   '):''
   stream.hidden=!loading.hidden||done===files||performance.now()-start<450
   if(!stream.hidden)stream.textContent='↓  '+info.textContent
- })
+ }
+ const delay=80-(performance.now()-lastPaint)
+ if(delay>0)setTimeout(()=>requestAnimationFrame(update),delay)
+ else requestAnimationFrame(update)
 }
 export function stage(label:string){
  batch++
@@ -52,25 +57,51 @@ export function download(){
   }
  }
 }
-export async function readMap(path:string){
+type Waiting={priority:number,resolve:()=>void}
+let active=0,deferred=0
+const waiting:Waiting[]=[]
+function dispatch(){
+ while(active<8&&waiting.length){
+  const request=waiting[0]
+  if(request.priority>=1000&&deferred>=5)return
+  waiting.shift()
+  active++
+  if(request.priority>=1000)deferred++
+  request.resolve()
+ }
+}
+export async function loadAsset<T>(load:()=>Promise<T>,priority=0):Promise<T>{
+ for(let attempt=0;;attempt++){
+  await new Promise<void>(resolve=>{
+   const position=waiting.findIndex(request=>request.priority>priority)
+   waiting.splice(position<0?waiting.length:position,0,{priority,resolve})
+   dispatch()
+  })
+  try{return await load()}
+  catch(error){
+   if(attempt>=2||!(error instanceof TypeError||error instanceof DOMException&&['NetworkError','TimeoutError'].includes(error.name)))throw error
+  }finally{
+   active--
+   if(priority>=1000)deferred--
+   dispatch()
+  }
+  await new Promise(resolve=>setTimeout(resolve,120*3**attempt+Math.random()*90))
+ }
+}
+export async function readMap(path:string,priority=0){
  const job=download()
- try{
-  const response=await fetch(gameURL(path))
-  if(!response.ok||!response.body){job.finish();return response}
+ return loadAsset(async()=>{
+  const response=await fetch(gameURL(path),{signal:AbortSignal.timeout(12000),priority:priority>=1000?'low':'auto'})
+  if(!response.ok||!response.body)return response
   const total=response.headers.get('Content-Encoding')?0:Number(response.headers.get('Content-Length'))
   let loaded=0
-  const reader=response.body.getReader()
-  const body=new ReadableStream<Uint8Array>({
-   async pull(controller){
-    try{
-     const {value,done}=await reader.read()
-     if(done){controller.close();job.finish();return}
-     loaded+=value.byteLength;job.progress({loaded,total})
-     controller.enqueue(value)
-    }catch(e){job.finish();controller.error(e)}
-   },
-   cancel(){job.finish();return reader.cancel()}
-  })
-  return new Response(body,{headers:response.headers,status:response.status})
- }catch(e){job.finish();throw e}
+  const body=response.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+   transform(chunk,controller){
+    loaded+=chunk.byteLength;job.progress({loaded,total})
+    controller.enqueue(chunk)
+   }
+  }))
+  const blob=await new Response(body).blob()
+  return new Response(blob,{headers:response.headers,status:response.status})
+ },priority).finally(job.finish)
 }

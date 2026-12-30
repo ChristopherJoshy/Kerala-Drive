@@ -35,11 +35,21 @@ test('aerial votes exclude concave courtyards, unknown cells and tied roofs',asy
  const a=new Atlas()
  a.satellite=s
  const home=['b',5,[0,0,16,0,16,16,0,16],'house','flat','','#ff0000']
- const flat=finish(buildTile(a,0,0,[home])).parts.get('steel')
- assert.equal(flat.attributes.color.getX(0),1)
- assert.equal(flat.attributes.color.getY(0),0)
+ // Metal door handles also share this batch. Inspect the roof plane.
+ const roofSteel=()=>{
+  const steel=finish(buildTile(a,0,0,[home])).parts.get('steel')
+  if(!steel)return []
+  const {position,color}=steel.attributes,level=a.foundation(home)+home[1]
+  const vertices=[]
+  for(let i=0;i<position.count;i++)if(Math.abs(position.getY(i)-level)<.001)
+   vertices.push([color.getX(i),color.getY(i),color.getZ(i)])
+  return vertices
+ }
+ const red=roofSteel()
+ assert.ok(red.length>=4)
+ for(const vertex of red)assert.deepEqual(vertex,[1,0,0])
  a.architecture.set(home,['concrete','',0,''])
- assert.equal(finish(buildTile(a,0,0,[home])).parts.has('steel'),false)
+ assert.deepEqual(roofSteel(),[])
 })
 
 test('foundations are level across sloping lots and independent of vertex order',()=>{
@@ -67,8 +77,8 @@ test('medium terrain keeps the graded water visible when the detailed mesh fades
 
 
 test('surveyed dimensions override generated widths and single lanes do not get a centre stripe',()=>{
- assert.equal(drivingWidth(7,1,[5.2,2,0]),5.2)
- assert.equal(drivingWidth(7,1,[0,3,0]),9.75)
+ assert.equal(drivingWidth(7,1,[5.2,2,0]),10.4)
+ assert.equal(drivingWidth(7,1,[0,3,0]),19.5)
  const atlas=new Atlas()
  atlas.height=()=>7
  atlas.carriageways.set(77,[6.1,1,-1])

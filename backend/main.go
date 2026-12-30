@@ -51,6 +51,10 @@ type Peer struct {
 type client struct {
 	Peer
 	trafficClient
+	voicePosition
+	life                *lifeState
+	profileToken        string
+	profileTaken        bool
 	token               string
 	conn                *websocket.Conn
 	out                 chan []byte
@@ -65,10 +69,12 @@ type client struct {
 type world struct {
 	sync.Mutex
 	trafficWorld
-	origins []string
-	members map[string]*client
-	queue   []*client
-	used    int
+	voiceGrid map[[2]int]map[*client]struct{}
+	progress  *progressJournal
+	origins   []string
+	members   map[string]*client
+	queue     []*client
+	used      int
 }
 
 func key() string {
@@ -117,11 +123,27 @@ func (w *world) admit(now time.Time) {
 		w.queue = w.queue[1:]
 		c.active = true
 		w.used++
-		send(c, map[string]any{"type": "welcome", "id": c.ID, "token": c.token})
+		send(c, c.welcome())
 	}
 }
-func (w *world) join(conn *websocket.Conn, token, name string, now time.Time) *client {
+func (w *world) join(conn *websocket.Conn, token, name string, now time.Time, enableLife bool, profileToken string) *client {
 	w.admit(now)
+	privateToken := ""
+	profileTaken := false
+	if enableLife && w.progress != nil && validProfileToken(profileToken) {
+		privateToken = profileToken
+		for _, other := range w.members {
+			if other.profileToken != privateToken {
+				continue
+			}
+			if other.conn == nil && other.active && now.Before(other.until) {
+				token = other.token
+			} else {
+				profileTaken = true
+			}
+			break
+		}
+	}
 	if old := w.members[token]; old != nil && old.active && old.conn == nil && now.Before(old.until) {
 		old.conn = conn
 		old.out = make(chan []byte, 8)
@@ -130,10 +152,24 @@ func (w *world) join(conn *websocket.Conn, token, name string, now time.Time) *c
 			old.Name = name
 		}
 		old.until = time.Time{}
-		send(old, map[string]any{"type": "welcome", "id": old.ID, "token": token, "muted": old.muted})
+		if enableLife && old.life == nil && !profileTaken {
+			w.openLifeProfile(old, privateToken)
+		}
+		old.profileTaken = profileTaken && old.life == nil
+		if old.life != nil {
+			old.life.WantedNearby = nil
+		}
+		if old.expiringLift(now) {
+			old.reserveLiftRefund()
+		}
+		send(old, old.welcome())
 		return old
 	}
 	c := &client{Peer: Peer{ID: key()[:8]}, token: key(), conn: conn, out: make(chan []byte, 8), muted: map[string]bool{}}
+	c.profileTaken = profileTaken
+	if enableLife && !profileTaken {
+		w.openLifeProfile(c, privateToken)
+	}
 	if !validName(name) {
 		name = "Driver " + c.ID[:4]
 	}
@@ -144,6 +180,7 @@ func (w *world) join(conn *websocket.Conn, token, name string, now time.Time) *c
 	return c
 }
 func (w *world) leave(c *client, now time.Time, intent bool) {
+	w.removeVoicePosition(c)
 	c.trafficClient = trafficClient{}
 	c.conn = nil
 	c.ready = false
@@ -166,7 +203,9 @@ func (w *world) leave(c *client, now time.Time, intent bool) {
 }
 func dist(a, b *client) float64 { x, z := a.X-b.X, a.Z-b.Z; return x*x + z*z }
 
-var models = []string{"gt", "time", "coast", "walk", "bus", "taxi", "van", "suv", "sedan", "truck"}
+var models = []string{"gt", "time", "coast", "walk", "bus", "taxi", "van", "suv", "sedan", "truck",
+	"sundown", "lagoon", "kaveri", "monsoon", "scarlet", "pepper", "coconut", "backwater", "neelam", "firefly",
+	"thumba", "ponmudi", "periyar", "anila", "kadal", "nilgiri"}
 
 func modelIndex(name string) int {
 	for i, m := range models {
@@ -223,6 +262,12 @@ func (w *world) frame(now time.Time) {
 	count := 0
 	for _, c := range w.members {
 		if c.active && c.conn != nil {
+			if c.expiringLift(now) {
+				c.reserveLiftRefund()
+				c.lifeReport("Boarding expired. The lift fare was returned.", nil)
+			} else {
+				c.lifeFlush()
+			}
 			count++
 			if c.ready {
 				k := [2]int{int(math.Floor(c.X / 500)), int(math.Floor(c.Z / 500))}
@@ -243,6 +288,7 @@ func (w *world) frame(now time.Time) {
 					}
 				}
 			}
+			w.lifeFrame(c, now, near)
 			if len(near) > 99 {
 				sort.Slice(near, func(i, j int) bool { return dist(c, near[i]) < dist(c, near[j]) })
 				near = near[:99]
@@ -250,6 +296,11 @@ func (w *world) frame(now time.Time) {
 			peers := make([]Peer, len(near))
 			for i, e := range near {
 				peers[i] = e.Peer
+				if c.life == nil {
+					if _, purchasedModel := lifeCars[peers[i].Model]; purchasedModel {
+						peers[i].Model = "gt"
+					}
+				}
 			}
 			if c.binary {
 				// Keep display names out of the 20 Hz motion records. Retry
@@ -284,15 +335,21 @@ func (w *world) frame(now time.Time) {
 }
 
 type message struct {
-	Stamp   int64         `json:"stamp"`
-	Traffic []trafficPose `json:"traffic"`
-	Retired []string      `json:"retired"`
-	Seq     uint32        `json:"seq"`
-	Ride    string        `json:"ride"`
-	Type    string        `json:"type"`
-	Name    string        `json:"name"`
-	Token   string        `json:"token"`
-	Data    string        `json:"data"`
+	Stamp        int64         `json:"stamp"`
+	Traffic      []trafficPose `json:"traffic"`
+	Retired      []string      `json:"retired"`
+	Seq          uint32        `json:"seq"`
+	Ride         string        `json:"ride"`
+	Type         string        `json:"type"`
+	Name         string        `json:"name"`
+	Token        string        `json:"token"`
+	Data         string        `json:"data"`
+	Life         bool          `json:"life"`
+	Action       string        `json:"action"`
+	Site         string        `json:"site"`
+	Target       string        `json:"target"`
+	Operator     string        `json:"operator"`
+	ProfileToken string        `json:"profileToken"`
 	State
 }
 
@@ -303,6 +360,8 @@ func (w *world) receive(c *client, m message) {
 		return
 	}
 	switch m.Type {
+	case "life":
+		w.lifeCommand(c, m, time.Now())
 	case "listeners":
 		w.listeners(c, time.Now())
 	case "clock":
@@ -312,6 +371,9 @@ func (w *world) receive(c *client, m message) {
 			send(c, map[string]any{"type": "clock", "seq": m.Seq, "stamp": now.UnixMilli()})
 		}
 	case "hail", "board", "impact":
+		if m.Type == "board" && c.life != nil {
+			return
+		}
 		w.trafficAction(c, m, time.Now())
 	case "traffic":
 		w.acceptTraffic(c, m, time.Now())
@@ -346,14 +408,31 @@ func (w *world) receive(c *client, m message) {
 		if modelIndex(m.Model) < 0 || math.Abs(m.Speed) > 200 || math.Abs(m.Steer) > 1 || math.Abs(m.Pitch) > 1.27 || math.Abs(m.Roll) > 1.27 || math.Abs(m.Spin) > 1e6 || math.Abs(m.Yaw) > 30 {
 			return
 		}
+		now := time.Now()
+		if !c.lifeMoved(&m.State, now) {
+			return
+		}
+		w.updateVoicePosition(c, m.X, m.Z)
 		c.State = m.State
 		c.ready = true
-		c.moved = time.Now()
+		previousMove := c.moved
+		c.moved = now
 		c.stamp = sampleTime(c.moved, m.Stamp)
+		canRide := c.lifeAllowsRide(m.Ride, now)
 		c.riding = ""
-		if car := w.fleet[m.Ride]; car != nil && car.rangeSq(c) < 20*20 && math.Abs(car.Y-c.Y) < 3 && (car.Kind == c.Model || car.Kind == "ksrtc" && c.Model == "bus" || car.Kind == "auto" && c.Model == "taxi") {
+		if car := w.fleet[m.Ride]; canRide && car != nil && car.rangeSq(c) < 20*20 && math.Abs(car.Y-c.Y) < 3 && (car.Kind == c.Model || car.Kind == "ksrtc" && c.Model == "bus" || car.Kind == "auto" && c.Model == "taxi") {
 			c.riding = m.Ride
+			if c.life != nil && !c.life.boardUntil.IsZero() {
+				before := *c.life
+				c.life.boardUntil = time.Time{}
+				if !w.saveLife(lifeChange{c, before}) {
+					c.riding = ""
+					c.reserveLiftRefund()
+					c.lifeReport("The fare could not be saved. The lift fare was returned.", nil)
+				}
+			}
 		}
+		c.drivePursuit(now, previousMove)
 	case "mute":
 		if len(m.Data) == 8 && len(c.muted) < capacity {
 			c.muted[m.Data] = true
@@ -395,7 +474,7 @@ func (w *world) socket(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Lock()
-	c := w.join(conn, m.Token, m.Name, time.Now())
+	c := w.join(conn, m.Token, m.Name, time.Now(), m.Life, m.ProfileToken)
 	c.trafficEnabled = m.Data == "motion-v2"
 	c.binary = m.Data == "motion-v1" || c.trafficEnabled
 	out := c.out
@@ -499,6 +578,7 @@ func serveCells(directory, dataset, route string) *os.File {
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address")
 	worldPath := flag.String("world", "data", "directory containing world.pack and world.json")
+	progressPath := flag.String("profiles", "data/player-progress.jsonl", "local gameplay progress journal, empty to disable")
 	flag.Parse()
 	origins, err := frontendOrigins(os.Getenv("KERALA_FRONTEND_ORIGIN"))
 	if err != nil {
@@ -527,6 +607,13 @@ func main() {
 		})
 	}
 	w := &world{members: make(map[string]*client), origins: origins}
+	if *progressPath != "" {
+		w.progress, err = openProgressJournal(*progressPath)
+		if err != nil {
+			log.Fatalf("opening game progress: %v", err)
+		}
+		defer w.progress.file.Close()
+	}
 	go func() {
 		for now := range time.Tick(50 * time.Millisecond) {
 			w.frame(now)

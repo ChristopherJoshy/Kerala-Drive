@@ -1,19 +1,22 @@
 import * as T from 'three/webgpu'
-import {attribute,vec2,vec3,vec4,uv,textureSize,varying,fract,pass,rtt,uniform,fog,positionWorld,cameraPosition,smoothstep,mix} from 'three/tsl'
+import {attribute,vec2,vec3,vec4,uv,varying,fract,pass,rtt,uniform,fog,positionWorld,cameraPosition,smoothstep,mix,texture,textureSize,Fn,If} from 'three/tsl'
 import {sharpen} from 'three/addons/tsl/display/SharpenNode.js'
 import {fsr1} from 'three/addons/tsl/display/FSR1Node.js'
 import {bloom} from 'three/addons/tsl/display/BloomNode.js'
 import {gaussianBlur} from 'three/addons/tsl/display/GaussianBlurNode.js'
+import {godrays} from 'three/addons/tsl/display/GodraysNode.js'
+import {bilateralBlur} from 'three/addons/tsl/display/BilateralBlurNode.js'
 import {HDRLoader} from 'three/addons/loaders/HDRLoader.js'
 import {Scenery,prepareMaps} from './scenery'
 import {Atlas,clamp} from './map'
-import {atmosphere,daylight} from './daylight'
+import {atmosphere,daylight,shaftStrength} from './daylight'
 import {clouds} from './clouds'
 import {breeze,sunDirection,sunlight,grassSamples} from './grove'
-import {prepareSky} from './lighting'
+import {prepareSky,environment,skyTint,lightingBudget,savedQuality} from './lighting'
 import {worldClock} from './clock'
-import {download} from './downloads'
+import {download,loadAsset} from './downloads'
 import {Resolution} from './resolution'
+import type {RearView} from './rearView'
 
 export class View{
  scene=new T.Scene()
@@ -33,6 +36,7 @@ export class View{
   new T.MeshLambertMaterial({color:0xc9e9ee,transparent:true,opacity:.76,depthWrite:false}),228)
  private droplet=new T.Object3D()
  private resolution=new Resolution()
+ private sharpenAmount=uniform(0)
  private pressured=false
  private relief=0
  wet=0
@@ -41,25 +45,32 @@ export class View{
  condition='Clear'
  private haze=uniform(new T.Color(0x819caa))
  private density=uniform(.00019)
- private warm=new T.Color(0xffb36d)
- private clear=new T.Color(0xfff2d9)
- private overcast=new T.Color(0x99aebe)
- private skylight=new T.Color(0xd7e8ff)
+ private warm=new T.Color(0xff9464)
+ private clear=new T.Color(0xfff0cd)
+ private overcast=new T.Color(0xb7cde9)
+ private nightHaze=new T.Color(0x3c5479)
+ private skylight=new T.Color(0xfff6dd)
  private constrained=matchMedia('(pointer:coarse)').matches||((navigator as Navigator&{deviceMemory?:number}).deviceMemory??8)<=4||navigator.hardwareConcurrency<=4
- mode=new URLSearchParams(location.search).get('fps')==='120'?'120 Hz':localStorage.getItem('graphics')||'Auto'
- low=this.mode==='Fast'||this.mode==='Eco'||this.mode==='Auto'&&this.constrained
- private clouds=clouds(this.low)
+ mode:string=savedQuality(localStorage.getItem('graphics'))
+ private budget=lightingBudget(this.mode,this.constrained)
+ get low(){return this.budget.low}
+ private clouds=clouds()
  private fsr?:ReturnType<typeof fsr1>
  private sharp?:ReturnType<typeof sharpen>
  private glow?:ReturnType<typeof bloom>|ReturnType<typeof gaussianBlur>
  private highlights?:ReturnType<typeof rtt>
+ private shafts?:ReturnType<typeof godrays>
+ private diffuseShafts?:ReturnType<typeof bilateralBlur>
+ private sunView=uniform(new T.Vector3())
+ private field=uniform(new T.Vector2())
+ private scatter=uniform(new T.Vector3())
+ private inverseRotation=new T.Quaternion()
  private shutter=uniform(0)
  cinematic=localStorage.getItem('cinematic')!=='off'
  motion=localStorage.getItem('motion')==='on'&&!matchMedia('(prefers-reduced-motion: reduce)').matches
  pipeline?:T.RenderPipeline
  scenePass?:ReturnType<typeof pass>
  constructor(){
-  if(this.mode==='Temporal')this.mode='FSR 1'
   this.scene.matrixAutoUpdate=false
   const canvas=document.querySelector<HTMLCanvasElement>('#world')!
   const forceWebGL=new URLSearchParams(location.search).get('renderer')==='webgl'
@@ -84,7 +95,7 @@ export class View{
   m.positionNode=p.add(velocity.mul(tip).mul(drop.x.mul(.009).add(.006)))
   const fade=smoothstep(1.4,4.6,radius).mul(smoothstep(14,23,radius).oneMinus())
   m.opacityNode=varying(fade.mul(tip.mul(.84).add(.16)).mul(drop.z.mul(.65).add(.35))).mul(this.precipitation.y)
-  m.colorNode=vec3(.56,.71,.8).mul(this.precipitation.z)
+  m.colorNode=vec3(.68,.79,.88).mul(this.precipitation.z)
   this.rain.frustumCulled=this.spray.frustumCulled=false
   this.rain.layers.set(1)
   this.spray.visible=false
@@ -94,12 +105,12 @@ export class View{
  }
  async loadWorld(atlas:Atlas){
   await this.renderer.init()
-  await Promise.all([prepareMaps(this.renderer,this.low,this.mode==='Auto'||this.mode==='120 Hz'),this.init()])
+  await Promise.all([prepareMaps(this.renderer,this.low,this.budget.adaptive),this.init()])
   this.land=new Scenery(this.scene,atlas)
   this.land.setupLayers(this.camera)
   return this.land
  }
- async prepareDrive(actors:T.Object3D[],vehicles:T.Group[]){
+ async prepareDrive(actors:T.Object3D[],vehicles:T.Group[],rearView:RearView){
   // Match the driving pass's sample count and attachments. Compiling for
   // the canvas alone leaves the first offscreen draw to compile mid-drive.
   const r=this.renderer,target=r.getRenderTarget(),mrt=r.getMRT()
@@ -111,6 +122,10 @@ export class View{
   try{
    this.scene.add(...temporary)
    for(const {object} of saved){object.visible=true;object.frustumCulled=false}
+   // The mirrors, wet roads and water all use a single-sample half-float
+   // target. Keep both animal and pedestrian rigs and the traffic samples
+   // visible for that pipeline even when the starting road is dry.
+   await rearView.prepare(r,this.scene)
    if(this.scenePass){
     r.setRenderTarget(this.scenePass.renderTarget)
     r.setMRT(this.scenePass.getMRT())
@@ -126,18 +141,22 @@ export class View{
  async init(){
   const r=this.renderer
   const job=download()
-  const hdr=await new HDRLoader().loadAsync('/sky.hdr',job.progress).finally(job.finish)
+  const hdr=await loadAsset(()=>new HDRLoader().loadAsync('/sky.hdr',job.progress)).finally(job.finish)
   prepareSky(hdr,this.low)
   this.sky=hdr;hdr.mapping=T.EquirectangularReflectionMapping
-  this.scene.environment=hdr;this.scene.background=new T.Color(0x182636)
+  this.scene.environment=hdr;this.scene.environmentNode=environment(hdr)
+  this.scene.background=new T.Color(0x182636)
   this.scene.environmentIntensity=.81
   r.toneMapping=T.ACESFilmicToneMapping;r.toneMappingExposure=1
   const s=this.sun;s.castShadow=true;s.shadow.autoUpdate=false
-  const resolution=matchMedia("(pointer:coarse)").matches?1024:2048
-  s.shadow.mapSize.set(resolution,resolution);s.shadow.normalBias=.016;s.shadow.bias=-.00008;s.shadow.radius=1.35
-  Object.assign(s.shadow.camera,{left:-45,right:45,bottom:-45,top:45,near:1,far:200})
+  s.shadow.normalBias=.012;s.shadow.bias=-.000055
+  Object.assign(s.shadow.camera,{left:-38,right:38,bottom:-38,top:38,near:1,far:200})
   s.shadow.camera.updateProjectionMatrix()
   r.shadowMap.type=T.PCFShadowMap
+  // Three binds a linear comparison sampler for PCF. One hardware 2x2
+  // footprint keeps the shadow edge crisp without five overlapping
+  // rotated lookups per fragment for this sub-texel penumbra.
+  s.shadow.filterNode=({depthTexture,shadowCoord})=>texture(depthTexture,shadowCoord.xy).compare(shadowCoord.z)
   // Aerial perspective. Peak contrast survives even in heavy rain.
   const distance=positionWorld.sub(cameraPosition).length()
   const valley=smoothstep(-250,600,cameraPosition.y.sub(positionWorld.y))
@@ -145,7 +164,7 @@ export class View{
   const factor=depth.div(depth.add(1)).mul(.87)
   this.scene.fogNode=fog(this.haze,factor)
   this.scene.add(this.clouds.mesh)
-  this.quality(this.mode==='Eco'?'Fast':this.mode)
+  this.quality(this.mode)
   addEventListener('resize',()=>this.resize())
  }
  resize(){
@@ -158,54 +177,39 @@ export class View{
  }
  quality(value:string){
   this.resolution=new Resolution()
+  this.sharpenAmount.value=0
   this.pressured=false;this.relief=0
   this.mode=value;localStorage.setItem('graphics',value)
-  const low=value==='Fast'||value==='Auto'&&this.constrained
-  if(low!==this.low){
-   const mesh=this.clouds.mesh
-   this.scene.remove(mesh)
-   mesh.geometry.dispose();mesh.material.dispose();mesh.dispose()
-   this.clouds=clouds(low)
-   this.scene.add(this.clouds.mesh)
-  }
-  this.low=low
-  this.renderer.shadowMap.enabled=!low
-  this.sun.castShadow=!low
+  this.budget=lightingBudget(value,this.constrained)
+  const {shadowSize,samples}=this.budget
+  this.renderer.shadowMap.enabled=true
+  this.sun.shadow.mapSize.setScalar(shadowSize)
+  this.sun.shadow.needsUpdate=true
   this.pipeline?.dispose();this.scenePass?.dispose();this.sharp?.dispose();this.fsr?.dispose();this.glow?.dispose()
   this.highlights?.dispose()
+  this.shafts?.dispose();this.diffuseShafts?.dispose()
+  this.shafts=undefined;this.diffuseShafts=undefined
   this.highlights=undefined;this.glow=undefined
   this.sharp=undefined;this.fsr=undefined
-  // Four coverage samples per pixel on desktop. The throughput modes
-  // use a single spatial edge pass to limit memory on high-DPI phones.
-  const samples=low||value==='120 Hz'?0:4
-  this.scenePass=pass(this.scene,this.camera,{samples,resolveDepthBuffer:false})
+  // Resolve polygon coverage once, before any colour grade or upscaling.
+  // The composite consumes linear RGB, never scene alpha. Where supported,
+  // store each HDR sample in four bytes instead of eight, retaining the
+  // same MSAA coverage and a separate full-precision depth attachment.
+  this.scenePass=pass(this.scene,this.camera,{samples,resolveDepthBuffer:!this.low&&this.cinematic})
+  if(this.budget.adaptive&&this.renderer.hasFeature('rg11b10ufloat-renderable')){
+   // Keep the shader output RGBA for source-alpha blending. Only the
+   // WebGPU attachment is RGB. Three's type union lists GL names only.
+   this.scenePass.renderTarget.texture.internalFormat='rg11b10ufloat' as T.PixelFormatGPU
+  }
   this.pipeline=new T.RenderPipeline(this.renderer)
   this.output()
   this.resize()
  }
  private output(){
   const p=this.scenePass!,pipe=this.pipeline!,image=p.getTextureNode('output')
-  if(this.resolution.scale<1){
+  if(this.mode==='FSR 1'&&this.resolution.scale<1){
    this.fsr??=fsr1(image,.42,true)
    pipe.outputNode=this.fsr
-  }else if(this.low||this.mode==='120 Hz'){
-   // Fold reconstruction into the existing HDR output and tone-map pass.
-   // Limit local contrast enhancement at silhouettes and bright highlights.
-   const pixel=vec2(1).div(vec2(textureSize(image)))
-   const dx=vec2(pixel.x,0),dy=vec2(0,pixel.y)
-   const center=image.sample(uv()).rgb
-   const left=image.sample(uv().sub(dx)).rgb,right=image.sample(uv().add(dx)).rgb
-   const top=image.sample(uv().sub(dy)).rgb,bottom=image.sample(uv().add(dy)).rgb
-   const lo=left.min(right).min(top).min(bottom).min(center)
-   const hi=left.max(right).max(top).max(bottom).max(center)
-   const mean=left.add(right).add(top).add(bottom).mul(.25)
-   const gain=vec3(.74).div(hi.sub(lo).mul(2).add(1))
-   const sharp=center.add(center.sub(mean).mul(gain)).max(lo.mul(.93)).min(hi.mul(1.07))
-   // A diagonal edge crosses both sample pairs. Reuse the five taps for
-   // smoothing those edges while keeping thin road markings sharp.
-   const gradient=left.sub(right).abs().min(top.sub(bottom).abs())
-   const edge=smoothstep(.032,.21,gradient.dot(vec3(.21,.72,.07)))
-   pipe.outputNode=vec4(mix(sharp,mean,edge.mul(.16)),1)
   }else if(this.mode==='FSR 1'){
    // FSR's contrast-adaptive sharpening alone at native resolution.
    this.sharp??=sharpen(image,.42,true)
@@ -214,6 +218,28 @@ export class View{
    pipe.outputNode=image
   }
   let color=(pipe.outputNode as T.Node<'vec4'>).rgb
+  if(this.budget.adaptive){
+   // Reconstruct in the final HDR composite. Sampling the four neighbours
+   // here avoids two full-size half-float targets and a shader switch on
+   // the first size change. At native resolution skip the extra taps.
+   const amount=this.sharpenAmount
+   color=Fn(()=>{
+    const center=image.rgb.toVar()
+    If(amount.greaterThan(0),()=>{
+     const step=vec2(1).div(vec2(textureSize(image)))
+     const x=vec2(step.x,0),y=vec2(0,step.y)
+     const a=image.sample(uv().sub(x)).rgb,b=image.sample(uv().add(x)).rgb
+     const c=image.sample(uv().sub(y)).rgb,d=image.sample(uv().add(y)).rgb
+     // Bound sharpening by local contrast to avoid dark outlines around
+     // the sun, headlights and narrow palm fronds.
+     const lo=a.min(b).min(c.min(d)),hi=a.max(b).max(c.max(d))
+     const delta=center.sub(a.add(b).add(c).add(d).mul(.25))
+     const limit=hi.sub(lo).mul(.17).min(center.mul(.35))
+     center.addAssign(delta.mul(amount).clamp(limit.negate(),limit))
+    })
+    return center
+   })()
+  }
   if(!this.low&&this.motion){
    // Keep road centre, foreground car, stationary frames and HUD sharp.
    // Sample the raw scene instead of repeating reconstruction per tap.
@@ -225,41 +251,67 @@ export class View{
   }
   if(!this.low&&this.cinematic){
    const light=color.dot(vec3(.2126,.7152,.0722))
-   const grade=mix(vec3(.97,.995,1.047),vec3(1.046,1.014,.977),smoothstep(.04,.72,light))
-   color=color.mul(grade)
-   if(this.mode==='120 Hz'||this.mode==='Auto'){
+   const grade=mix(vec3(.98,1.01,1.065),vec3(1.045,1.006,.94),smoothstep(.04,.72,light))
+   color=mix(vec3(light),color,1.06).max(0).mul(grade)
+   if(this.mode==='Auto'){
     // Bright pass plus two separable passes instead of five blur levels
     // and a composite. Threshold in linear HDR before the final grade.
     const rgb=image.rgb
     const mask=smoothstep(1.16,1.61,rgb.dot(vec3(.2126,.7152,.0722)))
-    this.highlights??=rtt(vec4(rgb.mul(mask),1),null,null,{resolutionScale:.15,depthBuffer:false})
+    this.highlights??=rtt(vec4(rgb.mul(mask),1),null,null,{resolutionScale:.12,depthBuffer:false})
     this.glow??=gaussianBlur(this.highlights,1,2)
-    color=color.add(this.glow.rgb.mul(.45))
+    color=color.add(this.glow.rgb.mul(.16))
    }else{
     if(!this.glow){
-     const glow=this.glow=bloom(image,.19,.27,1.16)
+     const glow=this.glow=bloom(image,.13,.27,1.24)
      glow.smoothWidth.value=.45
      glow.setResolutionScale(.24)
     }
     color=color.add(this.glow.rgb)
    }
+   // March through the directional shadow map only up to the first
+   // visible surface. Full-resolution depth also limits the upsampled
+   // scattering over the nearby car, branches and cockpit silhouettes.
+   if(!this.shafts){
+    const shafts=this.shafts=godrays(p.getTextureNode('depth'),this.camera,this.sun)
+    shafts.resolutionScale=this.budget.shaftScale
+    shafts.raymarchSteps.value=this.budget.adaptive?16:30
+    shafts.density.value=.8
+    shafts.maxDensity.value=.36
+    shafts.distanceAttenuation.value=1
+    this.diffuseShafts=bilateralBlur(shafts.getTextureNode(),undefined,1,.058)
+    // Leave both passes registered across time-of-day changes. Skip the
+    // per-frame raymarch and both blur passes in darkness or a downpour.
+    for(const node of [shafts,this.diffuseShafts]){
+     node.getUpdateBeforeType=()=>this.scatter.value.x>0?'frame':'none'
+    }
+   }
+   const sight=vec3(uv().sub(.5).mul(this.field),-1).normalize()
+   const alignment=sight.dot(this.sunView).max(0)
+   const phase=alignment.pow(6).mul(.92).add(.08)
+   const depth=p.getViewZNode().negate()
+   const visibility=this.diffuseShafts!.r.min(depth.sub(1.2).max(0).mul(.006))
+   color=color.add(this.scatter.mul(phase).mul(visibility))
   }
   pipe.outputNode=vec4(color,1)
   pipe.needsUpdate=true
  }
+ frameInterval(seconds:number){
+  if(this.mode==='Auto')this.resolution.frameInterval(seconds)
+ }
  measure(fps:number){
-  const high=this.mode==='120 Hz'
   if(this.mode==='Native')return
   // Avoid toggling quality every time a heavy reflection pass runs.
-  if(fps<(high?95:54)){this.pressured=true;this.relief=0}
+  if(fps<54){this.pressured=true;this.relief=0}
   else if(this.pressured){
-   this.relief=fps>=(high?118:59)?this.relief+1:0
+   this.relief=fps>=59?this.relief+1:0
    if(this.relief>=6)this.pressured=false
   }
   const native=this.resolution.scale===1
-  if(!this.resolution.measure(fps))return
+  if(!(this.mode==='Auto'?this.resolution.auto(fps):this.resolution.measure(fps,60)))return
   this.scenePass!.setResolutionScale(this.resolution.scale)
-  if(native!==(this.resolution.scale===1))this.output()
+  if(this.budget.adaptive)this.sharpenAmount.value=Math.min(.76,(1-this.resolution.scale)*3.2)
+  else if(native!==(this.resolution.scale===1))this.output()
  }
  splash(entry?:{x:number,z:number,level:number,age:number,power:number}){
   this.spray.visible=!!entry
@@ -285,10 +337,10 @@ export class View{
   if(!this.rain.visible)return
   const {position}=this.camera
   this.rainTime.value=time
-  this.rainOffset.value.set((position.x+this.land.origin.x)%46,position.y%17,(position.z+this.land.origin.z)%46)
+  this.rainOffset.value.set((position.x+this.land.origin.x+1.6*Math.sin(time*.85))%46,position.y%17,(position.z+this.land.origin.z)%46)
   this.rain.geometry.setDrawRange(0,Math.floor((this.low?2800:5400)*rain)*2)
   this.rain.position.copy(position)
-  this.precipitation.value.set(1.85, .12+.12*rain, .18+.82*light+this.flash*1.7)
+  this.precipitation.value.set(1.8+rain*1.7+Math.sin(time*.53)*1.1,.12+.16*rain,.15+.69*light+this.flash*.72)
  }
  private sunAxis=new T.Vector3()
  private sideAxis=new T.Vector3()
@@ -325,25 +377,31 @@ export class View{
    this.puddles+=(previous-this.puddles)*(previous>this.puddles?.81:.175)
   }
   const strike=seconds%19.73
-  this.flash=rain>.68?Math.max(0,1-strike*6, .61-Math.abs(strike-.27)*9):0
+  this.flash=rain>.68?.34*Math.exp(-Math.pow((strike-.25)/.22,2)):0
+  if(this.flash>0){
+   const azimuth=Math.floor(seconds/19.73)*2.399963
+   clouds.lightning.value.set(Math.cos(azimuth),.39,Math.sin(azimuth)).normalize()
+  }
   this.condition=rain>.68?'Thunderstorm':rain>.15?'Monsoon rain':mist>.65?'Mountain mist':sky.night>.77?'Night':sun>.54?'Golden hour':'Partly cloudy'
-  this.density.value=.000235+.00124*rain*rain+.00039*mist
-  this.haze.value.set(0x8da9b9).lerp(this.warm,sun*.34).lerp(this.overcast,rain*.43)
-  this.haze.value.multiplyScalar((.067+.933*sky.light)*(1-.53*rain)+this.flash)
+  this.density.value=.00044+.00194*rain*rain+.00122*mist+.00035*sky.night
+  this.haze.value.set(0x8dd8fa).lerp(this.warm,sun*.48).lerp(this.overcast,rain*.84)
+  this.haze.value.multiplyScalar((.175+.825*sky.light)*(1-.57*rain)+this.flash)
+  if(sky.night>0)this.haze.value.lerp(this.nightHaze,sky.night*.55)
   clouds.flash.value=this.flash
-  this.scene.environmentIntensity=(.09+.43*sky.light)*(1-.43*rain)+this.flash*2.1
-  const moonlit=sky.sun.y<-.09
+  skyTint(sky.light,sun,rain)
+  this.scene.environmentIntensity=(.19+.428*sky.light)*(1-.36*rain)+this.flash*2.1
+  const moonlit=sky.moonlit
   this.sun.color.copy(this.clear).lerp(this.warm,.13+sun*.79).lerp(this.overcast,rain)
   if(moonlit)this.sun.color.set(0x96c5ff)
-  this.sun.intensity=(moonlit?.49*sky.moonlight:2.9*sky.light*clamp(sky.sun.y*4.5,0,1))*(1-.94*rain)+this.flash*5
+  this.sun.intensity=(moonlit?.88*sky.moonlight:3.46*sky.light*clamp(sky.sun.y*4.5,0,1))*(1-.94*rain)+this.flash*5
   sunDirection.value.copy(clouds.sun.value)
   sunlight.value=moonlit?0:this.sun.intensity*.24
-  this.ambient.intensity=.17+sky.light*(.91+rain*.48)+this.flash*2.1
-  this.ambient.groundColor.set(0x645d58).lerp(this.overcast,sky.light*.26)
+  this.ambient.intensity=.59+sky.light*(.86+rain*.23)+this.flash*2.1
+  this.ambient.groundColor.set(0x947c73).lerp(this.overcast,sky.light*.26)
   this.ambient.color.set(0x99baff).lerp(this.skylight,sky.light)
-  this.renderer.toneMappingExposure=1.16-.23*sky.light+.08*rain
-  const adaptive=this.mode==='120 Hz'||this.mode==='Auto'
-  this.land.weather(pos,x,z,this.wet,this.puddles,!this.low&&(adaptive||this.resolution.scale>.85),lights,rain,this.camera.getWorldDirection(this.forward))
+  this.renderer.toneMappingExposure=1.27-.405*sky.light+.055*rain
+  const {adaptive,mirrorScale}=this.budget
+  this.land.weather(pos,x,z,this.wet,this.puddles,this.pressured?mirrorScale*.66:mirrorScale,lights,rain,this.camera.getWorldDirection(this.forward))
   this.land.cullPlants(this.camera,x,z,time,adaptive&&this.flash<.01,this.pressured,this.sun.castShadow)
   const dim=lights<.02?0:lights
   for(let i=0;i<this.beams.length;i++){
@@ -351,7 +409,8 @@ export class View{
    if(!vehicle){lamp.intensity=0;continue}
    lamp.intensity=dim*182
    const length=vehicle.userData.nose??2.1
-   lamp.position.set(side*.66,.77,-length).applyQuaternion(vehicle.quaternion).add(vehicle.position)
+   const lens=vehicle.userData.headlights
+   lamp.position.set(side*(lens?.[0]??.66),lens?.[1]??.77,lens?.[2]??-length).applyQuaternion(vehicle.quaternion).add(vehicle.position)
    this.beamTarget.set(side*2.28,-.54,-32).applyQuaternion(vehicle.quaternion).add(vehicle.position)
    lamp.target.position.copy(this.beamTarget)
   }
@@ -362,9 +421,18 @@ export class View{
   this.clouds.drift.value.set((seconds*.0005)%5,(seconds*.000155)%5)
   this.rainfall(rain,seconds%4096,sky.light)
   // Align to the shadow camera's axes, independently of the floating origin.
-  const grid=90/this.sun.shadow.mapSize.x
-  const source=moonlit?sky.moon:sky.sun
-  const light=this.sunAxis.set(source.x,Math.max(.17,source.y),source.z).normalize().multiplyScalar(86)
+  const grid=2*this.sun.shadow.camera.right/this.sun.shadow.mapSize.x
+  const light=this.sunAxis.copy(sky.source).normalize().multiplyScalar(86)
+  if(this.shafts){
+   const projection=this.camera.projectionMatrix.elements
+   this.field.value.set(2/projection[0],-2/projection[5])
+   this.sunView.value.copy(clouds.sun.value).applyQuaternion(this.inverseRotation.copy(this.camera.quaternion).invert())
+   // Rearward scattering is already supplied by aerial perspective.
+   // Fade out the raymarch completely before the sun is behind the viewer.
+   const strength=shaftStrength(sky.sun.y,rain,mist)*clamp((.33-this.sunView.value.z)*2.1,0,1)
+   this.scatter.value.copy(clouds.incident.value).multiplyScalar(1.65*strength)
+   this.shafts.resolutionScale=this.budget.shaftScale*(this.pressured?.72:1)
+  }
   const side=this.sideAxis.set(light.z,0,-light.x).normalize()
   const up=this.upAxis.crossVectors(light,side).normalize()
   const anchor=this.lightAnchor.set(x,pos.y,z)
@@ -378,7 +446,11 @@ export class View{
   // The shadow map already lives in world space. Reuse it between small
   // lighting steps, refreshing immediately as the vehicle moves.
   const interval=adaptive?this.pressured?1/18:1/26:1/60
-  if(time-this.lastShadow>=interval||pos.distanceToSquared(this.shadowCenter)>(adaptive?2.25:.64)){
+  // A planar reflection already submits a second scene. Stagger scheduled
+  // sun updates by at most one short frame. Motion still invalidates both.
+  const elapsed=time-this.lastShadow
+  const stagger=adaptive&&this.land.renderingReflection&&elapsed<interval+.016
+  if((elapsed>=interval&&!stagger)||pos.distanceToSquared(this.shadowCenter)>(adaptive?2.25:.64)){
    this.sun.shadow.needsUpdate=true
    this.lastShadow=time;this.shadowCenter.copy(pos)
   }
@@ -386,5 +458,6 @@ export class View{
  render(){
   if(this.pipeline)this.pipeline.render()
   else this.renderer.render(this.scene,this.camera)
+  this.land.finishPrimaryView()
  }
 }

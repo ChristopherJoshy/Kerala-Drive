@@ -11,18 +11,19 @@ import (
 // One browser runs the mapped lane and junction simulation for each NPC.
 // The world decides which vehicles exist and who may advance each one.
 type trafficPose struct {
-	ID    string  `json:"id"`
-	Kind  string  `json:"kind"`
-	X     float64 `json:"x"`
-	Y     float64 `json:"y"`
-	Z     float64 `json:"z"`
-	A     float64 `json:"a"`
-	Speed float64 `json:"v"`
-	Road  int64   `json:"road"`
-	Dir   int     `json:"dir"`
-	Wait  float64 `json:"wait,omitempty"`
-	Sign  string  `json:"sign,omitempty"`
-	Horn  uint32  `json:"horn,omitempty"`
+	ID    string      `json:"id"`
+	Kind  string      `json:"kind"`
+	X     float64     `json:"x"`
+	Y     float64     `json:"y"`
+	Z     float64     `json:"z"`
+	A     float64     `json:"a"`
+	Speed float64     `json:"v"`
+	Road  int64       `json:"road"`
+	Dir   int         `json:"dir"`
+	Wait  float64     `json:"wait,omitempty"`
+	Sign  string      `json:"sign,omitempty"`
+	Horn  uint32      `json:"horn,omitempty"`
+	Goal  *[2]float64 `json:"goal,omitempty"`
 }
 type trafficCar struct {
 	trafficPose
@@ -49,30 +50,25 @@ type trafficWorld struct {
 	lastShare time.Time
 }
 
-// Voice covers more than the visible car meet. Only send a complete
-// roster when the player opens the mute controls.
+// Only send a complete roster when the player opens the mute controls.
 func (w *world) listeners(c *client, now time.Time) {
 	if !c.ready || now.Sub(c.lastListeners) < 500*time.Millisecond {
 		return
 	}
 	c.lastListeners = now
 	names := map[string]string{}
-	for _, e := range w.members {
-		if e != c && e.active && e.conn != nil && e.ready && voiceDistanceSq(e, c) < voiceRange*voiceRange {
+	for e := range w.conversationNeighbors(c) {
+		if voiceDistanceSq(e, c) < voiceRange*voiceRange {
 			names[e.ID] = e.Name
 		}
 	}
 	send(c, map[string]any{"type": "listeners", "names": names})
 }
 
-func inEarshot(c *client, cell [2]int, grid map[[2]int][]*client) bool {
-	for i := -2; i <= 2; i++ {
-		for j := -2; j <= 2; j++ {
-			for _, e := range grid[[2]int{cell[0] + i, cell[1] + j}] {
-				if e != c && !e.muted[c.ID] && voiceDistanceSq(c, e) < voiceRange*voiceRange {
-					return true
-				}
-			}
+func (w *world) inEarshot(c *client) bool {
+	for e := range w.conversationNeighbors(c) {
+		if !e.muted[c.ID] && voiceDistanceSq(c, e) < voiceRange*voiceRange {
+			return true
 		}
 	}
 	return false
@@ -83,6 +79,9 @@ func (p trafficPose) rangeSq(c *client) float64 {
 	return x*x + z*z
 }
 func (p trafficPose) valid() bool {
+	if p.Goal != nil && math.Hypot(p.X-p.Goal[0], p.Z-p.Goal[1]) > 1300 {
+		return false
+	}
 	switch p.Kind {
 	case "ksrtc", "bus", "auto", "taxi", "sedan", "suv", "truck", "van":
 	default:
@@ -105,28 +104,36 @@ func sampleTime(now time.Time, stamp int64) int64 {
 
 // Only the current simulator applies a shared stop or impulse. Check a
 // contact against the short history the other driver could have seen.
+func nearTrafficContact(c *client, car *trafficCar, now time.Time) bool {
+	near := func(x, y, z float64) bool { return math.Abs(c.Y-y) < 3 && math.Hypot(c.X-x, c.Z-z) < 15 }
+	if near(car.X, car.Y, car.Z) {
+		return true
+	}
+	for _, p := range car.history {
+		if p.stamp > 0 && now.UnixMilli()-p.stamp <= 400 && near(p.x, p.y, p.z) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *world) trafficAction(c *client, m message, now time.Time) {
 	car := w.fleet[m.Ride]
 	if car == nil || !c.trafficEnabled || !c.ready || now.Sub(c.moved) > time.Second {
 		return
 	}
 	if m.Type == "impact" {
-		if c.ID == car.Owner || now.Sub(c.lastImpact) < 200*time.Millisecond || math.Hypot(m.X, m.Z) > 90 || (c.Model != "gt" && c.Model != "time" && c.Model != "coast") {
+		_, purchasedModel := lifeCars[c.Model]
+		if c.ID == car.Owner || now.Sub(c.lastImpact) < 200*time.Millisecond || math.Hypot(m.X, m.Z) > 90 || (c.Model != "gt" && c.Model != "time" && c.Model != "coast" && !purchasedModel) {
 			return
 		}
-		near := func(x, y, z float64) bool { return math.Abs(c.Y-y) < 3 && math.Hypot(c.X-x, c.Z-z) < 13 }
-		ok := near(car.X, car.Y, car.Z)
-		for _, p := range car.history {
-			if now.UnixMilli()-p.stamp <= 400 && near(p.x, p.y, p.z) {
-				ok = true
-			}
-		}
-		if !ok {
+		if !nearTrafficContact(c, car, now) {
 			return
 		}
 		c.lastImpact = now
+		w.notePursuitContact(c, car.ID, now)
 	} else {
-		if c.Model != "walk" || car.rangeSq(c) > 32*32 || math.Abs(c.Y-car.Y) > 3 || now.Sub(c.lastAction) < 100*time.Millisecond {
+		if c.Model != "walk" || car.rangeSq(c) > 32*32 || math.Abs(c.Y-car.Y) > 3 || m.Type == "hail" && now.Sub(c.lastAction) < 100*time.Millisecond {
 			return
 		}
 		c.lastAction = now
@@ -155,7 +162,7 @@ func (w *world) acceptTraffic(c *client, m message, now time.Time) {
 		}
 	}
 	for _, p := range m.Traffic {
-		if !p.valid() || p.rangeSq(c) > 470*470 {
+		if !p.valid() || p.rangeSq(c) > 1000*1000 || p.Goal == nil && p.rangeSq(c) > 470*470 {
 			continue
 		}
 		if car := w.fleet[p.ID]; car != nil {
@@ -199,8 +206,12 @@ func (w *world) shareTraffic(now time.Time, grid map[[2]int][]*client) {
 	w.lastShare = now
 	nearby := map[*client][]*trafficCar{}
 	riders := map[string][]string{}
+	owners := map[string]*client{}
 	for _, list := range grid {
 		for _, c := range list {
+			if c.trafficEnabled {
+				owners[c.ID] = c
+			}
 			if c.riding != "" {
 				riders[c.riding] = append(riders[c.riding], c.ID)
 			}
@@ -239,7 +250,12 @@ func (w *world) shareTraffic(now time.Time, grid map[[2]int][]*client) {
 			}
 		}
 		if next == nil {
-			if now.Sub(car.updated) > 1500*time.Millisecond {
+			owner := owners[car.Owner]
+			if car.Goal != nil && owner != nil && car.rangeSq(owner) <= 1000*1000 && now.Sub(owner.moved) <= time.Second {
+				if car.rangeSq(owner) > 450*450 {
+					nearby[owner] = append(nearby[owner], car)
+				}
+			} else if now.Sub(car.updated) > 1500*time.Millisecond {
 				delete(w.fleet, id)
 			}
 		} else if car.Owner != next.ID {
@@ -247,7 +263,7 @@ func (w *world) shareTraffic(now time.Time, grid map[[2]int][]*client) {
 			car.updated = now
 		}
 	}
-	for cell, list := range grid {
+	for _, list := range grid {
 		for _, c := range list {
 			if !c.trafficEnabled {
 				continue
@@ -266,7 +282,7 @@ func (w *world) shareTraffic(now time.Time, grid map[[2]int][]*client) {
 					passengers[id] = car.ID
 				}
 			}
-			send(c, map[string]any{"type": "traffic", "ack": c.ack, "cars": cars, "riders": passengers, "x": c.X, "z": c.Z, "listeners": inEarshot(c, cell, grid)})
+			send(c, map[string]any{"type": "traffic", "ack": c.ack, "cars": cars, "riders": passengers, "x": c.X, "z": c.Z, "listeners": w.inEarshot(c)})
 		}
 	}
 }
