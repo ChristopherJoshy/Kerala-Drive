@@ -10,7 +10,28 @@ import {Driver} from '../src/drive.ts'
 import {dustColour} from '../src/streetEffects.ts'
 import {snackStand} from '../src/snackStand.ts'
 import {playerCars} from '../src/vehicleCatalog.ts'
-import {playerModel} from '../src/vehicles.ts'
+import {playerModel,wheels,removeModel} from '../src/vehicles.ts'
+
+test('a jump leaves the ground once, follows gravity and lands without a hard fall',()=>{
+ const d=new Driver()
+ assert.equal(d.jump(),false)
+ d.mode='walk';d.swimming=true
+ assert.equal(d.jump(),false)
+ d.swimming=false;d.y=56
+ assert.equal(d.jump(),true)
+ assert.equal(d.jump(),false)
+ let high=0,impact=0,ticks=0
+ while(!d.grounded&&ticks++<150){
+  impact=d.walkFloor(56,ticks<4)
+  high=Math.max(high,d.y-56)
+ }
+ assert.ok(high>.85&&high<.95)
+ assert.ok(impact>4&&impact<4.4&&ticks>96&&ticks<110)
+ assert.equal(d.y,56)
+ assert.equal(d.jump(),true)
+ d.place(0,0,0)
+ assert.ok(d.grounded&&d.verticalSpeed===0)
+})
 
 test('all 14 district reactions move the rig and return to a neutral gait',()=>{
  const actor=walkingPerson(3)
@@ -152,5 +173,27 @@ test('all car cockpits keep double-size mirror glass, wheel clearance and a fitt
   const wheel=car.getObjectByName('steering_wheel').getWorldPosition(new Vector3())
   assert.ok(wheel.z-gauge.z>.155&&gauge.y<car.userData.eye[1]-.12,id)
   assert.ok(car.getObjectByName('console_display'),id)
+  const lap=hands.getObjectByName('driver_lap')
+  const gas=lap.getObjectByName('gas_foot'),brake=lap.getObjectByName('brake_foot')
+  const pedal=gas.rotation.x,rest=brake.rotation.x
+  hands.visible=true
+  const initial=rim.quaternion.clone()
+  const top=new Vector3(0,0,-1).applyQuaternion(initial)
+  for(const turn of [-1,-.2,0,.2,1]){
+   wheels(car,turn*.6,0,false,0,1,1/60,false,undefined,turn,Number(turn>0),Number(turn<0))
+   const rotated=new Vector3(0,0,-1).applyQuaternion(rim.quaternion)
+   assert.ok(Math.abs(rotated.x-Math.sign(turn))<1e-5,id+' direction')
+   if(!turn)assert.ok(rotated.distanceTo(top)<1e-5)
+   assert.equal(gas.rotation.x<pedal-.2,turn>0)
+   assert.equal(brake.rotation.x<rest-.2,turn<0)
+  }
+  const cloth=lap.children.find(mesh=>mesh.name==='textile').geometry.attributes.position
+  const sides=new Set()
+  for(let i=0;i<cloth.count;i++){
+   sample.fromBufferAttribute(cloth,i).applyMatrix4(lap.matrixWorld).project(camera)
+   if(Math.abs(sample.x)<.6&&sample.y<0&&sample.y>-.99&&sample.z<1)sides.add(Math.sign(sample.x))
+  }
+  assert.equal(sides.size,2,id+' knees below field of view')
+  removeModel(car)
  }
 })

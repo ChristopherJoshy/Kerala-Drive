@@ -114,6 +114,17 @@ type Progress=(event:{loaded:number,total:number})=>void
 // Range only static files on the frontend. Keep verified pieces across
 // retries, validate the exact interval, and never splice two releases.
 export async function readAsset(url:string,partial:boolean,report?:Progress,priority=0,mandatory=true){
+ // Browsers may discard 206 responses between visits. Store only a
+ // complete static file. Revalidate unversioned maps on every visit.
+ let cache:Cache|undefined,cached:Response|undefined
+ if(partial){
+  try{
+   cache=await globalThis.caches?.open('kerala-static-v1')
+   cached=await cache?.match(url)
+  }catch{/* Private browsing may disable persistent storage. */}
+  if(cached&&/^\/assets\/[^/]+-[\w-]{8}\.ktx2$/.test(url))return cached
+ }
+ const validator=cached?.headers.get('ETag')
  const parts:Blob[]=[]
  let offset=0,size=0,etag:string|null=null
  do{
@@ -123,9 +134,11 @@ export async function readAsset(url:string,partial:boolean,report?:Progress,prio
    if(partial){
     headers.set('Range','bytes='+offset+'-'+end)
     if(etag)headers.set('If-Range',etag)
+    else if(validator)headers.set('If-None-Match',validator)
    }
    const response=await fetch(url,{signal,headers,cache:attempt?'reload':'default',priority:priority>=1000?'low':'auto'})
    progress()
+   if(response.status===304&&validator&&cached)return cached
    if(!response.ok||!response.body){
     if(!mandatory&&!offset&&response.status<500&&response.status!==408)return response
     void response.body?.cancel()
@@ -169,7 +182,10 @@ export async function readAsset(url:string,partial:boolean,report?:Progress,prio
   parts.push(result.blob)
   offset+=result.blob.size;size=result.total;etag=result.tag
  }while(offset<size)
- return new Response(new Blob(parts))
+ const blob=new Blob(parts)
+ const headers=etag?{ETag:etag}:undefined
+ if(cache&&etag)void cache.put(url,new Response(blob,{headers})).catch(()=>{})
+ return new Response(blob,{headers})
 }
 
 export function readMap(path:string,priority=0){

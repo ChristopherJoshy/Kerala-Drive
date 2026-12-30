@@ -308,8 +308,13 @@ test('grove culling retains shadows and recovers hidden trees when the view rota
    for(const tree of trees(g))tree.onAfterRender(null,null,camera)
    assert.equal(count(g),total)
   }
-  trimGrove(g,64,64,hidden,new T.Frustum(new T.Plane(new T.Vector3(1,0,0),1000)))
+  const visible=new T.Frustum(new T.Plane(new T.Vector3(1,0,0),1000))
+  trimGrove(g,64,64,hidden,visible)
   assert.equal(count(g),total)
+  trimGrove(g,64,64,hidden,undefined,{active:true,hidden:()=>true},visible)
+  for(const tree of trees(g))tree.onBeforeRender(null,null,new T.PerspectiveCamera())
+  assert.equal(count(g),total,'rear-view trees survive front-view occlusion')
+  for(const tree of trees(g))tree.onAfterRender(null,null,new T.PerspectiveCamera())
   trimGrove(g,64,64)
   assert.equal(count(g),total)
  }

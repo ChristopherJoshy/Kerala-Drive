@@ -34,6 +34,10 @@ const designs:Design[]=[
  ['work','crop',0x97583e,0x35262e,0x85575f,0x384358,0xeab55e,2],
  ['kurta','bun',0xc48e68,0x3b2a42,0x608c8f,0x476071,0xe9b18e,0]
 ]
+export function driverOutfit(variant:number){
+ const [,,skin,,shirt,pants]=designs[variant%designs.length]
+ return {skin,shirt,pants}
+}
 export function person(seated:boolean,variant=0,passenger=false,compact=passenger,uniformed=false,grip?:P):T.Mesh{
  variant=((variant%designs.length)+designs.length)%designs.length
  const key=`${seated}:${variant}:${passenger}:${compact}:${uniformed}:${grip??""}`

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {BodyDamage,crush} from '../src/damage.ts'
 import {CameraBoom,releaseOrbit} from '../src/cameraBoom.ts'
 import {renderRatio} from '../src/lighting.ts'
-import {wheelPedal,mouseAxis,rimLock,wheelAxis,assist} from '../src/steering.ts'
+import {wheelPedal,mouseAxis,rimLock,wheelAxis,assist,TouchWheel,steerToward} from '../src/steering.ts'
 import {depressions,fieldSize,pitDepth,wheelContact} from '../src/surface.ts'
 import {playerModel,wheels,removeModel} from '../src/vehicles.ts'
 import {playerCars} from '../src/vehicleCatalog.ts'
@@ -27,6 +27,33 @@ test('chase arm clears a wall inside the old blind spot, then smoothly recovers'
  assert.ok(boom.height>=8*.42+.44)
  assert.equal(releaseOrbit(.5,0),.5)
  assert.equal(releaseOrbit(.5,4),0)
+})
+
+test('touch wheel unwraps 900 degrees, holds at the stops and can reverse immediately',()=>{
+ const wheel=new TouchWheel()
+ const at=i=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]
+ wheel.start(...at(0),false)
+ for(let i=1;i<=20;i++){
+  wheel.move(...at(i))
+  assert.ok(Math.abs(wheel.value*450-i*22.5)<1e-6)
+ }
+ wheel.move(...at(21))
+ assert.equal(wheel.value,1)
+ for(let i=20;i>=-19;i--)wheel.move(...at(i))
+ assert.ok(Math.abs(wheel.value+1)<1e-6)
+ wheel.move(0,0);wheel.move(1,0)
+ assert.ok(Math.abs(wheel.value+1)<1e-6)
+ wheel.start(0,0,false);wheel.move(.3,.8)
+ assert.equal(wheel.value,.3)
+ wheel.start(-.7,.2,true)
+ assert.equal(wheel.value,-.7)
+ for(const hz of [30,60,120]){
+  let x=0
+  for(let i=0;i<hz*.5;i++)x=steerToward(x,1,1/hz)
+  assert.equal(x,1)
+  for(let i=0;i<hz*.3;i++)x=steerToward(x,0,1/hz)
+  assert.equal(x,0)
+ }
 })
 
 test('wheel, mouse, pedal and steering assistance inputs are bounded',()=>{

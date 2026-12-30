@@ -77,6 +77,7 @@ export class StreetPlay{
   scene.add(this.gun,this.charge)
   const button=(b:HTMLButtonElement,key:string,label:string,symbol:string)=>{
    b.title=label+' · '+key;b.setAttribute('aria-label',b.title);b.textContent=symbol
+   if(b!==this.steal)b.dataset.hint=key==='I'?'1':key
    b.onclick=()=>this.act(key);this.menu.append(b)
   }
   button(this.steal,'K','Take snacks','Take · K')
@@ -279,7 +280,9 @@ export class StreetPlay{
    const pitch=Math.asin(this.camera.getWorldDirection(this.look).y)
    const raise=(this.loadingUntil?-.85:pitch)+.16*Math.max(0,1-(performance.now()-this.shot)/145)
    this.actor.arms.value.x+=raise;this.actor.arms.value.y+=raise
-  }else if(falling)pose(this.actor,'fall',Math.max(.2,-this.d.verticalSpeed*.1))
+   if(falling)this.actor.posture.value.z=.7
+  }else if(falling&&this.d.verticalSpeed>-4.8)pose(this.actor,'jump',.2,Math.min(1,(4.8+this.d.verticalSpeed)*.8))
+  else if(falling)pose(this.actor,'fall',Math.max(.2,-this.d.verticalSpeed*.1))
   else oneShot(this.actor,this.action,this.age)
  }
  draw(dt:number){

@@ -462,8 +462,10 @@ export class View{
   }
  }
  render(){
+  const extraPass=this.land.renderingReflection||this.sun.shadow.needsUpdate
   if(this.pipeline)this.pipeline.render()
   else this.renderer.render(this.scene,this.camera)
   this.land.finishPrimaryView()
+  return extraPass
  }
 }

@@ -1,6 +1,32 @@
 // Gamepad API reports normalized travel, regardless of the USB driver's
 // mechanical range. Set 900 degrees in the wheel driver for a 1:1 rim.
 export const rimLock=2.5*Math.PI
+// A drag started on the rim can cross twelve o'clock repeatedly. Starting
+// on the hub keeps the short horizontal swipe useful for quick corrections.
+export class TouchWheel{
+ value=0
+ private last?:number
+ private swipe=false
+ start(x:number,y:number,walk:boolean){
+  this.swipe=walk||Math.hypot(x,y)<.42
+  this.last=undefined
+  this.move(x,y)
+ }
+ move(x:number,y:number){
+  if(this.swipe){this.value=Math.max(-1,Math.min(1,x));return}
+  if(Math.hypot(x,y)<.26){this.last=undefined;return}
+  const angle=Math.atan2(y,x)
+  if(this.last!==undefined){
+   const delta=angle-this.last
+   this.value=Math.max(-1,Math.min(1,this.value+Math.atan2(Math.sin(delta),Math.cos(delta))/rimLock))
+  }
+  this.last=angle
+ }
+}
+export function steerToward(current:number,target:number,dt:number){
+ const step=dt*(current*target<=0&&current!==0?5:3.6)
+ return current+Math.max(-step,Math.min(step,target-current))
+}
 export function wheelAxis(value:number,deadZone=.025){
  if(!Number.isFinite(value))return 0
  return Math.sign(value)*Math.min(1,Math.max(0,(Math.abs(value)-deadZone)/(1-deadZone)))

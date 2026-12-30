@@ -38,6 +38,9 @@ export async function prepareMaps(renderer:T.WebGPURenderer,low:boolean,adaptive
  // In adaptive modes keep the road directly below the camera at 2K.
  // Other surfaces keep the same scanned material and complete mip chain.
  const sources=low||adaptive||!Object.keys(full).length?compact:full
+ const connection=(navigator as Navigator&{connection?:{saveData?:boolean,downlink?:number}}).connection
+ // Use the complete 1K mip chain on metered or slow Auto connections.
+ const compactRoad=low||connection?.saveData||(connection?.downlink??Infinity)<4
  if(!Object.keys(sources).length)return
  const loader=new KTX2Loader().setTranscoderPath('/basis/').setWorkerLimit(2).detectSupport(renderer)
  try{
@@ -45,7 +48,7 @@ export async function prepareMaps(renderer:T.WebGPURenderer,low:boolean,adaptive
   // particular, avoid a burst of all 25 large maps on a mobile connection.
   const queue=Object.entries(sources).map(([file,url])=>{
    const name=file.split('/').at(-1)!
-   const road=!low&&adaptive&&name.startsWith('asphalt_02')
+   const road=!compactRoad&&adaptive&&name.startsWith('asphalt_02')
    return {file,url:road?full['../textures/2k/'+name]??url:url,job:download()}
   }).values()
   async function load(){
@@ -631,15 +634,22 @@ export class Scenery{
  visible(x:number,y:number,z:number,radius:number){
   const b=this.bounds
   b.center.set(x,y,z)
-  if(this.sunShadows&&b.center.distanceToSquared(this.lastEye)<(this.rear?135*135:55*55))return true
+  if(this.sunShadows&&b.center.distanceToSquared(this.lastEye)<55*55)return true
   b.radius=radius+3+b.center.distanceTo(this.lastEye)*.035
+  if(this.rear?.intersectsSphere(b))return true
   return (this.frustum.intersectsSphere(b)||this.mirrorActive&&this.reflectedView.intersectsSphere(b))&&
     (this.mirrorActive||!this.walls.hidden(b))
  }
  private sunShadows=false
- private rear=false
- set rearView(enabled:boolean){
-  if(this.rear!==enabled){this.rear=enabled;this.lastEye.x=Infinity}
+ private rear?:T.Frustum
+ private lastRear=new T.Vector3()
+ set rearView(frustum:T.Frustum|undefined){
+  // The car can turn independently of a free-looking cockpit camera.
+  if(this.rear!==frustum||frustum&&this.lastRear.dot(frustum.planes[5].normal)<.99982){
+   this.lastEye.x=Infinity
+   if(frustum)this.lastRear.copy(frustum.planes[5].normal)
+  }
+  this.rear=frustum
  }
  finishPrimaryView(){this.refreshMirror=undefined}
  get renderingReflection(){return !!this.refreshMirror}
@@ -702,11 +712,11 @@ export class Scenery{
    if(!(mesh instanceof T.Mesh)||!mesh.geometry.boundingBox||!mesh.geometry.boundingSphere)continue
    const box=this.streetBox.copy(mesh.geometry.boundingBox).translate(group.position)
    const distance=box.distanceToPoint(camera.position)
-   if(this.rear||shadows&&mesh.castShadow&&distance<160){mesh.visible=true;continue}
+   if(shadows&&mesh.castShadow&&distance<160){mesh.visible=true;continue}
    box.expandByScalar(5+(distance+2*mesh.geometry.boundingSphere.radius)*(mirror?.049:.031))
-   mesh.visible=this.frustum.intersectsBox(box)||mirror&&this.reflectedView.intersectsBox(box)
+   mesh.visible=this.frustum.intersectsBox(box)||mirror&&this.reflectedView.intersectsBox(box)||!!this.rear?.intersectsBox(box)
   }
-  for(const group of this.vegetation.values())trimGrove(group,x,z,this.rear?undefined:this.frustum,mirror?this.reflectedView:undefined,this.walls)
+  for(const group of this.vegetation.values())trimGrove(group,x,z,this.frustum,mirror?this.reflectedView:undefined,this.walls,this.rear)
   // Grass is excluded from the reflection cameras. Cull individual
   // clumps near the boundary instead of drawing an entire 16 m tile.
   for(const group of this.grasses.values())if(group.visible)trimGrove(group,x,z,this.frustum,undefined,this.walls)

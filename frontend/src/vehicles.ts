@@ -103,17 +103,18 @@ function rest(obj:T.Object3D){
  if(!saved){saved=obj.quaternion.clone();rests.set(obj,saved)}
  return saved
 }
-export function wheels(car:T.Group,steer:number,spin:number,braking?:boolean,speedMps?:number,gear?:number,dt=0,electric?:boolean,wheelTravel?:readonly number[],wheelInput?:number){
+export function wheels(car:T.Group,steer:number,spin:number,braking?:boolean,speedMps?:number,gear?:number,dt=0,electric?:boolean,wheelTravel?:readonly number[],wheelInput?:number,gas=0,brake=0){
  const body=car.children[0]
  if(!body)return
  let hands=handsByCar.get(car)
  if(hands===undefined){hands=car.getObjectByName('cockpit_hands')??null;handsByCar.set(car,hands)}
  const shift=gear===undefined?undefined:animateShifter(car,gear,dt,speedMps??0,electric)
- const rotation=wheelInput===undefined?steer*5.3:wheelInput*rimLock
- if(hands?.visible)poseHands(hands,rotation/5.3,shift)
+ // Positive road steer is right. The tilted cabin rim rotates around local +Y.
+ const rotation=-(wheelInput===undefined?steer*5.3:clamp(wheelInput,-1,1)*rimLock)
+ if(hands?.visible)poseHands(hands,rotation,shift,gas,brake)
  const {track,wheelbase,modelScale=1}=car.userData
  if(body instanceof T.LOD){
-  for(const {object} of body.levels)animateWheels(object,steer,spin,track,wheelbase,braking,modelScale,wheelTravel,rotation)
+  for(const {object} of body.levels)if(object.visible)animateWheels(object,steer,spin,track,wheelbase,braking,modelScale,wheelTravel,rotation)
  }else animateWheels(body,steer,spin,track,wheelbase,braking,modelScale,wheelTravel,rotation)
  if(speedMps!==undefined){
   addInstruments(car)

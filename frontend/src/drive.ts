@@ -112,11 +112,16 @@ export class Driver {
   this.pitPeak.fill(0);this.roadHit=0
   this.swimming=false
  }
+ jump(){
+  if(this.mode!=='walk'||!this.grounded||this.swimming)return false
+  this.grounded=false;this.verticalSpeed=4.2
+  return true
+ }
  // Walking uses the same vertical state as the suspension, but steps and
  // shore transitions follow the ground directly. Only unsupported drops
  // accumulate enough vertical speed to trigger a hard landing.
  walkFloor(floor:number,shore=false){
-  if(this.swimming||shore||(this.grounded&&floor>=this.y-.42)){
+  if(this.swimming||(this.grounded&&(shore||floor>=this.y-.42))){
    this.y=floor;this.grounded=true;this.verticalSpeed=0
    return 0
   }

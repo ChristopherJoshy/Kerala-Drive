@@ -1,4 +1,5 @@
 """Check touch driving, landmark photographs and local voice using a fake device."""
+import math
 from pathlib import Path
 import sys
 
@@ -103,6 +104,31 @@ with sync_playwright() as playwright:
         session.send("Input.dispatchTouchEvent", dict(type="touchStart" if points else "touchEnd",
                                                      touchPoints=list(points)))
 
+    wheel = page.locator("#steer").bounding_box()
+    def rim(angle):
+        return dict(id=3, x=wheel["x"]+wheel["width"]*(.5+.4*math.cos(angle)),
+                    y=wheel["y"]+wheel["height"]*(.5+.4*math.sin(angle)))
+    touch(rim(0))
+    for step in range(1, 23):
+        session.send("Input.dispatchTouchEvent", dict(type="touchMove", touchPoints=[rim(step*math.pi/8)]))
+    page.wait_for_function("parseFloat(steer.style.transform.slice(7))>449",timeout=3000)
+    touch()
+    page.wait_for_function("!steer.style.transform",timeout=3000)
+    page.wait_for_function("!!document.fullscreenElement",timeout=3000)
+    page.evaluate("document.exitFullscreen()")
+    # Chromium suppresses taps during the browser's fullscreen transition.
+    page.wait_for_function("!document.fullscreenElement")
+    page.wait_for_timeout(600)
+    page.locator("#leave").tap()
+    page.wait_for_function("position.model==='walk' && !!document.fullscreenElement",timeout=4000)
+    page.wait_for_timeout(400)
+    ground=page.evaluate('position.y')
+    page.get_by_role("button", name="Jump", exact=True).tap()
+    page.wait_for_function("y=>position.y>y+.5",arg=ground,timeout=2500)
+    page.wait_for_function("y=>Math.abs(position.y-y)<.05",arg=ground,timeout=2500)
+    page.locator("#leave").tap()
+    page.wait_for_function("position.model!=='walk'")
+    print("Touch wheel, jump and fullscreen return passed.",flush=True)
     gas, brake = finger("KeyW", 1), finger("KeyS", 2)
     touch(gas)
     page.wait_for_function("position.speed>5")

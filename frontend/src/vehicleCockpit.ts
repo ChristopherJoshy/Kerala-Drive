@@ -1,6 +1,7 @@
 import * as T from 'three/webgpu'
 import {Assembly,type Vec} from './vehicleSurfaces.ts'
-import {electricBody,highClearance,isSport,type Shape} from './vehicleCoachwork.ts'
+import {driverOutfit} from './people.ts'
+import {electricBody,highClearance,type Shape} from './vehicleCoachwork.ts'
 import type {ShiftGrip} from './vehicleGearshift.ts'
 
 const dark=0x212330,chrome=0x8d99ad
@@ -54,11 +55,52 @@ export function cockpitWheel(where:T.Group,p:Vec,s:Shape){
  return wheel
 }
 
-const skinTones=[0xa96847,0x9e603e,0xc7905f,0xb47654,0x85503d,0xbe825e,0xc08e66,0x915c49,0xa4674e,0xb57a53,0x97583e,0xc48e68]
+// Fit the lap and heel pivots to the actual footwell, including short
+// cab-over cars. The driving camera is at the eye, so omit the head.
+function seatedBody(group:T.Group,eye:Vec,pivot:Vec,floor:number,dashZ:number,shirt:number,pants:number){
+ const [x,y,z]=eye
+ const a=new Assembly(),hip=y-.615
+ const seam=new T.Color(pants).lerp(new T.Color(0xa8bdd3),.24)
+ const heelZ=Math.max(dashZ+.31,z-.76)
+ const kneeZ=Math.max(heelZ+.055,z-.495)
+ const kneeY=Math.min(pivot[1]-.134,Math.max(y-.558,floor+.255))
+ const lap=new T.Group()
+ lap.name='driver_lap'
+ a.box('textile',shirt,[x,hip+.174,z+.025],[.366,.37,.213],.08,.09)
+ a.box('textile',pants,[x,hip,z-.011],[.342,.151,.205],.064)
+ a.box('textile',0x252b36,[x,hip+.06,z-.103],[.344,.047,.034],.013)
+ a.panel('textile',0x232635,[[x+.185,y-.19,z-.066],[x+.146,y-.158,z-.066],[x-.151,hip+.082,z-.119],[x-.112,hip+.044,z-.119]],[0,0,-1])
+ for(const side of [-1,1]){
+  const kx=x+side*.128,fx=x+side*.095
+  const elbow:Vec=[x+side*.203,y-.51,z-.108]
+  a.rod('textile',shirt,[x+side*.153,hip+.306,z+.024],elbow,.067,10,.051)
+  a.add('textile',shirt,new T.SphereGeometry(.053,10,7).translate(...elbow))
+  const knee:Vec=[kx,kneeY,kneeZ]
+  const heel=floor+.038
+  a.rod('textile',pants,[x+side*.094,hip,z-.015],knee,.094,12,.076)
+  a.add('textile',pants,new T.SphereGeometry(1,14,9).scale(.077,.079,.082).translate(...knee))
+  a.rod('textile',pants,knee,[fx,heel+.056,heelZ-.017],.073,12,.05)
+  a.rod('textile',seam,[x+side*.177,hip+.036,z-.048],[kx+side*.07,kneeY+.032,kneeZ],.003,5)
+  a.rod('textile',pants,[fx,heel+.066,heelZ-.017],[fx,heel+.037,heelZ-.014],.055,10)
+  // The shoe and rubber pad rotate together about the planted heel.
+  const foot=new T.Group(),shoe=new Assembly()
+  foot.name=side<0?'brake_foot':'gas_foot'
+  foot.position.set(fx,heel,heelZ)
+  shoe.box('rubber',0xb6bcc4,[0,-.018,-.082],[.103,.025,.225],.012)
+  shoe.add('textile',0x283247,new T.SphereGeometry(1,12,8).scale(.052,.044,.124).translate(0,.016,-.079))
+  shoe.box('textile',0x50607b,[0,.046,-.075],[.073,.045,.104],.018)
+  for(let i=0;i<4;i++)shoe.rod('textile',0xf2e9d4,[-.034,.069,-.061-i*.014],[.034,.069,-.066-i*.014],.003,5)
+  shoe.box('rubber',0x151b23,[0,-.044,-.167],[side<0?.14:.077,.028,.121],.011)
+  shoe.mount(foot,false);lap.add(foot)
+ }
+ a.mount(lap,false)
+ group.add(lap)
+}
 
 function appendHand(to:T.Group,side:number,skin:T.ColorRepresentation){
  const a=new Assembly(),hand=new T.Group()
- a.add('skin',skin,new T.SphereGeometry(1,12,8).scale(.035,.048,.023).rotateZ(side*.23))
+ a.add('skin',skin,new T.SphereGeometry(1,12,8).scale(.034,.049,.026).rotateZ(side*.19))
+ a.rod('skin',skin,[0,-.014,0],[-side*.016,-.036,.018],.029,10,.027)
  const knuckle=new T.Color(skin).lerp(new T.Color(0xe6a47b),.21)
  for(let i=0;i<4;i++){
   const y=.032-i*.020,z=-.010+i*.0016,x=side*(.018+i*.0015)
@@ -75,8 +117,7 @@ function appendHand(to:T.Group,side:number,skin:T.ColorRepresentation){
 
 function sleeve(to:T.Group,side:number,skin:T.ColorRepresentation,color:T.ColorRepresentation){
  const a=new Assembly(),group=new T.Group()
- a.rod('skin',skin,[0,0,0],[0,.82,0],.040,10,.028)
- a.rod('skin',skin,[0,.80,0],[0,1,0],.029,10,.029)
+ a.rod('skin',skin,[0,0,0],[0,1,0],.041,12,.026)
  a.rod('textile',color,[0,0,0],[0,.395,0],.049,11,.044)
  a.rod('textile',0x272936,[0,.369,0],[0,.413,0],.044,11)
  if(side<0){
@@ -88,44 +129,45 @@ function sleeve(to:T.Group,side:number,skin:T.ColorRepresentation,color:T.ColorR
  return group
 }
 
-export function cockpitHands(where:T.Group,p:Vec,eye:Vec,s:Shape,variant:number){
+export function cockpitHands(where:T.Group,p:Vec,eye:Vec,s:Shape,variant:number,floor:number,dashZ:number){
  const group=new T.Group()
  group.name='cockpit_hands';group.visible=false
  group.userData={pivot:p,eye,radius:wheelRadius(s)}
- const skin=skinTones[variant%skinTones.length]
- const color=s.style==='rally'?0x653f47:s.style==='prototype'?0x474763:electricBody(s.style)?0x355e68:0x566680
- for(const side of [-1,1]){appendHand(group,side,skin);sleeve(group,side,skin,color)}
+ const {skin,shirt,pants}=driverOutfit(variant)
+ for(const side of [-1,1]){appendHand(group,side,skin);sleeve(group,side,skin,shirt)}
+ seatedBody(group,eye,p,floor,dashZ,shirt,pants)
  where.add(group)
  poseHands(group,0)
 }
 
-export function poseHands(group:T.Object3D,steer:number,shift?:ShiftGrip){
+export function poseHands(group:T.Object3D,turn:number,shift?:ShiftGrip,gas=0,brake=0){
  const {pivot,eye,radius}=group.userData
- const turn=steer*5.3
+ const [left,right]=group.children[4].children
+ left.rotation.x=.83-.24*brake
+ right.rotation.x=.82-.29*gas
  for(const side of [-1,1]){
   const hand=group.children[side<0?0:2],arm=group.children[side<0?1:3]
   const grip=side<0?Math.PI+.39:-.39
-  // Once the driver goes beyond a quarter turn, the leading hand releases
-  // and regrips higher on the rim. Stagger the trailing hand's release.
+  // Regrip before the descending hand reaches a knee. Stagger hands
+  // so one stays on the rim through each complete revolution.
   const first=side===-Math.sign(turn)
-  const progress=Math.max(0,Math.abs(turn)-(first?1.61:2.40))
-  const cycles=Math.floor(progress/1.56)
-  const reset=T.MathUtils.clamp((progress-cycles*1.56)/.83,0,1)
-   *(side===1&&shift?1-shift.blend:1)
-  const signed=turn-Math.sign(turn)*(cycles+reset*reset*(3-2*reset))*1.56
-  const clear=Math.sin(reset*Math.PI)*.048
+  const stride=1.28,progress=Math.max(0,Math.abs(turn)-(first?.94:1.58))
+  const cycles=Math.floor(progress/stride)
+  const reset=T.MathUtils.clamp((progress-cycles*stride)/.56,0,1)
+  const signed=turn-Math.sign(turn)*(cycles+reset*reset*(3-2*reset))*stride
+  const clear=Math.sin(reset*Math.PI)*.042*(side===1&&shift?1-shift.blend:1)
   mark.set(...rimPoint(radius,grip-signed))
   goal.set(mark.x,.026+clear,mark.z).applyAxisAngle(xAxis,tilt)
   goal.x+=pivot[0];goal.y+=pivot[1];goal.z+=pivot[2]
-  hand.quaternion.setFromAxisAngle(axle,signed)
+  hand.quaternion.setFromAxisAngle(axle,signed*.72)
   if(side<0&&shift){
    goal.lerp(shift.point,shift.blend)
    goal.y+=Math.sin(shift.blend*Math.PI)*.062
    hand.quaternion.slerp(shift.electric?driveGrip:gearGrip,shift.blend)
   }
   hand.position.copy(goal)
-  other.set(eye[0]+side*.195,Math.min(eye[1]-.458,pivot[1]-.274)+Math.cos(grip-signed)*.019,eye[2]+.073)
-  temp.set(side*-.025,-.04,.027).applyQuaternion(hand.quaternion).add(goal)
+  other.set(eye[0]+side*.203,eye[1]-.51,eye[2]-.108)
+  temp.set(side*-.016,-.036,.018).applyQuaternion(hand.quaternion).add(goal)
   temp2.copy(temp).sub(other)
   arm.position.copy(other)
   arm.scale.y=temp2.length()

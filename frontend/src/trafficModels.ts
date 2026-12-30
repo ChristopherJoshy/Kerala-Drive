@@ -300,20 +300,27 @@ function interior(a:Assembly,body:T.Group,s:Shape,variant:number,player:boolean)
  const dashLift=style==='camper'?.118:highClearance(style)||style==='van'||style==='bubble'?.143:cabOver?.148:0
  const dashZ=f+Math.max(cabOver?.133:.185,(p-f)*.47)
  const dashY=belt+.012+(player?dashLift:0)
- const floor=Math.max(s.wheel*.85,belt-.475)
+ const floor=player?Math.max(.124,Math.min(y-.13,belt-.545)):Math.max(s.wheel*.85,belt-.475)
  const eyeY=Math.min(height-(player?.184:.125),y+.765),eyeZ=z+(cabOver?.245:tall?.131:.094)
  a.box('textile',black,[0,floor,(f+r)*.5],[width*.918,.141,r-f],.034)
  let gauge:Vec=[x,dashY+.115,dashZ+.139]
  if(player){
   gauge=premiumDashboard(a,body,s,[x,eyeY,eyeZ],dashY,dashZ,f,p,floor)
   const centerZ=Math.min(z-.14,dashZ+.43)
-  const shiftZ=Math.max(dashZ+.327,Math.min(centerZ-.056,eyeZ-.59))
+  const shiftZ=Math.max(dashZ+.417,Math.min(centerZ+.048,eyeZ-.55))
   const lift=dashLift*(cabOver?.95:.76)
   const rails=[shiftZ-.133,shiftZ-.036,Math.max(shiftZ+.11,centerZ+.11),Math.max(shiftZ+.232,centerZ+.232)]
-  a.loft('textile',palette.skin,rails.map((zz,i)=>{
+  const tunnel=rails.map((zz,i)=>{
    const top=belt-.217+lift*(1-i*.17)+(3-i)*.022,w=.098+i*.012
-   return [[-w,top-.038,zz],[-w*.816,top-.009,zz],[0,top+.011,zz],[w*.816,top-.009,zz],[w,top-.038,zz]]
-  }),[0,1,0])
+   return [[-w,top-.038,zz],[-w*.816,top-.009,zz],[0,top+.011,zz],[w*.816,top-.009,zz],[w,top-.038,zz]] as Vec[]
+  })
+  a.loft('textile',palette.skin,tunnel,[0,1,0])
+  for(const side of [-1,1])a.loft('rubber',palette.dash,tunnel.map(row=>{
+   const edge=row[side<0?0:4]
+   return [edge,[edge[0],floor,edge[2]]]
+  }),[side,0,0])
+  const back=tunnel[3]
+  a.panel('rubber',palette.dash,[...back,[back[4][0],floor,rails[3]],[back[0][0],floor,rails[3]]],[0,0,1])
   cockpitShifter(body,[0,belt-.176+lift,shiftZ],s)
  }else{
   a.box('rubber',0x292938,[0,dashY,dashZ],[width*.888,.145,.331],.056)
@@ -371,8 +378,8 @@ function interior(a:Assembly,body:T.Group,s:Shape,variant:number,player:boolean)
    }
   }
  }
- const steeringZ=Math.min(eyeZ-.32,Math.max(dashZ+.313,eyeZ-(cabOver?.58:tall?.76:.69)))
- const steeringY=player?eyeY-(eyeZ-steeringZ)*.625:belt-.059
+ const steeringZ=Math.min(eyeZ-.32,Math.max(dashZ+.313,eyeZ-(cabOver?.58:tall?.73:.69)))
+ const steeringY=player?eyeY-(eyeZ-steeringZ)*.60:belt-.059
  // Outside the cockpit the driver is one cached mesh. Fit its hands to
  // the rim at nine and three, in the seated model's own coordinates.
  const driverY=Math.max(.018,eyeY-1.01),driverZ=eyeZ+.035,scaleY=Math.min(1,(eyeY-.018)/.988)
@@ -388,7 +395,7 @@ function interior(a:Assembly,body:T.Group,s:Shape,variant:number,player:boolean)
   }
  }
  return {driver,eye:[x,eyeY,eyeZ] as Vec,steering:[x,steeringY,steeringZ] as Vec,
-  gauge,bonnet:[0,belt+.19,f-.36] as Vec}
+  floor:floor+.071,dashZ,gauge,bonnet:[0,belt+.19,f-.36] as Vec}
 }
 
 function steering(where:T.Group,p:Vec){
@@ -446,7 +453,7 @@ function passengerCar(s:Shape,variant:number,far:boolean,player=false,id?:Player
   root.userData.gauge=cabinRig.gauge
   if(player){
    cockpitWheel(body,cabinRig.steering,s)
-   if(id)cockpitHands(root,cabinRig.steering,cabinRig.eye,s,variant)
+   if(id)cockpitHands(root,cabinRig.steering,cabinRig.eye,s,variant,cabinRig.floor,cabinRig.dashZ)
   }
  }
  if(!far)root.add(contactShade(width*1.40,length*1.29))

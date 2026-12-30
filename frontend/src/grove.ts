@@ -793,7 +793,7 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
 
 
 const bounds=new T.Sphere()
-export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.Frustum,walls?:import('./visibility.ts').WallCuller){
+export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.Frustum,walls?:import('./visibility.ts').WallCuller,rear?:T.Frustum){
  const ox=x-g.userData.x,oz=z-g.userData.z
  for(const mesh of g.children){
   if(!(mesh instanceof T.InstancedMesh)||!mesh.userData.source)continue
@@ -812,8 +812,9 @@ export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.
    // Reject a whole species batch before touching any per-instance data.
    bounds.copy(mesh.boundingSphere!)
    bounds.center.add(g.position);bounds.radius+=lowPlant?6:12
-   if((!view.intersectsSphere(bounds)&&(lowPlant||!mirror?.intersectsSphere(bounds)))||
-      (!mirror&&walls?.hidden(bounds))){
+   if((lowPlant||!rear?.intersectsSphere(bounds))&&
+      ((!view.intersectsSphere(bounds)&&(lowPlant||!mirror?.intersectsSphere(bounds)))||
+      (!mirror&&walls?.hidden(bounds)))){
     mesh.count=0;mesh.visible=false
     continue
    }
@@ -839,9 +840,10 @@ export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.
     // of the cached frustum. A fixed 12 m margin dwarfs nearby shrubs.
     const padding=lowPlant?4:5.5+Math.sqrt(d)*.025
     bounds.radius+=padding
+    const inRear=!lowPlant&&rear?.intersectsSphere(bounds)
     const outside=!view.intersectsSphere(bounds)&&(lowPlant||!mirror?.intersectsSphere(bounds))
     bounds.radius-=padding-(lowPlant?1:3)
-    if(outside||!mirror&&walls?.active&&walls.hidden(bounds)){
+    if(!inRear&&(outside||!mirror&&walls?.active&&walls.hidden(bounds))){
      shadowOnly?.push(i)
      continue
     }

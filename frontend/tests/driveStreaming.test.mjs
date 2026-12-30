@@ -62,6 +62,30 @@ test('an interrupted range keeps its prefix and rejects a changed release',async
  assert.deepEqual(requests,['bytes=0-524287',...Array(3).fill('bytes=524288-1048575')])
 })
 
+test('return visits reuse versioned textures and revalidate maps before using cached bytes',async t=>{
+ const previous=globalThis.caches,files=new Map()
+ globalThis.caches={open:async()=>({
+  match:async url=>files.get(url)?.clone(),
+  put:async (url,res)=>files.set(url,res)
+ })}
+ t.after(()=>{if(previous)globalThis.caches=previous;else delete globalThis.caches})
+ let calls=0,tag='"v1"',value='one'
+ t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+  calls++
+  if(headers.get('If-None-Match')===tag)return new Response(null,{status:304})
+  return new Response(value,{status:206,headers:{'Content-Range':'bytes 0-2/3',ETag:tag}})
+ })
+ const get=async url=>(await readAsset(url,true)).text()
+ for(let i=0;i<2;i++)assert.equal(await get('/assets/road-77kYE4Dc.ktx2'),'one')
+ assert.equal(calls,1)
+ assert.equal(await get('/map'),'one')
+ assert.equal(await get('/map'),'one')
+ assert.equal(calls,3)
+ tag='"v2"';value='two'
+ assert.equal(await get('/map'),'two')
+ assert.equal((await files.get('/map').text()),'two')
+})
+
 test('a server ignoring Range supplies a single complete representation',async t=>{
  const mock=t.mock.method(globalThis,'fetch',async()=>new Response('plain'))
  assert.equal(await (await readAsset('/a',true)).text(),'plain')

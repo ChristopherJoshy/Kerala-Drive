@@ -42,8 +42,14 @@ with sync_playwright() as pw:
   for key in ['a','d','ArrowLeft','ArrowRight']:
    p.keyboard.down(key);p.wait_for_timeout(300);p.keyboard.up(key)
   assert abs(p.evaluate('pose.a')-after)<.001
-  p.keyboard.press('i')
+  p.keyboard.press('1')
   p.wait_for_function('!sight.hidden')
+  ground=p.evaluate('pose.y')
+  p.keyboard.press('Space')
+  p.wait_for_function("y=>pose.y>y+.55",arg=ground,timeout=2500)
+  p.wait_for_function("y=>Math.abs(pose.y-y)<.05",arg=ground,timeout=2500)
+  assert p.evaluate('!sight.hidden')
+  print('Jumped and landed with pistol equipped',flush=True)
   p.mouse.down(button='right');p.wait_for_timeout(490)
   p.screenshot(path='backend/data/shooter-aim.jpg')
   p.mouse.click(539,316)
@@ -85,6 +91,13 @@ with sync_playwright() as pw:
   print('shot, strafe and reload',p.evaluate('events'),flush=True)
   p.keyboard.press('e')
   p.wait_for_function("pose.model!=='walk'&&!document.pointerLockElement",timeout=5000)
+  p.evaluate("document.exitFullscreen()")
+  p.wait_for_function("!document.fullscreenElement")
+  p.keyboard.press('c')
+  p.wait_for_function("!!document.fullscreenElement",timeout=3000)
+  p.keyboard.press('/')
+  p.wait_for_function("panel.open && document.getElementById('tab2').getAttribute('aria-selected')==='true'")
+  print('Keyboard fullscreen return and controls help passed',flush=True)
   assert not errors,errors
  finally:
   print(errors,flush=True)

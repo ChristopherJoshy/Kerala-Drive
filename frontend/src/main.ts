@@ -6,7 +6,7 @@ import {shoreCrossing} from './pedestrianContact'
 import {WalkCamera} from './walkCamera'
 import {CameraBoom,releaseOrbit} from './cameraBoom'
 import {BodyDamage,crush} from './damage'
-import {assist,mouseAxis,wheelAxis,wheelPedal} from './steering'
+import {assist,mouseAxis,wheelAxis,wheelPedal,rimLock,TouchWheel,steerToward} from './steering'
 import {openLeaderboard} from './leaderboard'
 import './leaderboard.css'
 import {alignShade} from './vehicleSurfaces'
@@ -46,11 +46,14 @@ import {driveLead} from './driveStreaming'
 
 const sound=new Sound()
 addEventListener('pointerdown',()=>{sound.start();sound.cue('open')},{once:true})
-let fullscreenTried=false
-function startFullscreen(){
- if(fullscreenTried||!document.fullscreenEnabled||!navigator.userActivation?.isActive)return
- fullscreenTried=true
- if(!document.fullscreenElement)void document.documentElement.requestFullscreen().catch(()=>{})
+let autoFullscreen=localStorage.autoFullscreen!=='off',fullscreenPending=false
+async function startFullscreen(){
+ if(!autoFullscreen||fullscreenPending||document.fullscreenElement||!document.fullscreenEnabled||document.hidden)return
+ if(navigator.userActivation&&!navigator.userActivation.isActive)return
+ fullscreenPending=true
+ try{await document.documentElement.requestFullscreen()}
+ catch{/* Embedded views and some mobile browsers deny fullscreen. */}
+ finally{fullscreenPending=false}
 }
 document.addEventListener('submit',e=>{if(e.target===el('driverForm')&&!el('identity').hasAttribute('open'))startFullscreen()})
 const profile=chooseName()
@@ -100,7 +103,7 @@ const carry=new Carry(view.scene,land,net,d,pedestrians,notify,()=>parked,()=>ca
 carry.onLanded=()=>{thirdPerson=true;blend=false}
 const effects=new StreetEffects(view.scene),scenes=new Cutscenes(view.scene,sound,effects,reducedMotion)
 const street=new StreetPlay(view.scene,land,net,pedestrians,playerWalk,sound,effects,d,view.camera,notify,
- ()=>!busy&&!panel.open&&!scenes.locked&&net.admitted&&d.mode==='walk'&&!d.swimming&&d.grounded&&!carry.active)
+ ()=>!busy&&!panel.open&&!scenes.locked&&net.admitted&&d.mode==='walk'&&!d.swimming&&(d.grounded||d.verticalSpeed>-4.8)&&!carry.active)
 street.onLook=(dx,dy)=>{d.a+=dx;tilt=clamp(tilt+dy,-1.27,1.29)}
 street.onDown=()=>{
  keys.clear();carry.detach()
@@ -243,6 +246,7 @@ let lookUntil=0
 const temp=new T.Vector3()
 function waitScreen(msg:string){busy=true;net.ready=false;keys.clear();holder.hidden=false;stage(msg);sound.chatter.stop();sound.cue('open')}
 function resetCamera(){
+ releaseWheel();wheelTurn=0;steer.style.transform=''
  if(d.mode!=='walk')releaseMouse()
  boom.reset();footCamera.reset()
  jolt=0
@@ -423,7 +427,7 @@ function exit(){
  if(carry.lifting||carry.riding){notify('Release first · U');return}
  if(trip){jobs.send({action:'alight'});return}
  stopRecording()
- if(entry)return
+ if(entry||d.mode==='walk'&&!d.grounded)return
  if(ride){
   d.x+=Math.cos(d.a)*-2.1;d.z+=Math.sin(d.a)*-2.1;ride=undefined;d.mode='walk';d.place(d.x,d.z,d.a)
  }else if(parked){
@@ -453,9 +457,9 @@ function offer(){
 
  }
 }
-function show(html:string){keys.clear();mouseTurn=0;panel.classList.remove('settings');el('content').innerHTML=html;if(!panel.open)panel.showModal();panel.scrollTop=0}
+function show(html:string){resetControls();panel.classList.remove('settings');el('content').innerHTML=html;if(!panel.open)panel.showModal();panel.scrollTop=0}
 function mapMenu(initial?:LifeLocation,driver?:Pin){
- keys.clear();mouseTurn=0
+ resetControls()
  panel.addEventListener('close',()=>{
   sample=last=performance.now();frames=acc=0
  },{once:true})
@@ -498,14 +502,16 @@ function menu(){
  ${matchMedia('(pointer:coarse)').matches?'<button id="tilt">'+(tiltSteering?'Disable tilt steering':'Enable tilt steering')+'</button>':''}
  <label>Manual gearbox · Q / Z<input type="checkbox" id="manual" ${d.manual?'checked':''}></label>
  <label>Mouse steering · drag to look<input type="checkbox" id="mouseSteer" ${mouseSteer?'checked':''}></label>
- <label>900° wheel · Gamepad axis 1<input type="checkbox" id="wheelMode" ${wheelMode?'checked':''}></label>
+ <p>900° steering · 450° each way. Turn the outer rim or swipe from the centre.</p>
+ <label>USB wheel · Gamepad axis 1<input type="checkbox" id="wheelMode" ${wheelMode?'checked':''}></label>
  <label>Gas / brake · axes 2 / 3, rest +1<input type="checkbox" id="pedalAxes" ${pedalAxes?'checked':''} ${wheelMode?'':'disabled'}></label>
+ <label>Auto fullscreen<input type="checkbox" id="autoFullscreen" ${autoFullscreen?'checked':''}></label>
  <label>Gentle steering &amp; throttle<input type="checkbox" id="assisted" ${assisted?'checked':''}></label>
  <label>Player duels<input type="checkbox" id="duels" ${localStorage.duels==='on'?'checked':''}></label>
  <label>Kidnapping & pranks · 45 s max<input type="checkbox" id="chaos" ${localStorage.chaos==='on'?'checked':''}></label>
  <p>When both players enable this, the first grab wins. Pull the highlighted knots to escape. Switch off to leave.</p>
  <label>Road vibration &amp; camera feedback<input type="checkbox" id="tactile" ${tactile?'checked':''}></label>
- ${[['Drive','WASD / ↑ ← ↓ →'],['Brake / reverse','S'],['Handbrake','Space'],['Boost / sprint','Shift'],['Camera','C'],['Look around','Drag'],['Wave / popper','N / P'],['Take / return snacks','K'],['Paint pistol / fire','I / L']].map(([label,key])=>`<div class="binding">${label}<kbd>${key}</kbd></div>`).join('')}
+ ${[['Drive','WASD / ↑ ← ↓ →'],['Brake / reverse','S'],['Jump / handbrake','Space'],['Boost / sprint','Shift'],['Camera','C'],['Look around','Drag'],['Wave / popper','N / P'],['Take / return snacks','K'],['Pistol','1 or I'],['Aim / fire','Right / left click'],['Fire / reload','L / R'],['Enter / exit','E'],['Lift / release','G / U'],['Aim & throw','Hold Y'],['Tie','T'],['Ask for a ride','B'],['Jobs / interact','J / X'],['Map / recover','M / F'],['Horn / music','H / R'],['Shift up / down','Q / Z'],['Microphone','V'],['Unlock mouse','Backquote'],['Controls','/']].map(([label,key])=>`<div class="binding">${label}<kbd>${key}</kbd></div>`).join('')}
  </section><section><h2>Graphics</h2>
  <label>Quality<select id="quality">${['Auto','Fast','Native','FSR 1'].map(v=>`<option ${v===view.mode?'selected':''}>${v}</option>`).join('')}</select></label>
  <label>Bloom &amp; colour<input type="checkbox" id="cinematic" ${view.cinematic?'checked':''}></label>
@@ -640,6 +646,7 @@ function menu(){
  const pedalsInput=el('pedalAxes') as HTMLInputElement
  el('wheelMode').onchange=()=>{wheelMode=!wheelMode;pedalsInput.disabled=!wheelMode;localStorage.wheelMode=wheelMode?'on':'off'}
  pedalsInput.onchange=()=>{pedalAxes=pedalsInput.checked;localStorage.pedalAxes=pedalAxes?'on':'off'}
+ el('autoFullscreen').onchange=()=>{autoFullscreen=!autoFullscreen;localStorage.autoFullscreen=autoFullscreen?'on':'off';if(autoFullscreen)void startFullscreen()}
  el('assisted').onchange=()=>{assisted=!assisted;localStorage.assisted=assisted?'on':'off'}
  el('tactile').onchange=()=>{tactile=!tactile;localStorage.tactile=tactile?'on':'off';jolt=0}
  el('chat').onkeydown=e=>{if(e.key==='Enter'){const data=(e.target as HTMLInputElement).value.trim();if(data)net.send({type:'say',data});panel.close()}}
@@ -726,30 +733,44 @@ actions.KeyR=()=>{
  else{menu();el('tab4').click()}
 }
 for(const key of ['N','P','K','I','L'])actions['Key'+key]=()=>street.act(key)
+actions.Digit1=actions.KeyI
+actions.Slash=()=>{releaseMouse();menu();el('tab2').click()}
+actions.Backquote=()=>document.pointerLockElement?releaseMouse():captureMouse()
+function jump(){
+ if(!ride&&!trip&&!entry&&!carry.active&&!net.life?.fishing)d.jump()
+}
 function pedals(){
  el('lower').hidden=el('higher').hidden=!d.manual||d.power==='electric'
 }
 el('lower').onclick=actions.KeyZ
 el('higher').onclick=actions.KeyQ
 const steer=el('steer')
-let wheelTurn=0,wheelPointer=-1,wheelX=0
-function turnTouch(value:number){
- wheelTurn=clamp(value,-1,1)
- steer.style.transform='rotate('+wheelTurn*118+'deg)'
+const touchControls=matchMedia('(pointer:coarse), (max-width:880px)')
+const touchWheel=new TouchWheel(),space=el('space')
+let wheelPointer=-1,wheelX=0,wheelY=0,wheelRadius=1,wheelTurn=0
+function releaseWheel(){
+ wheelPointer=-1;touchWheel.value=0
+}
+function resetControls(){
+ keys.clear();mouseTurn=wheelTurn=0;releaseWheel()
+ steer.style.transform=''
+ for(const button of document.querySelectorAll('[data-key].on'))button.classList.remove('on')
 }
 steer.onpointerdown=e=>{
- if(busy||!net.admitted||wheelPointer!==-1)return
+ if(busy||scenes.locked||!net.admitted||wheelPointer!==-1)return
  startDrive()
  wheelPointer=e.pointerId;steer.setPointerCapture(wheelPointer)
  const r=steer.getBoundingClientRect()
- wheelX=r.left+r.width/2
- turnTouch((e.clientX-wheelX)/(steer.clientWidth*.46))
+ wheelX=r.left+r.width/2;wheelY=r.top+r.height/2;wheelRadius=steer.clientWidth*.46
+ touchWheel.value=wheelTurn
+ touchWheel.start((e.clientX-wheelX)/wheelRadius,(e.clientY-wheelY)/wheelRadius,d.mode==='walk')
 }
-steer.onpointermove=e=>{if(e.pointerId===wheelPointer)turnTouch((e.clientX-wheelX)/(steer.clientWidth*.46))}
-steer.onlostpointercapture=()=>{wheelPointer=-1;turnTouch(0)}
+steer.onpointermove=e=>{
+ if(e.pointerId===wheelPointer)touchWheel.move((e.clientX-wheelX)/wheelRadius,(e.clientY-wheelY)/wheelRadius)
+}
+steer.onlostpointercapture=e=>{if(e.pointerId===wheelPointer)releaseWheel()}
 const driveKeys=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight','Space','ShiftLeft','ShiftRight'])
-// Fullscreen and pointer lock need a trusted input. Don't re-enter
-// fullscreen after the player has deliberately exited with Escape.
+// Only resume fullscreen on a gameplay gesture. Escape still releases the mouse.
 const world=el('world')
 function captureMouse(){
  if(d.mode!=='walk'||document.pointerLockElement||busy||panel.open||scenes.locked||carry.riding)return
@@ -762,8 +783,14 @@ function releaseMouse(){
 document.addEventListener('pointerlockchange',()=>{
  if(document.pointerLockElement!==world){carry.cancelThrow();street.focus(false)}
 })
+// Changing fullscreen between a touch release and its synthesized click
+// cancels the click on Android. Let HUD buttons run their action first.
 addEventListener('pointerup',e=>{
- if(e.button===0&&!busy&&!panel.open&&net.admitted)startFullscreen()
+ if(e.button!==0||busy||panel.open||!net.admitted)return
+ if(e.target===world||e.target instanceof Element&&e.target.closest('#steer,[data-key]'))void startFullscreen()
+})
+addEventListener('click',e=>{
+ if(e.button===0&&!busy&&!panel.open&&net.admitted&&e.isTrusted)void startFullscreen()
 })
 // Keep native editing, dialog navigation, links and the map's own zoom.
 for(const event of ['contextmenu','auxclick','mousedown','dragstart','selectstart','wheel']){
@@ -789,6 +816,7 @@ addEventListener('keydown',e=>{
  }
  if(carry.restrained&&e.code!=='Escape'){carry.act(e.code);return}
  if(driveKeys.has(e.code)){
+  if(e.code==='Space')jump()
   keys.add(e.code)
   if(!e.code.startsWith('Shift'))startDrive()
  }else if(actions[e.code]){sound.start();actions[e.code]()}
@@ -801,9 +829,9 @@ addEventListener('keyup',e=>{
  }
  if(e.code==='KeyE'&&!panel.open&&!busy&&net.admitted)startFullscreen()
 })
-addEventListener('blur',()=>{keys.clear();mouseTurn=0;carry.cancelThrow();street.focus(false)})
+addEventListener('blur',()=>{resetControls();carry.cancelThrow();street.focus(false)})
 document.addEventListener('visibilitychange',()=>{
- keys.clear();carry.cancelThrow();acc=frames=0;last=sample=performance.now()
+ resetControls();carry.cancelThrow();acc=frames=0;last=sample=performance.now()
  if(document.hidden)music.stop()
  sound.visibility(document.hidden)
  syncMic()
@@ -816,6 +844,7 @@ for(const button of document.querySelectorAll<HTMLElement>('[data-key]')){
  const code=button.dataset.key!
  button.onpointerdown=e=>{
   if(e.button!==0||busy||scenes.locked||!net.admitted)return
+  if(code==='Space')jump()
   button.setPointerCapture(e.pointerId);keys.add(code);button.classList.add('on');startDrive()
  }
  button.onlostpointercapture=()=>{keys.delete(code);button.classList.remove('on')}
@@ -928,11 +957,16 @@ function controls(dt:number){
   input.gas=Math.max(input.gas,wheelPedal(pad.axes[1]))
   input.brake=Math.max(input.brake,wheelPedal(pad.axes[2]))
  }
- input.turn=wheelTurn||down('KeyD','ArrowRight')-down('KeyA','ArrowLeft')
- if(!input.turn&&tiltSteering&&Math.abs(tiltInput)>.065)input.turn=tiltInput
- const axis=pad?.axes[0]??0
- if(!input.turn)input.turn=wheelAxis(axis,wheelMode?.014:.055)
- if(mouseSteer&&!input.turn&&d.mode!=='walk')input.turn=mouseTurn
+ const walking=d.mode==='walk',held=wheelPointer!==-1
+ const digital=down('KeyD','ArrowRight')-down('KeyA','ArrowLeft')
+ const tiltAxis=tiltSteering&&Math.abs(tiltInput)>.065?tiltInput:0
+ const analog=tiltAxis||wheelAxis(pad?.axes[0]??0,wheelMode?.014:.055)||(mouseSteer&&!walking?mouseTurn:0)
+ const target=held?touchWheel.value:digital||analog
+ const turn=walking||held||(!digital&&analog)?target:steerToward(wheelTurn,target,dt)
+ if(turn!==wheelTurn&&touchControls.matches){
+  steer.style.transform=turn?'rotate('+turn*(walking?90:rimLock*180/Math.PI)+'deg)':''
+ }
+ input.turn=wheelTurn=turn
  if(assisted&&d.mode!=='walk'){
   const setting=assist(d.speed,d.steer,input.turn)
   input.turn=setting.turn;input.gas*=setting.throttle
@@ -1087,7 +1121,8 @@ function physics(dt:number){
     scenes.start('burst',d,()=>{void travel(d,atlas.hospital(d.x,d.z))})
     return
    }
-   if(landed>3.5){sound.action('land');street.perform('flinch')}
+   if(landed>3.5)sound.action('land')
+   if(landed>5)street.perform('flinch')
   }
   if(!walk&&time>nextHit&&impact>.6){
     nextHit=time+.3;sound.impact(impact)
@@ -1143,7 +1178,6 @@ function draw(dt:number,d=displayPose(),preparing=false){
  const walk=d.mode==='walk'
  const cockpit=!parked&&camera===1
  rearView.set(car,cockpit)
- land.rearView=cockpit
  if(hands)hands.visible=cockpit
  if(instruments)instruments.visible=cockpit||walk||!!orbit
  if(shifter)shifter.visible=cockpit||walk||!!orbit
@@ -1152,8 +1186,9 @@ function draw(dt:number,d=displayPose(),preparing=false){
  else{
   car.position.set(d.x-land.origin.x,d.y+.006+d.compression,d.z-land.origin.z)
   car.rotation.set(d.pitch,-d.a,d.roll,'YXZ')
-  wheels(car,d.steer,d.spin,input.slide||input.brake>0&&d.speed>=0||d.regen>1,d.speed,d.gear,dt,d.power==='electric',d.wheelTravel,wheelMode?input.turn:undefined)
+  wheels(car,d.steer,d.spin,input.slide||input.brake>0&&d.speed>=0||d.regen>1,d.speed,d.gear,dt,d.power==='electric',d.wheelTravel,wheelTurn,input.gas,input.brake)
  }
+ land.rearView=cockpit?rearView.bounds():undefined
  if(shade)alignShade(shade,car,parked||trip?undefined:d)
  pos.set(d.x-land.origin.x,d.y+.04,d.z-land.origin.z)
  if(entry){
@@ -1214,8 +1249,8 @@ function draw(dt:number,d=displayPose(),preparing=false){
  carry.draw()
  traffic.distant.draw(traffic.cars,cam,view.low,land)
  if(preparing)return
- view.render()
- if(cockpit)rearView.draw(view.renderer,view.scene,time,view.low)
+ const extraPass=view.render()
+ if(cockpit)rearView.draw(view.renderer,view.scene,time,view.low,extraPass)
  net.labels(cam)
  if(view.flash>.1&&time-lastThunder>5){lastThunder=time;sound.thunder()}
 }
@@ -1286,7 +1321,13 @@ function frame(now:number){
    hud(d,atlas,traffic.cars,net,placeName(),parked,following??destination,patrol,following?undefined:navigation)
    const prompt=ride?'Leave ride · E':parked&&dist(d,parked)<5?'Enter car · E':parked&&nearby()?'Ask for a lift · B':''
    el('action').hidden=!prompt||!!net.life?.fishing||d.swimming||carry.lifting||carry.riding;el('action').textContent=prompt
-   el('speedometer').hidden=d.mode==='walk'
+   const walking=d.mode==='walk'
+   el('speedometer').hidden=walking
+   if(space.classList.contains('walking')!==walking){
+    space.classList.toggle('walking',walking)
+    space.setAttribute('aria-label',walking?'Jump':'Handbrake')
+   }
+   space.hidden=walking&&(d.swimming||carry.active||!!net.life?.fishing)
    const passenger=!!(trip||ride),speed=Math.abs(d.speed),bus=d.mode==='bus'
    const passengerGear=Math.min(6,1+Math.floor(speed/6))
    sound.update({

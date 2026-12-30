@@ -62,27 +62,27 @@ export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,eye:Vec,y:numbe
   return [[x0+dx,crown-.013,gaugeZ+.020],[x0+dx,crown-.009,gaugeZ+.024]]
  }),[0,0,1])
 
- const saddleZ=z+.211
+ const saddleZ=z+.204
  a.box('rubber',0x313947,[0,y-.15,saddleZ+.03],[.258,.325,.161],.045,.16)
- a.box('trim',0x6b7585,[0,y-.112,saddleZ+.121],[.199,.079,.049],.016,.15)
+ a.box('trim',0x6b7585,[0,y-.044,saddleZ+.121],[.199,.079,.049],.016,.15)
  const dial=vehicleLabel(electricBody(s.style)?'EV   •   READY':highClearance(s.style)?'4 × 4':s.style.toUpperCase(),'#122634','#80ffe0',.177,.052,true)
- dial.name='console_display';dial.rotation.x=.15;dial.position.set(0,y-.113,saddleZ+.149);body.add(dial)
+ dial.name='console_display';dial.rotation.x=.15;dial.position.set(0,y-.045,saddleZ+.149);body.add(dial)
  for(const side of [-1,1]){
-  const ventX=side*width*.790,ventY=y-.008,ventZ=z+.151
+  const ventX=side*width*.750,ventY=y-.008,ventZ=z+.133
   a.box('rubber',dark,[ventX,ventY,ventZ],[.179,.071,.058],.020,-.07)
   a.box('trim',0x708096,[ventX,ventY-.023,ventZ+.031],[.134,.009,.016],.004)
   for(let i=0;i<3;i++)a.box('trim',0x56647a,[ventX,ventY+(i-1)*.014,ventZ+.031],[.126,.004,.009],.002)
-  a.rod('trim',metal,[side*.069,y-.176,saddleZ+.094],[side*.069,y-.176,saddleZ+.117],.023,12)
-  a.rod('rubber',dark,[side*.069,y-.176,saddleZ+.114],[side*.069,y-.176,saddleZ+.124],.016,10)
+  a.rod('trim',metal,[side*.069,y-.108,saddleZ+.094],[side*.069,y-.108,saddleZ+.117],.023,12)
+  a.rod('rubber',dark,[side*.069,y-.108,saddleZ+.114],[side*.069,y-.108,saddleZ+.124],.016,10)
  }
- a.box('paint',0x9b2d43,[0,y-.173,saddleZ+.123],[.025,.019,.014],.004)
+ a.box('paint',0x9b2d43,[0,y-.105,saddleZ+.123],[.025,.019,.014],.004)
  for(let i=0;i<5;i++){
-  a.box('trim',0x758198,[(i-2)*.030,y-.232,saddleZ+.112],[.022,.016,.016],.004)
+  a.box('trim',0x758198,[(i-2)*.030,y-.159,saddleZ+.112],[.022,.016,.016],.004)
  }
  for(const side of [-1,1]){
-  const pedalX=x0+side*.064
-  a.box('trim',0x6e7480,[pedalX,floor+.076,z+.11],[side>0?.033:.052,.069,.016],.008,.2)
-  a.box('rubber',0x303741,[pedalX,floor+.083,z+.121],[side>0?.027:.043,.051,.013],.008,.2)
+  const matZ=(z+eyeZ)*.5
+  a.box('rubber',0x171e27,[side*x0,floor+.073,matZ],[s.width*.224,.012,eyeZ-z-.26],.006)
+  for(let i=0;i<7;i++)a.box('rubber',0x303946,[side*x0+(i-3)*.04,floor+.08,matZ],[.012,.004,eyeZ-z-.34])
  }
 
  // Size the offset from the actual eye to the left edge of the housing.

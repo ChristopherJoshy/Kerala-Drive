@@ -67,30 +67,48 @@ export class RearView{
   }
  }
 
- draw(renderer:T.WebGPURenderer,scene:T.Scene,now:number,low:boolean){
+ private frustum=new T.Frustum()
+ private clip=new T.Matrix4()
+ // All three mirrors share this exact view. Make its bounds available
+ // to the world before the main pass decides which batches to keep.
+ bounds(){
   const car=this.active
   if(!this.enabled||!car||!this.panes.length)return
-  // Refresh sooner on a sharp turn. Reuse the wide view at a lower
-  // cadence on straight roads and keep small devices on the lighter target.
-  if(now<this.next&&Math.abs(this.heading.dot(car.quaternion))>.9997)return
-  this.heading.copy(car.quaternion)
-  this.next=now+1/(low?16:30)
-  const h=low?192:256
-  if(this.buffer.height!==h)this.buffer.setSize(h*aspect,h)
   const camera=this.camera
   const {length,height}=car.userData
   camera.position.copy(car.position).add(this.offset.set(0,height*.81,length*.45).applyQuaternion(car.quaternion))
   this.direction.set(0,-.088,1).applyQuaternion(car.quaternion)
   camera.up.set(0,1,0).applyQuaternion(car.quaternion)
   camera.lookAt(this.direction.add(camera.position))
+  camera.updateMatrixWorld()
+  this.clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+  return this.frustum.setFromProjectionMatrix(this.clip,camera.coordinateSystem)
+ }
+
+ draw(renderer:T.WebGPURenderer,scene:T.Scene,now:number,low:boolean,extraPass:boolean){
+  const car=this.active
+  if(!this.enabled||!car||!this.panes.length)return
+  // Refresh sooner on a sharp turn. Reuse the wide view at a lower
+  // cadence on straight roads and keep small devices on the lighter target.
+  // Avoid scheduling a third scene on the same frame as a reflection
+  // or shadow refresh. A sharp turn or a missed deadline takes priority.
+  if(this.next&&now<this.next+(extraPass?.012:0)&&Math.abs(this.heading.dot(car.quaternion))>.9997)return
+  this.heading.copy(car.quaternion)
+  this.next=now+1/(low?16:30)
+  const h=low?192:256
+  if(this.buffer.height!==h)this.buffer.setSize(h*aspect,h)
+  const camera=this.camera
   // The primary pass has already updated sun shadows and wet surfaces.
   // Never include the cabin or sample a texture while writing to it.
-  const target=renderer.getRenderTarget(),visible=car.visible
+  const target=renderer.getRenderTarget(),visible=car.visible,automatic=scene.matrixWorldAutoUpdate
   try{
    car.visible=false
+   // No transforms change between the main and rear passes.
+   scene.matrixWorldAutoUpdate=false
    renderer.setRenderTarget(this.buffer)
    renderer.render(scene,camera)
   }finally{
+   scene.matrixWorldAutoUpdate=automatic
    renderer.setRenderTarget(target)
    car.visible=visible
   }

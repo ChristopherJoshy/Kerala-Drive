@@ -1,6 +1,6 @@
 import type {walkingPerson} from './people.ts'
 
-export type Gesture='wave'|'row'|'whistle'|'drum'|'point'|'pour'|'shade'|'serve'|'clap'|'catch'|'kick'|'taste'|'salute'|'stretch'|'flinch'|'grab'|'fall'|'struggle'|'cuff'|'arrest'|'shoot'
+export type Gesture='wave'|'row'|'whistle'|'drum'|'point'|'pour'|'shade'|'serve'|'clap'|'catch'|'kick'|'taste'|'salute'|'stretch'|'flinch'|'grab'|'jump'|'fall'|'struggle'|'cuff'|'arrest'|'shoot'
 const clamp=(t:number)=>Math.min(1,Math.max(0,t))
 
 // Signed shoulder and elbow angles layer over the existing stride, independent
@@ -26,6 +26,7 @@ export function pose(actor:ReturnType<typeof walkingPerson>,kind:Gesture,seconds
   case 'stretch':right=left=2.75;spread=.11;lean=-.09;break
   case 'flinch':right=1.12;left=1.32;fore=other=1.45;lean=-.3;break
   case 'grab':right=1.45;fore=.17;left=.32;lean=.21;break
+  case 'jump':right=-.52;left=.86;fore=.74;other=.93;spread=.14;kick=.84;lean=.13;break
   case 'fall':right=1.9+.54*s;left=1.9-.54*s;spread=.23;kick=.63*c;lean=-.12;break
   case 'struggle':right=1.16+s;left=1.16-s;fore=.92+c*.7;other=.92-c*.7;lean=.13*c;break
   case 'cuff':right=left=-.65;fore=other=.44;spread=-.174;lean=.16;break

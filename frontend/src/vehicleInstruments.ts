@@ -90,7 +90,7 @@ export function addInstruments(car:T.Group){
 
 export function vehicleSpeed(car:T.Group,mps:number){
  const gauge=clusters.get(car)
- if(gauge&&Number.isFinite(mps))display(gauge,Math.abs(mps)*3.6)
+ if(gauge?.group.visible&&Number.isFinite(mps))display(gauge,Math.abs(mps)*3.6)
 }
 
 export function disposeInstruments(car:T.Group){
