@@ -1,0 +1,66 @@
+Kerala Drive Contribution-Only License
+Version 1.0
+
+Copyright © 2026 Christopher Joshy. All rights reserved.
+
+Scope
+
+These terms cover original Kerala Drive code, documentation, designs and
+assets in this revision that Christopher Joshy owns or has authority to
+license (the Project). They grant no rights to the Kerala Drive name or
+branding beyond identifying a contribution to this repository.
+
+Limited permission to contribute
+
+You may inspect, clone, compile, run and modify the Project locally only
+as reasonably necessary to prepare, test, submit or review a contribution
+to https://github.com/ChristopherJoshy/Kerala-Drive. You may run a private
+development server on your own computer for that purpose. You may create
+a fork on GitHub solely for that contribution workflow. Retain this notice
+and all applicable third-party notices. This permission is nonexclusive,
+nontransferable, royalty-free and does not permit sublicensing.
+
+Restrictions
+
+Except for the limited permission above, you may not use, copy, modify,
+publish, redistribute, sell, sublicense, deploy or host the Project or
+any part of it, whether for personal, educational, commercial or other
+purposes, without prior written permission from Christopher Joshy. This
+includes public and private game servers, mirrors, standalone builds,
+clones, hosted demos and reuse in other projects. Do not enable deployments
+or public previews on contribution forks. This license does not grant
+access to production systems, credentials or player data.
+
+Contributions
+
+You keep ownership of your original contributions. By intentionally
+submitting a contribution for inclusion, you confirm that you have the
+right to do so and grant Christopher Joshy a worldwide, perpetual,
+irrevocable, nonexclusive, royalty-free, transferable and sublicensable
+license to use, copy, modify, distribute, display, perform, host,
+commercialize and relicense the contribution, including as part of
+Kerala Drive. Identify third-party material and its terms when submitting.
+
+Other rights
+
+Third-party code, datasets, fonts, recordings and other material remain
+under their own licenses. See frontend/public/credits.txt, docs/ and
+individual notices. These terms do not override those licenses, revoke
+rights granted under earlier licenses, restrict rights that applicable
+law does not allow to be restricted, or limit rights granted independently
+by the applicable hosting platform's terms of service.
+
+Termination and disclaimer
+
+The limited contribution permission ends when you stop working on the
+contribution or breach these terms. Stop using the Project and delete
+copies made under this permission except where retention is required by
+law or independently authorized. Rights granted to Christopher Joshy in
+submitted contributions survive termination.
+
+The Project is provided as is, without warranties of any kind. To the
+fullest extent permitted by applicable law, the rights holders are not
+liable for claims, damages or other liability arising from the Project.
+
+For permission requests contact Christopher Joshy via
+https://github.com/christopherjoshy.

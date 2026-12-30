@@ -14,8 +14,9 @@
     "dev": "vite"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "Christopher Joshy",
+  "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
   "dependencies": {
     "@fontsource/barlow-condensed": "^6.0.0",
     "@fontsource/manrope": "^6.0.0",
