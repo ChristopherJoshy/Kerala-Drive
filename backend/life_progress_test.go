@@ -59,7 +59,7 @@ func TestProgressIgnoresPartialJournalRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := key()
-	if err := store.save(map[string]lifeProgress{token: {1024, []string{"sundown"}, "sundown"}}); err != nil {
+	if err := store.save(map[string]lifeProgress{token: {Balance: 1024, Owned: []string{"sundown"}, Vehicle: "sundown"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.file.WriteAt([]byte("{\"incomplete"), store.offset); err != nil {

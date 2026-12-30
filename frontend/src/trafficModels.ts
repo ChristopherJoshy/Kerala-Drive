@@ -1,18 +1,20 @@
 import * as T from 'three/webgpu'
 import {Assembly,contactShade,vehicleLabel,type Vec} from './vehicleSurfaces.ts'
 import {person} from './people.ts'
-import {selectedCar,vehicleScale,type PlayerCarId} from './vehicleCatalog.ts'
+import {selectedCar,regional,vehicleScale,type PlayerCarId} from './vehicleCatalog.ts'
 import {coachwork,paintBody,isSport,openCabin,highClearance,type Body,type Shape,type Style} from './vehicleCoachwork.ts'
 import {numberPlatePosition,vehicleFace,vehicleFascias} from './vehicleFacias.ts'
 import {glasshouse} from './vehicleGreenhouse.ts'
 import {specialCoachwork} from './vehicleSpecials.ts'
-import {cockpitHands,cockpitWheel} from './vehicleCockpit.ts'
+import {cockpitHands,cockpitWheel,wheelRadius} from './vehicleCockpit.ts'
 import {cabinTrim,premiumDashboard} from './vehicleDashboard.ts'
 import {cockpitShifter} from './vehicleGearshift.ts'
 
 type CarKey=[Style,number,number,number,number,number,readonly[number,number,number,number],T.ColorRepresentation]
 
-const playerShapes:Record<PlayerCarId,CarKey>={
+type Regional=(typeof regional)[number]
+type Original=Exclude<PlayerCarId,Regional['id']>
+const playerShapes:Record<Original,CarKey>={
  sundown:['rally',1.81,3.99,1.415,.863,.33,[-.65,-.28,.48,.821],0xffe8c5],
  lagoon:['roadster',1.77,3.73,1.225,.751,.321,[-.60,-.24,.31,.60],0xf5cc8a],
  kaveri:['tourer',1.91,4.58,1.31,.832,.349,[-.40,-.03,.43,.773],0xd7d4c4],
@@ -129,7 +131,17 @@ function tyre(a:Assembly,r:number,width:number,side:number,detail:boolean,style:
  }
 }
 
-const plates:Record<PlayerCarId,string>={
+// Nearby steering and suspension need a separate local axle. The far
+// model merges the identical tyre into the body to keep draw calls down.
+function rollingTyre(body:T.Group,name:string,centre:Vec,r:number,width:number,side:number,style:Style,detail=false){
+ const node=new T.Group(),assembly=new Assembly()
+ tyre(assembly,r,width,side,detail,style)
+ assembly.mount(node,detail)
+ node.position.set(...centre);node.name='wheel_'+name
+ body.add(node)
+}
+
+const plates:Record<Original,string>={
  sundown:'KL 05 SR 0170',lagoon:'KL 04 LG 1208',kaveri:'KL 09 KV 0780',monsoon:'KL 06 MN 4145',
  scarlet:'KL 07 SC 2860',pepper:'KL 38 PW 0110',coconut:'KL 16 CC 0650',backwater:'KL 03 BR 0840',
  neelam:'KL 01 NE 0990',firefly:'KL 14 FF 1200',
@@ -139,7 +151,8 @@ const plates:Record<PlayerCarId,string>={
 
 function exteriorLabels(model:T.Group,asset:NonNullable<ReturnType<typeof selectedCar>>,s:Shape,b:Body){
  const {style,width}=s
- const registration=plates[asset.id]
+ const seed=vehicleSeed(asset.id)
+ const registration='base' in asset?'KL '+String(1+seed%14).padStart(2,'0')+' KD '+(1000+seed%9000):plates[asset.id]
  const plate=vehicleLabel(registration,'#fff5e0','#202637',.302,.074)
  plate.position.set(...numberPlatePosition(s,b,1))
  const front=vehicleLabel(registration,'#fff5e0','#202637',.269,.071)
@@ -251,9 +264,12 @@ function doorSeams(a:Assembly,s:Shape,b:Body,axles:readonly number[]){
     [[next-.103,low],[next-.031,.51],[next,.971]]
    ]
    for(const line of strips){
-    a.loft('paint',0x4c434e,line.map(([z,f])=>[
-     b.sidePoint(z-.0036,f-.006,k,.0035),b.sidePoint(z+.0036,f+.006,k,.0035)
-    ]),[k,0,0])
+    const samples=Array.from({length:11},(_,i)=>{
+     const n=i<5?0:1,t=i/5-n
+     const z=line[n][0]*(1-t)+line[n+1][0]*t,f=line[n][1]*(1-t)+line[n+1][1]*t
+     return [b.sidePoint(z-.005,f-.009,k,.009),b.sidePoint(z+.005,f+.009,k,.009)]
+    })
+    a.loft('rubber',0x333039,samples,[k,0,0])
    }
    back=next+.021
   }
@@ -270,15 +286,15 @@ function interior(a:Assembly,body:T.Group,s:Shape,variant:number,player:boolean)
  const palette=cabinTrim(s)
  const upholstery=player?palette.seats:openCabin(style)?cream:0x383d50
  const dress=player?palette.trim:upholstery
- const dashLift=style==='camper'?.118:highClearance(style)||style==='van'||style==='bubble'?.157:cabOver?.205:0
+ const dashLift=style==='camper'?.118:highClearance(style)||style==='van'||style==='bubble'?.143:cabOver?.148:0
  const dashZ=f+Math.max(cabOver?.133:.185,(p-f)*.47)
  const dashY=belt+.012+(player?dashLift:0)
  const floor=Math.max(s.wheel*.85,belt-.475)
- const eyeY=Math.min(height-.125,y+.765),eyeZ=z+(cabOver?.245:tall?.131:.094)
+ const eyeY=Math.min(height-(player?.184:.125),y+.765),eyeZ=z+(cabOver?.245:tall?.131:.094)
  a.box('textile',black,[0,floor,(f+r)*.5],[width*.918,.141,r-f],.034)
  let gauge:Vec=[x,dashY+.115,dashZ+.139]
  if(player){
-  gauge=premiumDashboard(a,body,s,x,dashY,dashZ,f,p,floor)
+  gauge=premiumDashboard(a,body,s,[x,eyeY,eyeZ],dashY,dashZ,f,p,floor)
   const centerZ=Math.min(z-.14,dashZ+.43)
   const shiftZ=Math.max(dashZ+.327,Math.min(centerZ-.056,eyeZ-.59))
   const lift=dashLift*(cabOver?.95:.76)
@@ -298,9 +314,9 @@ function interior(a:Assembly,body:T.Group,s:Shape,variant:number,player:boolean)
   a.box('textile',upholstery,[side*x,y+.243,seatZ+.077],[width*.29,.48,.16],.063,.11)
   a.box('textile',dark,[side*x,y+.546,seatZ+(cabOver?.164:.126)],[width*.124,.171,.132],.045,.11)
   // The outer skin is single-sided, so the full door card closes the cabin from this side.
-  const dx=side*width*.421,dz=(f+r)*.5
-  a.box('textile',dress,[dx,(belt+floor)*.5,dz],[.117,belt-floor,r-f-.053],.041)
-  a.box('rubber',dark,[dx,belt-.029,dz],[.122,.066,r-f-.053],.026)
+  const dx=side*width*(style==='prototype'?.342:.391),dz=(f+r)*.5
+  a.box('textile',dress,[dx,(belt+floor)*.5,dz],[.080,belt-floor,r-f-.053],.041)
+  a.box('rubber',dark,[dx,belt-.029,dz],[.093,.066,r-f-.053],.026)
   a.box('textile',upholstery,[dx-side*.045,belt-.154,z-.069],[.062,.163,Math.min(r-f-.05,.624)],.032)
   a.box('trim',metal,[dx-side*.08,belt-.056,z-.113],[.029,.028,.196],.009)
   if(player){
@@ -333,22 +349,26 @@ function interior(a:Assembly,body:T.Group,s:Shape,variant:number,player:boolean)
   const liner=player?0x535768:0x4b4a52
   if(!player)a.box('textile',liner,[0,roofY-.012,(p+capBack)*.5],[roofWidth,.029,capBack-p+.043],.018)
   if(player){
-   a.box('rubber',dark,[0,roofY-.036,p+.087],[.151,.053,.127],.022)
-   a.box('trim',0xa09990,[0,roofY-.065,p+.065],[.067,.008,.040],.007)
+   a.box('rubber',dark,[0,roofY+.012,p+.155],[.135,.034,.119],.022)
+   a.box('trim',0xa09990,[0,roofY-.008,p+.154],[.067,.008,.040],.007)
    for(const side of [-1,1]){
-    a.box('textile',liner,[side*roofWidth*.281,roofY-.036,p+.092],[roofWidth*.319,.024,.119],.012,.05)
+    a.box('textile',liner,[side*roofWidth*.296,roofY+.017,p+.119],[roofWidth*.267,.021,.131],.012,.05)
     for(const end of [-1,1]){
-     const x=side*roofWidth*.281+end*roofWidth*.122
-     a.rod('rubber',dark,[x,roofY-.033,p+.056],[x,roofY+.052,p+.061],.009,7)
+     const x=side*roofWidth*.296+end*roofWidth*.105
+     a.rod('rubber',dark,[x,roofY+.017,p+.097],[x,roofY+.052,p+.104],.009,7)
     }
    }
   }
  }
- const driver=person(true,variant%12,false,!player)
- driver.position.set(x,Math.max(.018,eyeY-1.01),eyeZ+.035)
- driver.scale.y=Math.min(1,(eyeY-.018)/.988)
- const steeringZ=Math.min(eyeZ-.32,Math.max(dashZ+.224,eyeZ-(cabOver?.58:tall?.76:.69)))
- const steeringY=player?Math.max(belt-.118,Math.min(dashY-.032,eyeY-(eyeZ-steeringZ)*.62))-(cabOver?.024:0):belt-.059
+ const steeringZ=Math.min(eyeZ-.32,Math.max(dashZ+.313,eyeZ-(cabOver?.58:tall?.76:.69)))
+ const steeringY=player?eyeY-(eyeZ-steeringZ)*.625:belt-.059
+ // Outside the cockpit the driver is one cached mesh. Fit its hands to
+ // the rim at nine and three, in the seated model's own coordinates.
+ const driverY=Math.max(.018,eyeY-1.01),driverZ=eyeZ+.035,scaleY=Math.min(1,(eyeY-.018)/.988)
+ const grip:Vec|undefined=player?[wheelRadius(s),(steeringY-driverY)/scaleY,steeringZ-driverZ]:undefined
+ const driver=person(true,variant%12,false,!player,false,grip)
+ driver.position.set(x,driverY,driverZ)
+ driver.scale.y=scaleY
  if(player){
   a.rod('rubber',dark,[x,steeringY-.028,dashZ+.124],[x,steeringY,steeringZ+.002],.059,12,.046)
   for(const side of [-1,1]){
@@ -377,6 +397,10 @@ function passengerCar(s:Shape,variant:number,far:boolean,player=false,id?:Player
  const {style,width,length,belt,wheel}=s,W=width/2,L=length/2
  const frontAxle=style==='expedition'?-.58:style==='bubble'?-.682:vanlike(style)?-.73:isSport(style)?-.638:-.621
  const axles=[L*frontAxle,L*(isSport(style)?.646:.617)]
+ const spec=player&&id?selectedCar(id):undefined
+ if(spec&&'base' in spec){
+  axles[0]=-spec.base*.49;axles[1]=spec.base*.51
+ }
  const sculpt=coachwork(s,axles)
  paintBody(a,s,sculpt,axles,far)
  glasshouse(a,s,sculpt,far,body,player)
@@ -391,12 +415,8 @@ function passengerCar(s:Shape,variant:number,far:boolean,player=false,id?:Player
  const wheelY=wheel+.003,track=W-(highClearance(style)?.089:isSport(style)?.081:.116)
  const wheelWidth=highClearance(style)?.251:isSport(style)?width*.135:width*.108
  for(const [name,side,z] of wheels){
-  if(player){
-   const node=new T.Group(),wheelAssembly=new Assembly()
-   tyre(wheelAssembly,wheel,wheelWidth,side,!far,style)
-   wheelAssembly.mount(node,true)
-   node.position.set(side*track,wheelY,z);node.name='wheel_'+name
-   body.add(node)
+  if(player||!far){
+   rollingTyre(body,name,[side*track,wheelY,z],wheel,wheelWidth,side,style,player&&!far)
   }else{
    tyre(a,wheel,wheelWidth,side,false,style,[side*track,wheelY,z])
   }
@@ -415,7 +435,7 @@ function passengerCar(s:Shape,variant:number,far:boolean,player=false,id?:Player
   root.userData.gauge=cabinRig.gauge
   if(player){
    cockpitWheel(body,cabinRig.steering,s)
-   if(id)cockpitHands(root,cabinRig.steering,cabinRig.eye,s,variant)
+   if(id)cockpitHands(root,cabinRig.steering,cabinRig.eye,s,variant,body.getObjectByName('radio_display')!.position)
   }
  }
  if(!far)root.add(contactShade(width*1.40,length*1.29))
@@ -423,10 +443,23 @@ function passengerCar(s:Shape,variant:number,far:boolean,player=false,id?:Player
  return root
 }
 
+// Fixed seed keeps roofline, accents and tyres identical on all clients
+// and across LOD switches. Axles are fixed to the catalogued wheelbase.
+export function regionalBody(car:Regional):CarKey{
+ const {body,width,length,height,base}=car,seed=vehicleSeed(car.id)
+ const cab=body==='taxi',long=body==='estate',tall=body==='trail'
+ const wheel=Math.min((length-base)*.31,tall?.369:height*.193)
+ const belt=height*(tall?.602:.592)
+ const rake=(seed%7)*.006
+ const rear=cab?.41:long?.71:tall?.75:.56+rake
+ return [body,width,length,height,belt,wheel,
+  [tall?-.54:-.59,tall?-.4:-.29+rake,rear,cab?.67:long?.91:rear+.21],
+  [0xf6d497,0xe4ecf5,0x364855,0x222d41][(seed>>>6)%4]]
+}
 export function createPlayerVehicle(id:string,far=false){
  const car=selectedCar(id)
  if(!car)return
- const s=shape(playerShapes[car.id],car.color)
+ const s=shape('base' in car?regionalBody(car):playerShapes[car.id],car.color)
  const model=passengerCar(s,vehicleSeed(car.id)%12,far,true,car.id)
  model.userData.model=car.id;model.userData.topSpeed=car.topSpeed
  return scaleVehicle(model)
@@ -480,10 +513,12 @@ function autoRickshaw(variant:number,far:boolean){
   lamp(a,false,side*.49,.754,1.217,.113,.129,false)
  }
  for(const [x,z] of [[0,-1.053],[-W+.092,.88],[W-.092,.88]]){
-  tyre(a,.268,.173,x<0?-1:1,false,'pickup',[x,.27,z])
+  if(far)tyre(a,.268,.173,x<0?-1:1,false,'pickup',[x,.27,z])
+  else rollingTyre(root,x===0?'fl':x<0?'rl':'rr',[x,.27,z],.268,.173,x<0?-1:1,'pickup')
  }
  a.mount(root,!far)
- root.userData={nose:L,width:w,length:L*2,height:1.91,style:modern?'electric auto':'auto',variant}
+ root.userData={nose:L,width:w,length:L*2,height:1.91,style:modern?'electric auto':'auto',variant,
+  wheelbase:1.933,frontAxle:1.053,tyreRadius:.268,track:W-.092}
  if(!far){
   const driver=person(true,variant+2)
   driver.position.set(0,.354,-.19)
@@ -587,7 +622,8 @@ function bus(publicBus:boolean,variant:number,far:boolean){
    }
   }
   for(const z of axles){
-   tyre(a,.51,.316,side,false,'cargo',[side*(W-.13),.512,z])
+   if(far)tyre(a,.51,.316,side,false,'cargo',[side*(W-.13),.512,z])
+   else rollingTyre(root,(z<0?'f':'r')+(side<0?'l':'r'),[side*(W-.13),.512,z],.51,.316,side,'cargo')
    if(!far){
     const arch=Array.from({length:15},(_,i)=>z+.585*Math.cos(i*Math.PI/14)).reverse()
     a.loft('rubber',black,arch.map(k=>{

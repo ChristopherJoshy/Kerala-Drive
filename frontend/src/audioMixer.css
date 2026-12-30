@@ -1,3 +1,18 @@
+#mangoPrompt{position:absolute;top:calc(var(--edge) + 52px);right:var(--edge);display:flex;align-items:center;background:#10182df5;box-shadow:0 5px 14px #08122a50;border-radius:14px;overflow:hidden}
+#mangoListen{display:flex;align-items:center;gap:10px;padding:9px 12px;color:#fff;text-decoration:none;pointer-events:auto;font:800 14px Manrope}
+#mangoListen b{font:italic 700 29px 'Barlow Condensed';color:var(--gold)}
+#mangoListen small{display:block;color:#67f9db;font-size:11px}
+#mangoHide{width:40px;height:52px;font-size:23px;background:transparent;border:0}
+#mangoHide:hover{color:var(--gold)}
+@media(max-height:540px){#mangoPrompt{top:61px;right:12px}}
+#mango{margin:10px 0 0}
+#mango>a{display:flex;align-items:center;gap:12px;background:linear-gradient(110deg,#ffe267,#ff9b40);color:var(--ink);text-decoration:none;border-radius:9px;padding:10px 14px;font-weight:800}
+#mango b{font:italic 700 36px/1 'Barlow Condensed';letter-spacing:-1px}
+#mango span{margin-left:auto;white-space:nowrap;font-size:14px}
+#mango small{display:block;color:#e5e6ff;margin:7px 0 0}
+#mango div{display:flex;gap:20px}
+#mango div a{display:flex;align-items:center;min-height:40px;color:var(--mint);font-size:13px}
+#mango a:focus-visible{outline:2px solid white;outline-offset:2px}
 .audio-mixer {
  display: grid;
  gap: .45rem;
@@ -30,4 +45,22 @@
 .audio-mixer-row output {
  text-align: right;
  font-variant-numeric: tabular-nums;
+}
+#npcCaption {
+ position:absolute;
+ left:50%;
+ bottom:clamp(104px,16dvh,162px);
+ transform:translateX(-50%);
+ width:max-content;
+ max-width:min(48vw,480px);
+ padding:.45em 1em;
+ border-radius:.65rem;
+ background:#071829e6;
+ text-align:center;
+ font-size:clamp(13px,1.1vw,16px);
+ line-height:1.5;
+}
+#npcCaption [lang=ml] {display:block;color:#ffe394;font-size:1.12em}
+@media (max-width:600px) and (orientation:portrait) {
+ #npcCaption {bottom:252px;max-width:86vw}
 }

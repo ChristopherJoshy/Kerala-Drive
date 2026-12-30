@@ -36,16 +36,12 @@ export class Sound {
  private shiftUntil=0
  private skidding=false
  private turbo=0
- private playing=false
  visibility(hidden:boolean){
   if(hidden){
    this.chatter.stop()
-   this.playing=!this.radio.paused
-   this.radio.pause()
    this.voice?.clear()
    void this.context?.suspend()
   }else{
-   if(this.playing)void this.radio.play().catch(()=>{})
    void this.context?.resume().catch(()=>{})
   }
  }
@@ -57,13 +53,6 @@ export class Sound {
   this.voiceDelay!.delayTime.setTargetAtTime(Math.min(14,metres)*2/343,t,.2)
   this.voiceWall!.gain.setTargetAtTime(.085*Math.max(0,1-metres/19),t,.2)
  }
- private radio=new Audio()
- private loop?:AudioBufferSourceNode
- private music?:Promise<AudioBuffer>
- private tuning=false
- readonly stations=['Ghat Road FM','Monsoon FM','Backwater FM']
- station=Math.max(0,Math.min(2,Number(localStorage.getItem('station'))|0))
- private musicGain?:GainNode
  setMixLevel(channel:AudioChannel,value:number){
   this.mixer.set(channel,value)
   this.chatter.volume(this.mixer.chatterGain())
@@ -73,37 +62,32 @@ export class Sound {
   this.chatter.volume(this.mixer.chatterGain())
  }
  constructor(){
-  this.radio.preload='none'
   this.chatter.volume(this.mixer.chatterGain())
  }
- async toggleRadio(index?:number){
-  if(this.tuning)return
-  const on=!!this.loop||!this.radio.paused
-  if(this.loop){this.loop.stop();this.loop.disconnect();this.loop=undefined}
-  this.radio.pause()
-  if(index!==undefined&&this.stations[index]){
-   this.station=index;localStorage.setItem('station',String(index))
-  }else if(on)return ''
-  this.start()
-  this.tuning=true
-  this.shortNoise(4100,.18,.22,.018)
-  try{
-   if(this.station===2){
-    const a=this.context!
-    this.music??=import('./synthRadio').then(m=>m.synthRadio())
-    const buffer=await this.music
-    const source=a.createBufferSource()
-    source.buffer=buffer;source.loop=true
-    source.connect(this.musicGain!);source.start()
-    this.loop=source
-   }else{
-    const url=this.station===0?'/ghat-road.mp3':'/monsoon.mp3'
-    if(!this.radio.src.endsWith(url))this.radio.src=url
-    await this.radio.play()
-   }
-   return this.stations[this.station]
-  }catch(error){this.music=undefined;throw error}
-  finally{this.tuning=false}
+ radioCue(){
+  if(!this.context||!this.noise)return
+  this.shortNoise(3300,.09,.22,.01,'radio')
+  this.shortNoise(780,.14,.17,.016,'radio')
+ }
+ startle(dog:boolean){
+  const a=this.context
+  if(!a||a.state!=='running')return
+  const t=a.currentTime
+  for(let i=0;i<2;i++){
+   const voice=a.createOscillator(),formant=a.createBiquadFilter(),gain=a.createGain()
+   const onset=t+i*(dog?.23:.035),length=dog?.18:.59
+   voice.type='sawtooth'
+   const base=(dog?240:360)+Math.random()*72
+   voice.frequency.setValueAtTime(base*.66,onset)
+   voice.frequency.exponentialRampToValueAtTime(base*1.42,onset+.06)
+   voice.frequency.exponentialRampToValueAtTime(base*.8,onset+length)
+   formant.type='bandpass';formant.frequency.value=dog?740:i?1340:830;formant.Q.value=3
+   gain.gain.setValueAtTime(0,onset)
+   gain.gain.linearRampToValueAtTime(.16,onset+.03)
+   gain.gain.exponentialRampToValueAtTime(.001,onset+length)
+   voice.connect(formant).connect(gain).connect(this.mixer.bus('effects'))
+   voice.start(onset);voice.stop(onset+length)
+  }
  }
  private mic?:MediaStream
  private processor?:ScriptProcessorNode
@@ -115,6 +99,7 @@ export class Sound {
   if(this.context){if(this.context.state==='suspended')void this.context.resume().catch(()=>{});return}
   const a=this.context=new AudioContext()
   this.mixer.connect(a)
+  this.chatter.connect(a,this.mixer.bus('chatter'))
   this.effects=this.mixer.bus('effects')
   const engine=this.mixer.bus('engine'),ambience=this.mixer.bus('ambience'),voice=this.mixer.bus('voice')
   const speech=a.createBiquadFilter()
@@ -158,9 +143,6 @@ export class Sound {
   intake.type='bandpass';intake.Q.value=1.8;intake.frequency.value=870;intake.connect(filter)
   this.induction={level:this.noiseBed(1350,intake),filter:intake}
   this.surroundings=[240,510,3950,1140].map(hz=>this.noiseBed(hz,ambience))
-  this.radio.loop=true
-  this.musicGain=this.mixer.bus('radio')
-  a.createMediaElementSource(this.radio).connect(this.musicGain)
  }
  private noiseBed(hz:number,output:AudioNode){
   const a=this.context!
@@ -259,7 +241,14 @@ export class Sound {
   const length=kind==='ready'?.17:.077
   this.shortNoise(frequency,length,kind==='ready'?.19:.13,.008)
  }
- private shortNoise(frequency:number,length:number,level:number,attack:number,channel:AudioChannel='effects'){
+ pothole(strength:number,side:number,rear:boolean,cabin:boolean,water:number){
+  if(!this.context||!this.noise)return
+  const pan=side*(cabin?.57:.34),level=Math.sqrt(strength)*(rear?.91:1)
+  this.shortNoise((rear?155:181)+Math.random()*23,.19,level*1.25,.005,'engine',pan)
+  this.shortNoise((cabin?490:870)+Math.random()*180,.085,level*.39,.002,'engine',pan)
+  if(water>.04)this.shortNoise(2100+Math.random()*600,.25,level*.19*water,.019,'engine',pan)
+ }
+ private shortNoise(frequency:number,length:number,level:number,attack:number,channel:AudioChannel='effects',pan=0){
   const a=this.context!,t=a.currentTime
   const source=a.createBufferSource(),filter=a.createBiquadFilter(),gain=a.createGain()
   source.buffer=this.noise!
@@ -269,8 +258,11 @@ export class Sound {
   gain.gain.setValueAtTime(.001,t)
   gain.gain.linearRampToValueAtTime(level,t+attack)
   gain.gain.exponentialRampToValueAtTime(.001,t+length)
-  source.connect(filter).connect(gain).connect(this.mixer.bus(channel))
-  source.onended=()=>{source.disconnect();filter.disconnect();gain.disconnect()}
+  source.connect(filter).connect(gain)
+  const panner=pan&&a.createStereoPanner?a.createStereoPanner():undefined
+  if(panner){panner.pan.value=pan;gain.connect(panner)}
+  ;(panner??gain).connect(this.mixer.bus(channel))
+  source.onended=()=>{source.disconnect();filter.disconnect();gain.disconnect();panner?.disconnect()}
   source.start(t,Math.random());source.stop(t+length+.015)
  }
  private alert?:{tone:OscillatorNode,gain:GainNode,sweep:OscillatorNode}
@@ -356,6 +348,28 @@ export class Sound {
   this.shortNoise(970,.13,.54,.004)
   this.shortNoise(234,.62,.55,.048)
   this.shortNoise(4120,.84,Math.min(.26,speed*.013),.12)
+ }
+ action(kind:'wave'|'take'|'throw'|'pop'|'cuff'|'burst'|'land'|'hit'|'rope'|'grab'){
+  if(!this.context||!this.noise||this.context.state!=='running')return
+  const n=(hz:number,duration:number,volume:number,attack=.005)=>this.shortNoise(hz*(.94+Math.random()*.12),duration,volume,attack)
+  switch(kind){
+   case 'wave':n(1140,.19,.11,.065);n(4300,.21,.05,.08);break
+   case 'take':for(let i=0;i<4;i++)n(4100+i*370,.07+i*.055,.16,.006+i*.043);break
+   case 'throw':n(635,.39,.3,.104);n(1350,.29,.16,.13);break
+   case 'pop':n(2420,.08,.41);n(510,.19,.35);n(5150,.58,.15,.12);break
+   case 'cuff':n(3700,.08,.39);n(5250,.25,.4,.128);n(1350,.32,.22,.135);break
+   case 'burst':n(130,.86,.92);n(390,.41,.61);n(3800,.82,.31,.02);break
+   case 'land':n(164,.18,.41);n(890,.22,.17);break
+   case 'hit':n(235,.22,.5);n(1730,.1,.25);break
+   case 'rope':n(1120,.24,.26,.12);n(2450,.32,.28,.2);break
+   case 'grab':n(260,.42,.62);n(980,.36,.25,.03);break
+  }
+ }
+ practiceShot(hit:boolean){
+  if(!this.context||!this.noise)return
+  this.shortNoise(1350+Math.random()*260,.068,.36,.002)
+  this.shortNoise(215,.16,.28,.005)
+  if(hit)this.shortNoise(3250,.18,.18,.026)
  }
  impact(speed:number){
   const a=this.context

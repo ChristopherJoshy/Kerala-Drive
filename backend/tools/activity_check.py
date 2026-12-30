@@ -83,13 +83,19 @@ with sync_playwright() as pw:
         page.locator("#opportunities button",has_text="Work the tea counter").click()
         page.wait_for_function("profile.tea?.served===0")
         tea_balance=page.evaluate("profile.balance")
-        recipes={"milk":"Milk chai","black":"Black tea","ginger":"Ginger chai"}
+        dishes=[]
         for i in range(3):
-            page.locator("#work").click()
-            recipe=page.evaluate("profile.tea.order.recipe")
-            page.locator("button[data-tea-choice]",has_text=recipes[recipe]).click()
+            order=page.evaluate("profile.tea.order")
+            dishes.append(order["recipe"])
+            for n,step in enumerate(order["steps"]):
+                page.locator(f'button[data-ingredient="{step}"]').click()
+                page.wait_for_function(f"profile.tea?.order.step==={n+1}")
+            capture("counter-"+order["recipe"])
+            page.locator(f'button[data-ingredient="{order["recipe"]}"]').click()
             page.wait_for_function(f"profile.tea?.served==={i+1}" if i<2 else "!profile.tea")
-        assert page.evaluate("profile.balance")==tea_balance+300
+        assert "porotta" in dishes and set(dishes)&{"dosa","masala"} and set(dishes)&{"milk","black","ginger"}
+        assert tea_balance+300<=page.evaluate("profile.balance")<=tea_balance+375
+        page.locator("#panel").wait_for(state="hidden")
         at("police")
         page.locator("#opportunities button",has_text="Start patrol").click()
         page.wait_for_function("profile.police")

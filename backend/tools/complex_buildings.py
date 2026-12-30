@@ -7,7 +7,7 @@ from pathlib import Path
 import osmium
 from shapely import Polygon, normalize
 
-from world import data, point, building_record, indoor_route
+from world import data, point, building_record, excluded_highway
 
 
 def collect():
@@ -73,11 +73,11 @@ def collect():
         if members[wid].issubset(accepted):
             cell(ring)[0].append(ring)
             counts['replaced_ways'] += 1
-    # Older packs include upper-storey pedestrian corridors as 6.4 m wide
-    # public roads. Retain real roads and covered pedestrian bridges.
+    # Keep the old key for compatibility with previously baked packs.
+    # Exclude interior ways, unbuilt roads, and outlines of bus stops etc.
     indoor = [w.id for w in osmium.FileProcessor(pbf, osmium.osm.WAY).with_filter(osmium.filter.KeyFilter('highway'))
-              if indoor_route(w.tags['highway'])]
-    print(len(indoor), 'indoor ways')
+              if excluded_highway(w.tags)]
+    print(len(indoor), 'excluded ways')
     output = Path('frontend/public/complexes.gz')
     output.write_bytes(gzip.compress(json.dumps(dict(cells=cells, indoor=indoor), ensure_ascii=False, separators=(',',':'),
                                               allow_nan=False, sort_keys=True).encode(), mtime=0))

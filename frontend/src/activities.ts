@@ -1,11 +1,13 @@
 import type {Driver} from './drive'
 import type {Network} from './network'
-import {lifeLocations,lifeRoutes,type LifeCommand,type LifeLocation,type LifeKind} from './life'
-import {busOperatorText,busService,closestActivities,teaRecipes} from './excursions'
+import {lifeLocations,lifeRoutes,type LifeCommand,type LifeLocation,type LifeProfile,type LifeKind} from './life'
+import {counter} from './counter'
+import {busOperatorText,busService,closestActivities} from './excursions'
 import {el,notify} from './hud'
 import {worldClock} from './clock'
 import {selectedCar} from './vehicleCatalog'
 import {dist} from './map'
+import {openMarket} from './market'
 
 export const kinds={pizza:'Pizza',chai:'Chai kada',bus:'Bus',fishing:'Fishing',police:'Police',dealer:'Dealers',dropoff:'Delivery'}
 export const siteById=(id?:string)=>lifeLocations.find(l=>l.id===id)
@@ -13,13 +15,56 @@ export function distanceText(m:number){return m<1000?Math.ceil(m)+' m':(m/1000).
 export const icon=(kind:LifeKind)=>'<svg aria-hidden="true"><use href="#'+kind+'"/></svg>'
 
 export class Activities{
- constructor(private net:Network,private d:Driver,private show:(html:string)=>void,private map:(site:LifeLocation)=>void){}
+ constructor(private net:Network,private d:Driver,private show:(html:string)=>void,private map:(site:LifeLocation)=>void,private practice:()=>void){}
+ private updateCounter?:(now:number)=>void
+ receive(profile:LifeProfile,message?:string){
+  const panel=el('panel') as HTMLDialogElement
+  if(panel.open&&document.getElementById('pendingSale')&&profile.offer){
+   openMarket(this.net,this.d,this.show,()=>this.open())
+   return
+  }
+  if(!panel.open||!document.getElementById('opportunities'))return
+  if(profile.tea)this.open(undefined,message)
+  else if(this.updateCounter){this.updateCounter=undefined;panel.close()}
+ }
  send(command:LifeCommand){
   if(!this.net.lifeAction(command)){notify('Waiting for the world server');return}
-  ;(el('panel') as HTMLDialogElement).close()
+  if(command.action!=='tea-start')(el('panel') as HTMLDialogElement).close()
  }
  nearby(){
   return closestActivities(lifeLocations,this.d).filter(p=>dist(p,this.d)<=p.radius)
+ }
+ meet(site:LifeLocation){
+  const here=dist(site,this.d)<=site.radius
+  this.show(`<section class="market"><header><h2>Car meet</h2><b id="meetPlace"></b></header>
+   <p>Park at the dealership to join the line-up. Trade within 30 m.</p>
+   <button id="meetMap">Show on map</button>
+   ${here?'<button id="meetGarage">Motor shop</button> <button id="meetTrade">Trade</button>':''}
+   <h3 id="meetCount" aria-live="polite"></h3><div id="lineup"></div></section>`)
+  el('meetPlace').textContent=site.name+' · '+distanceText(dist(site,this.d))
+  el('meetMap').onclick=()=>this.map(site)
+  if(here){
+   el('meetGarage').onclick=()=>this.open(site)
+   el('meetTrade').onclick=()=>openMarket(this.net,this.d,this.show,()=>this.meet(site))
+  }
+  const list=el('lineup'),count=el('meetCount')
+  const refresh=()=>{
+   if(!list.isConnected||!(el('panel') as HTMLDialogElement).open)return
+   const rows:HTMLElement[]=[]
+   const add=(name:string,model:string,speed:number)=>{
+    const car=selectedCar(model)
+    if(!car||Math.abs(speed)>=1)return
+    const row=document.createElement('article'),label=document.createElement('span'),spec=document.createElement('b')
+    label.textContent=name;spec.textContent=car.name
+    row.style.borderLeft='5px solid '+car.color
+    row.append(label,spec);rows.push(row)
+   }
+   if(here)add('You',this.d.mode,this.d.speed)
+   for(const c of this.net.peers)if(dist(c,site)<=site.radius)add(this.net.name(c.id),c.model,c.speed??0)
+   count.textContent=here?rows.length+' parked':'Drive here to see the line-up'
+   if(here){list.replaceChildren(...rows);setTimeout(refresh,1200)}
+  }
+  refresh()
  }
  interact(){
   const profile=this.net.life,goal=siteById(profile?.mission?.to)
@@ -47,8 +92,7 @@ export class Activities{
   else if(p.tea){
    const shop=siteById(p.tea.site)
    if(shop&&dist(shop,this.d)<=shop.radius&&this.d.mode==='walk'){
-    const wait=Math.max(0,Math.ceil((p.tea.order.readyAt-now)/1000))
-    hint=wait?'Tea brewing · '+wait+' s':'Serve tea'
+    hint='Chai kada · Order '+(p.tea.served+1)+'/'+p.tea.total
    }
   }
   else if(goal&&dist(goal,this.d)<=goal.radius&&Math.abs(this.d.speed)<3){
@@ -63,27 +107,30 @@ export class Activities{
    const text=hint+(matchMedia('(pointer:coarse)').matches?'':'  ·  X')
    if(prompt.textContent!==text)prompt.textContent=text
   }
-  const status=document.getElementById('tea-status')
-  const readyAt=Number(status?.dataset.teaReady)
-  if(p.tea&&status&&Number.isFinite(readyAt)){
-   const waiting=Math.max(0,Math.ceil((readyAt-now)/1000))
-   const text=waiting?'Brewing · '+waiting+' s':'Ready to serve'
-   if(status.textContent!==text){
-    status.textContent=text
-    for(const item of document.querySelectorAll<HTMLButtonElement>('[data-tea-choice]'))item.disabled=waiting>0
-   }
-  }
+  if(p.tea&&(el('panel') as HTMLDialogElement).open)this.updateCounter?.(now)
   const boarding=document.getElementById('boarding')
   if(boarding instanceof HTMLButtonElement&&p.mission&&goal){
    const waiting=Math.max(0,Math.ceil(((p.mission.boardUntil??0)-now)/1000))
    boarding.disabled=waiting>0||dist(goal,this.d)>goal.radius||Math.abs(this.d.speed)>3
    const status=boarding.querySelector('small')!
-   const text=waiting?waiting+' s boarding':'At the marked stop'
+   const text=waiting?waiting+' s boarding':dist(goal,this.d)>goal.radius?distanceText(dist(goal,this.d))+' away':
+    Math.abs(this.d.speed)>3?'Stop here':'At the marked stop'
    if(status.textContent!==text)status.textContent=text
   }
  }
- open(preferred?:LifeLocation){
+ open(preferred?:LifeLocation,feedback?:string){
+  this.updateCounter=undefined
   const p=this.net.life
+  if(!p&&this.net.profileConflict){
+   this.show('<section class="jobs"><h2>Choose a wallet</h2><div id="opportunities"><p>Your saved progress is open in another tab.</p><button id="guest">Play as guest <small>Separate wallet for this tab</small></button><button id="retryWallet">Retry saved wallet <small>Close the other tab first</small></button></div></section>')
+   const choose=(guest:boolean)=>{
+    this.net.resolveProfile(guest)
+    ;(el('panel') as HTMLDialogElement).close()
+   }
+   el('guest').onclick=()=>choose(true)
+   el('retryWallet').onclick=()=>choose(false)
+   return
+  }
   if(!p){notify('Waiting for the world server');return}
   const entries=closestActivities(lifeLocations,this.d)
   if(preferred&&preferred.kind!=='dropoff'){
@@ -118,28 +165,17 @@ export class Activities{
     const action=pickup?p.mission.boardUntil?'Close doors':'Open doors':'Finish trip'
     const stop=button('dropoff',action,remaining>0?Math.ceil(remaining/1000)+' s boarding':'At the marked stop',()=>this.send({action:'complete'}),
      dist(dest,this.d)>dest.radius||remaining>0||Math.abs(this.d.speed)>3)
-    if(bus)stop.id='boarding'
+    stop.id='boarding'
     button('dropoff','Cancel shift','',()=>this.send({action:'cancel'}))
    }
    return
   }
   if(p.tea){
    const shop=siteById(p.tea.site)!
-   heading(shop.name+' · '+p.tea.served+'/'+p.tea.total+' served')
+   list.parentElement!.querySelector('h2')!.textContent='Chai kada'
    if(dist(shop,this.d)>shop.radius||this.d.mode!=='walk')button('chai','Return to the counter','On foot',()=>this.map(shop))
-   else{
-    heading('Order · '+teaRecipes[p.tea.order.recipe])
-    const status=document.createElement('p')
-    status.id='tea-status'
-    status.dataset.teaReady=String(p.tea.order.readyAt)
-    status.setAttribute('role','status')
-    status.textContent=worldClock.now()<p.tea.order.readyAt?'Brewing':'Ready to serve'
-    list.append(status)
-    for(const [recipe,label] of Object.entries(teaRecipes)){
-     const b=button('chai',label,'Serve',()=>this.send({action:'tea-serve',target:recipe}),worldClock.now()<p.tea.order.readyAt)
-     b.dataset.teaChoice=''
-    }
-   }
+   else if(p.tea.order.steps)this.updateCounter=counter(list,p.tea,cmd=>this.net.lifeAction(cmd),feedback)
+   else heading('This shop needs the updated world server. Clock out and reconnect.')
    button('chai','Clock out','End shift',()=>this.send({action:'cancel'}))
    return
   }
@@ -162,6 +198,9 @@ export class Activities{
    enforcement()
    return
   }
+  if(p.market)button('dealer',p.offer&&p.offer.expires>worldClock.now()?'Review trade offer':'Market & inventory','Trade within 30 m',()=>openMarket(this.net,this.d,this.show,()=>this.open()))
+  const venue=entries.find(v=>v.kind==='dealer')
+  if(venue)button('dealer','Car meet',venue.place+' · '+distanceText(dist(venue,this.d)),()=>this.meet(venue))
   for(const place of entries){
    const {kind,id:site,name}=place,metres=dist(place,this.d)
    if(metres>place.radius)continue
@@ -174,6 +213,10 @@ export class Activities{
      button(kind,service+' · Ride to '+stop.name,'₹'+route.fare+' · '+Math.ceil(route.seconds/60)+' min',()=>this.send({action:'ticket',site,target:stop.id,operator}))
     }
    }else if(kind==='dealer'){
+    if(p.market){
+     const damage=p.market.dents?.[p.vehicle]?.some(Boolean)
+     button(kind,'Motor shop',damage?'Repair · ₹120':'No damage',()=>this.send({action:'repair',site,model:p.vehicle,revision:p.market!.revision}),!damage||p.balance<120)
+    }
     for(const {id,price} of p.catalog){
      const car=selectedCar(id)
      if(!car)continue
@@ -185,10 +228,13 @@ export class Activities{
     }
    }else if(kind==='fishing'){
     button(kind,'Cast a line',this.d.mode==='walk'?'Time the bite':'Exit car first',()=>this.send({action:'fish-cast',site}),this.d.mode!=='walk')
-   }else if(kind==='police')button(kind,'Start patrol','Police',()=>this.send({action:'police',site}))
+   }else if(kind==='police'){
+    button(kind,'Start patrol','Police',()=>this.send({action:'police',site}))
+    button(kind,'Target practice',this.d.mode==='walk'?'Training pistol · 25 s':'Exit car first',this.practice,this.d.mode!=='walk')
+   }
    else if(kind==='pizza')button(kind,'Deliver a pizza','Earn ₹420',()=>this.send({action:'pizza',site}))
    else if(kind==='chai'){
-    button(kind,'Work the tea counter',this.d.mode==='walk'?'3 orders · ₹300':'Exit car first',()=>this.send({action:'tea-start',site}),this.d.mode!=='walk')
+    button(kind,'Work the tea counter',this.d.mode==='walk'?'3 orders · ₹300 + tips':'Exit car first',()=>this.send({action:'tea-start',site}),this.d.mode!=='walk')
     button(kind,'Deliver fresh chai','Earn ₹280',()=>this.send({action:'chai',site}))
    }
   }

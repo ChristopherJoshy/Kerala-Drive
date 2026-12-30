@@ -15,6 +15,13 @@ export function tileDistance(x:number,z:number,ox:number,oz:number,size:number){
 export function paddy(use:string,height:number){
  return use==='i'||use==='a'&&height<35
 }
+// Estimated planting pattern within the mapped crop footprint. Soil,
+// irrigation channels and near-field clumps all use these world coordinates.
+export const ricePlot={width:43,length:68,skew:.24,row:43/52,stride:68/54}
+export function riceMaturity(u:number,v:number){
+ const row=Math.floor(u/ricePlot.width+.5),col=Math.floor(v/ricePlot.length+.5)
+ return .5+.5*Math.sin(row*95.4+col*42.1)
+}
 
 type Sample={y:number,tint:Color}
 function landscape(map:Atlas,x:number,z:number,step:number):Sample{
@@ -74,12 +81,17 @@ export function terrainSample(map:Atlas,x:number,z:number,step:number){
  let y=bed-.17
  // A bridge can cross a ravine or cut into a hillside. Only lower the
  // existing bed where it would intersect the deck. Never raise a riverbed.
- if(s&&edge<(bridge?6:3.25)){
+ if(s&&edge<5.66){
   const mid=map.roadHeight(s,x,z)
   // Retain clearance through the last cells touching a lane. Ease the
   // bank from there, instead of holding it flat until a hard 6 m cutoff.
-  const clearance=bridge?.98:.29
-  y=Math.min(y,mid-clearance+Math.max(0,edge-2.45)*.33)
+  // A diagonal through a 4 m cell reaches 5.66 m beyond the asphalt.
+  // Constrain all three supporting vertices; a high uphill corner can
+  // otherwise slice a triangular patch right through a downhill bend.
+  // Directly below a wide road the graded surface already follows the
+  // lane. Keep fill near the centreline, particularly over culverts.
+  const clearance=bridge?.98:.66-.36*clamp((-edge-3)/2.5,0,1)
+  y=Math.min(y,mid-clearance+Math.max(0,edge-3.4)*.20)
  }
  const level=map.waterSurface(x,z,step),wet=level!==undefined,use=map.landuse(x,z)
  // A 2 m stream should not punch a lake-sized hole in a 4 m terrain
@@ -89,13 +101,12 @@ export function terrainSample(map:Atlas,x:number,z:number,step:number){
  const tea=use==='t'
  const pixel=map.satellite?.sample(x,z)
  const hardscape=use==='yard'||use==='u'&&(map.coverCode(x,z)===50||map.blocked(x,z))&&(pixel?.ndvi??0)<.45
- const color=use==='e'?0xebc791:hardscape?0x98918e:rice?0xa6c93a:tea?0x67a537:use==='f'?0x38744a:bed>550?0x78a346:0x8caa48
+ const color=use==='e'?0xebc791:hardscape?0x98918e:rice?0x95b742:tea?0x67a537:use==='f'?0x38744a:bed>550?0x78a346:0x8caa48
  const tint=new Color(edge<1&&!bridge?0xbc7045:color)
  if(pixel&&edge>1&&!wet&&!hardscape)tint.lerp(new Color(pixel.r,pixel.g,pixel.b),rice||tea?.18:.34)
  if(tea&&edge>2)tint.multiplyScalar(.8+.24*Math.cos(bed*1.28+Math.sin(z/16)))
  if(rice&&edge>2){
-  const row=Math.floor((x+z*.24)/43+.5),col=Math.floor((z-x*.24)/68+.5)
-  const maturity=.5+.5*Math.sin(row*95.4+col*42.1)
+  const maturity=riceMaturity(x+z*ricePlot.skew,z-x*ricePlot.skew)
   tint.lerp(new Color(0xe9bd4e),maturity**3*.74)
   tint.multiplyScalar(.8+.23*maturity)
   y-=.15

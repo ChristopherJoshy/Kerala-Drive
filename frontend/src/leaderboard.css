@@ -1,0 +1,24 @@
+#panel:has(.rankings){padding:0;overflow:hidden}
+.rankings{max-height:90dvh;display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
+.rankings header{padding:14px 22px 20px;background:linear-gradient(100deg,#191b43fa,#21143e9c),center 43%/cover url(/ghats.webp)}
+.rankings header button{color:var(--mint);background:none;padding-inline:0}
+.rankings h2{color:var(--paper);font-size:clamp(30px,5.7dvh,48px);line-height:1}
+.rank-self:not([hidden]){display:flex;align-items:center;gap:12px;color:var(--ink);background:var(--mint);padding:8px 22px}
+.rank-self strong{font:italic 700 28px 'Barlow Condensed'}
+.rank-self span{font-weight:800;font-size:13px}
+.rank-self b{margin-left:auto}
+.rankings p{margin:14px 22px}
+.rank-scroll{overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin}
+.rankings table{width:100%;border-spacing:0;text-align:left;font-size:14px}
+.rankings th{background:#20234a;color:#d4d6ee;position:sticky;top:0;padding-block:9px;font-size:11px;text-transform:uppercase;letter-spacing:.08em}
+.rankings td{padding-block:10px;border-bottom:1px solid #ffffff13;font-weight:700}
+.rankings :is(td,th):first-child{padding-left:22px;width:78px}
+.rankings :is(td,th):last-child{text-align:right;white-space:nowrap;padding:0 22px 0 12px}
+.rankings td:first-child{font:italic 700 21px 'Barlow Condensed'}
+.rankings td:nth-child(2){overflow-wrap:anywhere}
+.rankings tbody tr:nth-child(-n+3) td:first-child{color:var(--sun)}
+.rankings tr[aria-current]{background:#5affd714;color:var(--mint)}
+@media(max-height:500px){
+ .rankings header{display:flex;gap:14px;align-items:center;padding-block:10px}
+ .rankings td{padding-block:6px}
+}

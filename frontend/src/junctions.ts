@@ -1,4 +1,4 @@
-import {project,roadWidth,type Atlas,type Road,type Segment} from './map.ts'
+import {project,roadWidth,type Atlas,type Road,type Segment,type Stream,type Edge} from './map.ts'
 
 type Vertex={x:number,y:number,z:number,u:number,v:number,width:number}
 type Pavement={pos:number[],uv:number[],idx:number[],colors:number[],roadProfile:number[]}
@@ -62,7 +62,7 @@ function interpolate(a:Vertex,b:Vertex,t:number):Vertex{
 // Convex subtraction. At each edge the outside is final and the inside
 // goes on to the next test. Shared boundary vertices inherit the exact
 // grade of the through road and retain the branching road's paint UVs.
-function subtract(input:Vertex[],clip:Vertex[],output:Vertex[][]){
+function subtract(input:Vertex[],clip:{x:number,z:number}[],output:Vertex[][]){
  const start=output.length
  let ring=input
  for(let i=0;i<4;i++){
@@ -89,6 +89,44 @@ function subtract(input:Vertex[],clip:Vertex[],output:Vertex[][]){
   if(outside.length>=3)output.push(outside)
   ring=inside
  }
+}
+
+// Both the renderer and a path clipping against a road in an adjacent
+// tile must see the same miter, including when the way changes direction.
+export function roadOffset(map:Atlas,f:Road|Stream,{dx,dz}:Edge,index:number,dir:number){
+ const path=f[0]==='r'?f[5]:f[2],at=index+dir*2
+ const q=at<0||at>=path.length?(f[0]==='r'?map.continuation(f,index,dir,dx,dz):undefined):
+  {x:(path[at]-path[index])*dir,z:(path[at+1]-path[index+1])*dir}
+ if(!q)return [-dz,dx]
+ const {x,z}=q,l=Math.hypot(x,z)||1
+ const k=1/Math.max(.8,1+dx*x/l+dz*z/l)
+ return [(-dz-z/l)*k,(dx+x/l)*k]
+}
+
+// Clip only the overlap. A skew path often loses one corner while the
+// opposite corner is still several metres from the asphalt. Interpolate
+// texture coordinates on each new edge and join the local road grade.
+export function trimGravel(map:Atlas,x:number,z:number,reach:number,quad:()=>Vertex[]){
+ let source:Vertex[]|undefined,rings:Vertex[][]=[]
+ for(const s of map.at(x,z).roads){
+  const {road,index}=s
+  // The bounded miter extends at most sqrt(2/.8) half widths.
+  if(road[2]&14||project(s,x,z).d>road[1]*.8+reach)continue
+  if(!source){source=quad();rings=[source]}
+  const a=roadOffset(map,road,s,index,-1),b=roadOffset(map,road,s,index+2,1)
+  const corner=(end:number,side:number)=>{
+   const i=index+2*end,[nx,nz]=end?b:a,w=roadWidth(road,i)*side*.5
+   return {x:road[5][i]+nx*w,z:road[5][i+1]+nz*w}
+  }
+  const clip=[corner(0,-1),corner(0,1),corner(1,1),corner(1,-1)]
+  const next:Vertex[][]=[]
+  for(const ring of rings)subtract(ring,clip,next)
+  rings=next
+  if(!rings.length)return rings
+ }
+ if(!source||rings.length===1&&rings[0]===source)return
+ for(const ring of rings)for(const p of ring)if(!source.includes(p))p.y=map.surface(p.x,p.z,-Infinity)
+ return rings
 }
 // A cut can end in the middle of another triangle's edge. Make the mesh
 // conforming on both sides. Moving just the cut point onto the long edge

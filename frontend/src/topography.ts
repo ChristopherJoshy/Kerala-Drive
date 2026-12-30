@@ -9,7 +9,7 @@ export function topography(atlas:Atlas,x:number,z:number,width:number,height:num
  canvas.width=w;canvas.height=h
  const ctx=canvas.getContext('2d')!,image=ctx.createImageData(w,h)
  const field=new Float32Array(w*h),contours=new Path2D()
- for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k++)field[k]=atlas.height(left+i*step,top+j*step)
+ for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k++)field[k]=atlas.height(left+i*step,top+j*step,false)
  const interval=step>850?400:step>240?200:step>55?100:step>23?50:20
  for(let j=0,k=0;j<h;j++)for(let i=0;i<w;i++,k++){
   const a=field[k],b=i===w-1?a:field[k+1],d=j===h-1?a:field[k+w]

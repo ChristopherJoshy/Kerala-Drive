@@ -4,7 +4,7 @@ import {random} from './grove.ts'
 import {landmark,landmarkFront,thampanoor} from './landmarkFronts.ts'
 import {bands,parentGrid,terrainSample} from './terrain.ts'
 import {trade} from './shopArt.ts'
-import {Junctions,stopRoad} from './junctions.ts'
+import {Junctions,roadOffset,stopRoad,trimGravel} from './junctions.ts'
 
 import type {Surface} from './chunkFormat.ts'
 export type {Surface}
@@ -16,6 +16,9 @@ export class Chunk{
 }
 type V=[number,number,number]
 const white=new T.Color(1,1,1)
+// Water's colour attribute carries the surface type through the same batch
+// and meshopt stream. Sea and inland water can share the exact same level.
+const inland=new T.Color(0,0,0),channel=new T.Color(0,1,0),ocean=new T.Color(1,0,0)
 function mappedColour(text?:string){
  if(!text)return
  const normalized=text.toLowerCase().trim().replace(/[_ ]/g,'')
@@ -232,7 +235,7 @@ function spillTriangle(flow:Spillway,points:T.Vector2[],ox:number,oz:number,wate
   for(const v of poly){
    const t=station(v),side=(v.y-flow.z)*flow.dx-(v.x-flow.x)*flow.dz
    const y=spillLevel(flow,t)
-   target.point([v.x-ox,y,v.y-oz],rapid?side:v.x/10,rapid?t+flow.high-y:v.y/10)
+   target.point([v.x-ox,y,v.y-oz],rapid?side:v.x/10,rapid?t+flow.high-y:v.y/10,rapid?white:inland)
   }
   for(let i=2;i<poly.length;i++)target.idx.push(start,start+i-1,start+i)
  }
@@ -308,7 +311,8 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    })
    const dashScale=metres>0?Math.round(metres/9)*9/metres:0
    let distance=0
-   let pole:V|undefined
+   let pole:V[]|undefined
+   const closeRail=new Map<number,()=>void>()
    const highway=mainRoad(f)
    function mainRoad(t:typeof f){return t[0]==='r'&&t[1]>=5.5&&!!(t[2]&1)}
    let strips=0
@@ -317,16 +321,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     const steps=Math.ceil(length/(deck?2:stream||main?2.5:5))
     const start=deck?station(deck,id,0):distance
     const dir=deck&&deck.stations[id/2+1]<start?-1:1
-    function offset(index:number,dir:number){
-     const at=index+dir*2
-     const q=at<0||at>=path.length?(f[0]==='r'?map.continuation(f,index,dir,dx,dz):undefined):
-      {x:(path[at]-path[index])*dir,z:(path[at+1]-path[index+1])*dir}
-     if(!q)return [-dz,dx]
-     const {x,z}=q,l=Math.hypot(x,z)||1
-     const k=1/Math.max(.8,1+dx*x/l+dz*z/l)
-     return [(-dz-z/l)*k,(dx+x/l)*k]
-    }
-    const a=offset(id,-1),b=offset(id+2,1)
+    const a=roadOffset(map,f,e,id,-1),b=roadOffset(map,f,e,id+2,1)
     const tapered=!stream&&!!f.widths
     const halfAt=(t:number)=>tapered?roadWidth(f,id,t/length)*.5:w
     const cross=(t:number,s:number,up=0)=>{
@@ -347,6 +342,9 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     // only the exposed part of a round apron, behind all actual lanes.
     if(!stream&&target===tar&&!bridge)for(const dir of [-1,1]){
      if(dir===-1?id!==0:id+4!==path.length)continue
+     // A matching miter already closes this seam, even across map cells.
+     // A flat apron here would protrude above the descending carriageway.
+     if(map.continuation(f,dir===-1?id:id+2,dir,dx,dz))continue
      const t=dir===-1?0:length,x=e.x+t*dx,z=e.z+t*dz
      const half=halfAt(t)
      let joined=false,deck=false
@@ -381,21 +379,40 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       post(place,-1,7.7,.102,grey);post(place,.65,1.5,.11,paint)
       post(place,1.08,1.31,.115,black)
       const tip=(v:V,h:number,side:number):V=>[v[0]-dz*side,v[1]+h,v[2]+dx*side]
-      metal.quad(tip(place,7.25,-1),tip(place,7.25,1),tip(place,7.39,1),tip(place,7.39,-1),black)
+      // Box-section crossarm and ceramic insulators. Store the actual
+      // attachment points so a change of bearing cannot detach a cable.
+      for(const side of [-1,1]){
+       const face=(s:number,h:number):V=>{
+        const q=tip(place,h,s)
+        return [q[0]+dx*.065*side,q[1],q[2]+dz*.065*side]
+       }
+       metal.quad(face(-1,7.25),face(1,7.25),face(1,7.39),face(-1,7.39),black)
+      }
+      const anchors=[-.81,0,.81].map(side=>{
+       const insulator=tip(place,7.39,side)
+       post(insulator,0,.22,.058,curb,metal,false)
+       post(insulator,.12,.19,.082,grey,metal,false)
+       return tip(place,7.61,side)
+      })
       if(pole){
-       const previous=pole
-       for(const side of [-.8,0,.8]){
+       for(let strand=0;strand<anchors.length;strand++){
+        const previous=pole[strand],next=anchors[strand]
+        const span=Math.hypot(next[0]-previous[0],next[2]-previous[2])
+        const sx=(next[2]-previous[2])*.013/Math.max(1,span),sz=(previous[0]-next[0])*.013/Math.max(1,span)
         const sample=(k:number):V=>{
-         const pt=previous.map((v,a)=>v+(place[a]-v)*k) as V
-         return tip(pt,7.37-2.55*k*(1-k),side)
+         const pt=previous.map((v,a)=>v+(next[a]-v)*k) as V
+         pt[1]-=Math.min(3.4,span*.071)*k*(1-k)
+         return pt
         }
         for(let n=0;n<6;n++){
          const a=sample(n/6),b=sample((n+1)/6)
-         walls.quad(a,b,[b[0],b[1]+.034,b[2]],[a[0],a[1]+.034,a[2]],black)
+         walls.quad(a,b,[b[0],b[1]+.026,b[2]],[a[0],a[1]+.026,a[2]],black)
+         walls.quad([a[0]-sx,a[1]+.013,a[2]-sz],[b[0]-sx,b[1]+.013,b[2]-sz],
+          [b[0]+sx,b[1]+.013,b[2]+sz],[a[0]+sx,a[1]+.013,a[2]+sz],black)
         }
        }
       }
-      pole=place
+      pole=anchors
       const seq=Math.round((distance+along)/interval)
       if(seq%8===3&&rand()<.37){
        const board=cross(along,-w-3.9)
@@ -430,7 +447,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       const flow=drop<0?-1:1
       const run=Math.hypot(r-t,drop)
       const bed=rapid?rapids:water
-      bed.quad(left,right,endR,endL,white,w*2,(r-t)*flow,0,(distance+t)*flow)
+      bed.quad(left,right,endR,endL,rapid?white:channel,w*2,(r-t)*flow,0,(distance+t)*flow)
       // A sub-grid stream on a cross-slope needs a continuous bank,
       // especially along its downhill edge. Bury the outside of the
       // bank below both the graded surface and the coarser terrain.
@@ -444,14 +461,20 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       continue
      }
      if(dirt&&!bridge){
-      // OSM pedestrian ways often run right across a junction. Their dirt
-      // strips must stop at the asphalt instead of painting over a lane.
-      const underRoad=(x:number,z:number)=>map.at(x,z).roads.some(s=>{
-       if(s.road===f||s.road[2]&14)return false
-       const q=project(s,x,z)
-       return q.d<roadWidth(s.road,s.index,q.t/s.length)*.5+.15
-      })
-      if(underRoad(xx,zz)||underRoad(e.x+dx*t,e.z+dz*t)||underRoad(e.x+dx*r,e.z+dz*r))continue
+      const corner=(along:number,side:number)=>{
+       const [x,y,z]=cross(along,side*w)
+       return {x:x+ox,y,z:z+oz,u:(1+side)*halfAt(along)/5,v:(distance+along)/5,width:halfAt(along)}
+      }
+      const rings=trimGravel(map,xx,zz,(r-t)*.5+w*Math.max(Math.hypot(...a),Math.hypot(...b)),
+       ()=>[corner(t,-1),corner(t,1),corner(r,1),corner(r,-1)])
+      if(rings){
+       for(const ring of rings){
+        const first=sand.pos.length/3
+        for(const v of ring)sand.point(p(v.x,v.z,v.y),v.u,v.v,edgeColor)
+        for(let n=2;n<ring.length;n++)sand.idx.push(first,first+n-1,first+n)
+       }
+       continue
+      }
      }
      strip(target,-w,w,0,dirt?edgeColor:white)
      const half=halfAt(mid)
@@ -569,24 +592,46 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
         }
         return false
        }
-       if(intrudes(cross(t,lip))||intrudes(cross(r,lip))||intrudes(cross(mid,edge)))continue
+       if(intrudes(cross(t,lip))||intrudes(cross(r,lip))||intrudes(cross(mid,edge))){
+        closeRail.get(sign)?.();closeRail.delete(sign)
+        continue
+       }
        rail(cross(t,lip),cross(r,lip))
+       const along=(start+dir*t)*.5,run=dir*(r-t)*.5
        const fascia=(s:number,lo:number,hi:number,c:T.Color)=>{
-        walls.quad(cross(t,s,lo),cross(r,s,lo),cross(r,s,hi),cross(t,s,hi),c)
+        walls.quad(cross(t,s,lo),cross(r,s,lo),cross(r,s,hi),cross(t,s,hi),c,run,(hi-lo)*.5,along,lo*.5)
        }
        const stripe=Math.floor(at/2)%2?black:paint
        fascia(edge,0,.19,stripe)
        strip(walls,edge,lip,.19,curb)
        fascia(lip,-depth,.19,curb)
        strip(walls,edge,lip,-depth,grey)
-       if(f[2]&16&&main){
-        fascia(lip,.19,1.02,stripe===paint?amber:black)
-        strip(walls,lip,lip-sign*.22,1.02,curb)
-       }else{
-        for(const h of [.49,.78,1.07])fascia(lip,h,h+.11,curb)
-        strip(walls,lip,lip-sign*.15,1.18,paint)
+       // Cast-concrete beams share the deck miters. Close the ends of
+       // each run, including at a side street, without internal faces.
+       const solid=f[2]&16&&main,inner=lip-sign*(solid?.22:.15)
+       const heights=solid?[.19]:[.49,.78,1.07]
+       const cap=(u:number)=>{
+        for(const h of heights){
+         const top=solid?1.02:h+.11
+         walls.quad(cross(u,lip,h),cross(u,inner,h),cross(u,inner,top),cross(u,lip,top),curb,.08,(top-h)*.5)
+        }
+       }
+       if(!closeRail.has(sign))cap(t)
+       closeRail.set(sign,()=>cap(r))
+       for(const h of heights){
+        const top=solid?1.02:h+.11,col=solid?(stripe===paint?amber:black):curb
+        fascia(lip,h,top,col);fascia(inner,h,top,col)
+        const slab=(y:number,c:T.Color)=>walls.quad(cross(t,lip,y),cross(r,lip,y),cross(r,inner,y),cross(t,inner,y),c,run,.08,along)
+        slab(top,top>1.1?paint:curb)
+        if(!solid)slab(h,grey)
+       }
+       if(!solid){
         const u=(Math.round(at/2.5)*2.5-start)*dir
-        if(u>=t&&u<r)post(cross(u,lip),.16,1.2,.103,curb)
+        if(u>=t&&u<r){
+         const upright=cross(u,lip-sign*.06)
+         post(upright,.16,1.2,.103,curb)
+         if(Math.round(at/2.5)%4===0)post(upright,.64,.74,.108,amber)
+        }
        }
        if(highway&&deck.length>85&&sign===1){
         const u=(Math.round(at/28)*28-start)*dir
@@ -616,6 +661,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     }
     distance+=length
    }
+   for(const cap of closeRail.values())cap()
   }
   // Build street furniture from specific mapped nodes using the tangent of
   // the road through each node. Place stop lines before controlled crossings.
@@ -638,7 +684,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     // the full zebra rectangle against skew side streets and earlier paint.
     const signal=type==='traffic_signals'
     for(const dir of !signal||seg.road[2]&16?[1]:[1,-1]){
-     let base:V|undefined,side=0,end=0
+     let base:V|undefined,side=0,end=0,span=w
      const max=signal?26:7
      for(let gap=signal?1.5:-1.5;gap<=max;gap+=1.5){
       const travel=-dir*(gap+1.5),a=center.x+dx*travel,b=center.z+dz*travel
@@ -647,10 +693,16 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
        return Math.abs(u*q.dx+v*q.dz)<2.2+dot*2+sin*w&&
         Math.abs(v*q.dx-u*q.dz)<q.w+dot*w+sin*2
       }))continue
+      // Fit the narrowest station. A widened road can taper all the
+      // way down to a single-lane bridge within one approach.
+      const y=map.roadHeight(seg,a,b)
+      span=w
+      for(const d of [-1.5,0,1.5])span=Math.min(span,-map.road(a+dx*d,b+dz*d,y).edge)
+      if(span<1.15)continue
       let safe=true
-      for(const d of [-1.5,1.5])for(const across of [-w+.54,0,w-.54]){
+      for(const d of [-1.5,1.5])for(const across of [-span+.54,0,span-.54]){
        const X=a+dx*d-dz*across,Z=b+dz*d+dx*across
-       const hit=map.road(X,Z,map.roadHeight(seg,a,b))
+       const hit=map.road(X,Z,y)
        if(!hit.s||hit.edge>-.09||Math.abs(hit.s.dx*dx+hit.s.dz*dz)<.93){safe=false;break}
       }
       if(!safe)continue
@@ -662,13 +714,31 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
        break
       }
       if(!base)continue
-      crossings.push({x:a,z:b,w,dx,dz})
+      crossings.push({x:a,z:b,w:span,dx,dz})
       break
      }
      if(!base)continue
-     const start=end-3*dir
-     for(let y=-w+.42;y<w-.66;y+=.84)
-      lines.quad(at(start,y,.038),at(start,y+.44,.038),at(end,y+.44,.038),at(end,y,.038),paint)
+     // Half-metre painted bars and gaps, centred between the edge
+     // markings. Sample the grade through the crossing and stop line
+     // so neither bridges a crest nor disappears into a sag.
+     const start=end-3*dir,count=Math.floor(span*2-.8)
+     const mark=(u:number,v:number,l:number,r:number,rows:number,cols:number)=>{
+      const point=(i:number,j:number)=>at(u+(v-u)*i/rows,l+(r-l)*j/cols,.027)
+      const row=Array.from({length:cols+1},(_,j)=>point(0,j))
+      for(let i=1;i<=rows;i++){
+       let left=point(i,0)
+       for(let j=1;j<=cols;j++){
+        const right=point(i,j)
+        lines.quad(row[j-1],row[j],right,left,paint)
+        row[j-1]=left;left=right
+       }
+       row[cols]=left
+      }
+     }
+     for(let k=0;k<count;k++){
+      const s=k-(count-1)/2
+      mark(start,end,s-.25,s+.25,4,1)
+     }
      if(!signal)continue
      poles.push(base)
      post(base,-1.2,5.7,.115,black,metal);post(base,.15,.72,.12,amber,metal)
@@ -692,7 +762,8 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       }
      }
      const stop=start-.85*dir
-     lines.quad(at(stop,-dir*(w-.35),.038),at(stop,0,.038),at(stop-.3*dir,0,.038),at(stop-.3*dir,-dir*(w-.35),.038),paint)
+     const stopWidth=Math.min(span,-map.road(center.x+dx*stop,center.z+dz*stop,base[1]).edge)
+     if(stopWidth>.6)mark(stop,stop-.3*dir,-dir*(stopWidth-.56),0,1,Math.ceil(stopWidth))
     }
    }else if(type==='bus_stop'){
     const lateral=(x-seg.x)*(-dz)+(z-seg.z)*dx
@@ -922,10 +993,11 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    const sheet=fort||/metal|sheet|alumin|steel|iron/i.test(roofMaterial)
    const tileRoof=roofMaterial?sheet||['tiles','tile','roof_tiles','ഓട്'].includes(roofMaterial):roofPixel?roofPixel.r>roofPixel.g*1.15:style()<(urban?.45:.86)
    const canPitch=house&&paths.length===1&&!openShelter(f)&&tagged!=='parking'
+   const skillion=canPitch&&f[4]==='skillion'
    const irregular=canPitch&&points.length>4&&points.length<=16&&
     (f[4]?f[4]==='hipped':!publicBlock&&!church&&!shop&&tall<8&&tileRoof&&!!(roofMaterial||roofPixel||!urban&&area<220))
     ?hipRoof(points):undefined
-   const pitched=fort||!!irregular||canPitch&&points.length===4&&(f[4]?['hipped','gabled','pyramidal'].includes(f[4]):church||academy&&tall<7||!publicBlock&&tall<8&&!shop&&tileRoof)
+   const pitched=fort||skillion||!!irregular||canPitch&&points.length===4&&(f[4]?['hipped','gabled','pyramidal'].includes(f[4]):church||academy&&tall<7||!publicBlock&&tall<8&&!shop&&tileRoof)
    const observation=observed?new T.Color([0,0xc06041,0xdeddd5,0x999992,0x467ca3][observed]):undefined
    const roofPaint=(house?roofColour(f[6]):undefined)??observation??(roofPixel?new T.Color(roofPixel.r,roofPixel.g,roofPixel.b).multiplyScalar(1.75):undefined)
    if(house){
@@ -947,15 +1019,18 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     const across=detail?.[3]==='across'
     const longest=pitched&&(points[0].distanceTo(points[1])>points[1].distanceTo(points[2]))!==across?0:1
     const span=irregular?irregular.depth*2:pitched?points[longest+1].distanceTo(points[longest+2]):0
-    const rise=fort?2.05:pitched?(detail?.[2]?clamp(detail[2],.2,15):clamp(span*.235,.6,3)):0
-    // Satellite heights represent the top of a roof. Avoid adding the
-    // slope a second time on a low house. Preserve usable headroom.
-    const top=h+tall-(pitched&&!church&&!f[1]&&profile?.height?Math.min(rise,Math.max(0,tall-(store?3:2.85))):0)
+    const survey=detail?.[6]
+    // OSM height is the roof peak. Levels alone describe the walls.
+    // Roof levels estimate rise only where no roof height was measured.
+    const requested=detail?.[2]||(survey?.levels?survey.levels*3.2:clamp(span*(skillion?.13:.235),.6,3))
+    const rise=fort?2.05:pitched?Math.min(clamp(requested,.1,15),survey?.measured?Math.max(0,tall-2.4):Infinity):0
+    const deduction=survey?.measured?rise:pitched&&!church&&!f[1]&&profile?.height?Math.min(rise,Math.max(0,tall-(store?3:2.85))):0
+    const top=h+tall-deduction
     const levels=clamp(store?Math.floor((top-ground)/3):Math.round((top-h)/3.35),1,20)
     // Choose a substantial wall with a clear view of the entrance road.
     let front=0,best=-Infinity,entrance=.5
     const winding=T.ShapeUtils.isClockWise(points)?1:-1
-    const door=detail&&detail[4]!==undefined&&detail[5]!==undefined?new T.Vector2(detail[4],detail[5]):undefined
+    const door=detail&&detail[4]!=null&&detail[5]!=null?new T.Vector2(detail[4],detail[5]):undefined
     // A corner lot can face several streets. Sample each edge at its own
     // midpoint. A mapped entrance still wins when choosing the main door.
     const apron=new Map<number,number>()
@@ -1438,6 +1513,24 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     if(pitched){
      const roof=fort?new T.Color(0x968471):roofPaint??new T.Color(special?.kind==='vadakkekara'?0xffe2ce:style()<.5?0xfff5dd:0xc8b8a7)
      const roofBatch=sheet?metal:roofs
+     if(skillion){
+      // roof:direction is the compass bearing of the downslope, clockwise
+      // from north. A single plane joins all boundary vertices and gables.
+      const run=points[longest+1].clone().sub(points[longest])
+      const az=survey?.azimuth
+      const slope=az===undefined?new T.Vector2(-run.y,run.x).normalize():
+       new T.Vector2(Math.sin(az*Math.PI/180),-Math.cos(az*Math.PI/180))
+      const stations=points.map(v=>v.dot(slope)),low=Math.min(...stations),high=Math.max(...stations)
+      const cap=points.map((v,i)=>p(v.x,v.y,top+rise*(high-stations[i])/Math.max(.01,high-low)))
+      const start=roofBatch.pos.length/3
+      for(let i=0,j=points.length-1;i<points.length;j=i++){
+       const a=points[j],b=points[i]
+       roofBatch.point(cap[i],(b.x-ox)/2.6,(b.y-oz)/2.6,roof)
+       walls.quad(p(a.x,a.y,top),p(b.x,b.y,top),cap[i],cap[j],color,a.distanceTo(b)/3,rise/3)
+      }
+      for(const ids of T.ShapeUtils.triangulateShape(points.slice(),[]))roofBatch.idx.push(...ids.map(k=>start+k))
+      continue
+     }
      if(irregular){
       const {vertices,heights,faces,depth}=irregular
       for(const face of faces){
@@ -1487,7 +1580,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    }
    const start=target.pos.length/3
    const roof=roofPaint??new T.Color(style()<.35?0x884931:0x948f81)
-   for(const path of paths)for(const v of path)target.point(house?p(v.x,v.y,h+tall):p(v.x,v.y,level),v.x/10,v.y/10,house?roof:f[0]==='o'?white:new T.Color(0xc4b99b))
+   for(const path of paths)for(const v of path)target.point(house?p(v.x,v.y,h+tall):p(v.x,v.y,level),v.x/10,v.y/10,house?roof:f[0]==='o'?ocean:inland)
    for(const idx of indices)target.idx.push(start+idx[0],start+idx[1],start+idx[2])
   }
   // Unsurveyed stream falls use the graded whitewater strip above.
@@ -1506,10 +1599,18 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     const outer=at(v.reach,.095),base=at(v.reach+1.08,.53)
     const bottom:V=[base[0],Math.min(base[1]-2,map.height(base[0]+ox,base[2]+oz)-3),base[2]]
     const top:V=[v.x,v.y,v.z]
-    return {top,outer,base,bottom}
+    return {top,outer,base,bottom,at}
    }
    const l=bank(a),r=bank(b),meters=Math.hypot(a.x-b.x,a.z-b.z)
-   sand.quad(l.top,l.outer,r.outer,r.top,edgeColor,.32,meters/4)
+   // Shape a shallow V drain in the wide verge itself. Keep the same
+   // outer lip and clip to ground so the drain never projects into a lane.
+   if(a.reach>=1&&b.reach>=1){
+    const innerL=l.at(.43,.046),innerR=r.at(.43,.046)
+    const bedL=l.at(.76,.235),bedR=r.at(.76,.235)
+    sand.quad(l.top,innerL,innerR,r.top,edgeColor,.14,meters/4)
+    sand.quad(innerL,bedL,bedR,innerR,curb,.12,meters/4)
+    sand.quad(bedL,l.outer,r.outer,bedR,grey,.12,meters/4)
+   }else sand.quad(l.top,l.outer,r.outer,r.top,edgeColor,.32,meters/4)
    sand.quad(l.outer,l.base,r.base,r.outer,curb,.36,meters/5)
    sand.quad(l.base,l.bottom,r.bottom,r.base,curb,.58,meters/5)
   })

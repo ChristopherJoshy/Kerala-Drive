@@ -121,8 +121,11 @@ with sync_playwright() as playwright:
     page.locator("#mic").tap()
     page.wait_for_function("n=>heard>n", arg=received, timeout=10000)
     page.locator("#mic").tap()
+    if page.locator("#mangoPrompt").is_visible():
+        page.locator("#mangoHide").tap()
     page.locator("#radio").tap()
     page.wait_for_selector("#radio.on")
+    assert page.locator("#mangoListen").get_attribute("href") == "https://www.radiomango.fm/home.html"
     page.locator("#radio").tap()
     page.wait_for_selector("#radio:not(.on)")
     assert not page.evaluate("performance.getEntriesByType('resource').some(r=>r.name.endsWith('/monsoon.mp3'))")

@@ -16,6 +16,7 @@ export class RearView{
  private camera=new T.PerspectiveCamera(33,aspect,.26,14000)
  private buffer=new T.RenderTarget(624,192,{type:T.HalfFloatType})
  private next=0
+ private heading=new T.Quaternion()
  private active?:T.Group
  private enabled=false
  private panes:{mesh:T.Mesh,original:T.Material|T.Material[],live:T.MeshStandardNodeMaterial}[]=[]
@@ -68,8 +69,14 @@ export class RearView{
 
  draw(renderer:T.WebGPURenderer,scene:T.Scene,now:number,low:boolean){
   const car=this.active
-  if(!this.enabled||!car||!this.panes.length||now<this.next)return
-  this.next=now+1/(low?14:24)
+  if(!this.enabled||!car||!this.panes.length)return
+  // Refresh sooner on a sharp turn. Reuse the wide view at a lower
+  // cadence on straight roads and keep small devices on the lighter target.
+  if(now<this.next&&Math.abs(this.heading.dot(car.quaternion))>.9997)return
+  this.heading.copy(car.quaternion)
+  this.next=now+1/(low?16:30)
+  const h=low?192:256
+  if(this.buffer.height!==h)this.buffer.setSize(h*aspect,h)
   const camera=this.camera
   const {length,height}=car.userData
   camera.position.copy(car.position).add(this.offset.set(0,height*.81,length*.45).applyQuaternion(car.quaternion))

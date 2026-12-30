@@ -11,12 +11,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 )
 
 type lifeProgress struct {
-	Balance int      `json:"balance"`
-	Owned   []string `json:"owned"`
-	Vehicle string   `json:"vehicle"`
+	Return  *lifePoint    `json:"return,omitempty"`
+	Market  marketAccount `json:"market"`
+	Balance int           `json:"balance"`
+	Owned   []string      `json:"owned"`
+	Vehicle string        `json:"vehicle"`
+	Metres  float64       `json:"metres,omitempty"`
+	Name    string        `json:"name,omitempty"`
 }
 
 func (s lifeState) progressProfile() lifeProgress {
@@ -24,14 +29,17 @@ func (s lifeState) progressProfile() lifeProgress {
 	if s.ride != nil && !s.boardUntil.IsZero() {
 		balance += s.ride.Fare
 	}
-	return lifeProgress{balance, s.Owned, s.Vehicle}
+	return lifeProgress{Balance: balance, Owned: s.Owned, Vehicle: s.Vehicle, Market: s.Market}
 }
 
 type progressJournal struct {
-	file     *os.File
-	offset   int64
-	accounts map[string]lifeProgress
-	broken   bool
+	file      *os.File
+	offset    int64
+	accounts  map[string]lifeProgress
+	ranks     *distanceNode
+	pending   map[string]lifeProgress
+	nextFlush time.Time
+	broken    bool
 }
 
 func validProfileToken(value string) bool {
@@ -54,10 +62,13 @@ func openProgressJournal(path string) (*progressJournal, error) {
 		file.Close()
 		return nil, fmt.Errorf("could not lock the progress journal for writing: %w", err)
 	}
-	store := &progressJournal{file: file, accounts: make(map[string]lifeProgress)}
+	store := &progressJournal{file: file, accounts: make(map[string]lifeProgress), pending: make(map[string]lifeProgress)}
 	if err := store.replay(); err != nil {
 		file.Close()
 		return nil, err
+	}
+	for token, profile := range store.accounts {
+		store.updateRank(token, lifeProgress{}, profile)
 	}
 	return store, nil
 }
@@ -85,8 +96,11 @@ func (s *progressJournal) replay() error {
 			return fmt.Errorf("invalid progress record at byte %d", s.offset)
 		}
 		for token, value := range entry {
-			if !validProfileToken(token) || value.Balance < 0 || !slices.Contains(value.Owned, value.Vehicle) ||
-				!slices.Contains(value.Owned, "sundown") || len(value.Owned) > len(lifeCars) {
+			if p := value.Return; p != nil && (p.X < -160000 || p.X > 180000 || p.Z < -345000 || p.Z > 230000) {
+				return fmt.Errorf("invalid return point at byte %d", s.offset)
+			}
+			if !validProfileToken(token) || value.Balance < 0 || value.Metres < 0 || value.Metres > 1<<53 || value.Metres > 0 && !validName(value.Name) || !slices.Contains(value.Owned, value.Vehicle) ||
+				!slices.Contains(value.Owned, "sundown") || len(value.Owned) > len(lifeCars) || !value.Market.valid(value.Owned) {
 				return fmt.Errorf("invalid progress data at byte %d", s.offset)
 			}
 			seen := make(map[string]bool, len(value.Owned))
@@ -130,6 +144,7 @@ func (s *progressJournal) save(entry map[string]lifeProgress) error {
 	for token, value := range entry {
 		value.Owned = slices.Clone(value.Owned)
 		s.accounts[token] = value
+		delete(s.pending, token)
 	}
 	return nil
 }
@@ -150,12 +165,14 @@ func (w *world) saveLife(changes ...lifeChange) bool {
 			continue
 		}
 		before, after := change.before.progressProfile(), c.life.progressProfile()
-		if before.Balance == after.Balance && before.Vehicle == after.Vehicle && slices.Equal(before.Owned, after.Owned) {
+		if before.Market.Revision == after.Market.Revision && before.Balance == after.Balance && before.Vehicle == after.Vehicle && slices.Equal(before.Owned, after.Owned) {
 			continue
 		}
 		if updates == nil {
 			updates = make(map[string]lifeProgress)
 		}
+		current := w.progress.accounts[c.profileToken]
+		after.Metres, after.Name, after.Return = current.Metres, current.Name, current.Return
 		updates[c.profileToken] = after
 	}
 	if err := w.progress.save(updates); err != nil {
@@ -180,8 +197,10 @@ func (w *world) openLifeProfile(c *client, token string) {
 	}
 	c.profileToken = token
 	if saved, exists := w.progress.accounts[token]; exists {
+		c.resume = saved.Return
 		c.life.Balance = saved.Balance
 		c.life.Owned = slices.Clone(saved.Owned)
 		c.life.Vehicle = saved.Vehicle
+		c.life.Market = saved.Market
 	}
 }

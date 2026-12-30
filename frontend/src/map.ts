@@ -105,7 +105,8 @@ export type Waterfall=[x:number,z:number,name:string,height:number]
 export const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(v,b))
 export const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.z-b.z)
 export const cell=(v:number)=>Math.floor(v/1024)
-type Architecture=[roof:string,wall:string,rise:number,orientation:string,x?:number,z?:number]
+type RoofSurvey={height?:number,measured?:boolean,levels?:number,azimuth?:number,shape?:string}
+type Architecture=[roof:string,wall:string,rise:number,orientation:string,x?:number|null,z?:number|null,survey?:RoofSurvey]
 // All points in a part are x, z, height above a common foundation.
 export type BuildingPart=[base:number,wallColour:string,roofColour:string,wallMaterial:string,roofMaterial:string,rim:number[],planes:number[][]]
 type Survey=[width:number,lanes:number,markings:number]
@@ -336,6 +337,14 @@ export function downhill(map:Atlas,x:number,z:number){
  }
  return {dx:slope?gx/slope:1,dz:slope?gz/slope:0}
 }
+// Both the offline raster and the overlapping streaming tiles sample
+// pixel centres in Web Mercator at zoom 12.
+const reliefPixels=256*4096
+function reliefPixel(x:number,z:number){
+ const lat=(10-z/110610)*rad
+ return {u:(x/(111330*Math.cos(lat))+256)*reliefPixels/360-.5,
+  v:(1-Math.asinh(Math.tan(lat))/Math.PI)*(reliefPixels/2)-.5}
+}
 export class Atlas{
  readonly read:(path:string,priority?:number)=>Promise<Response>
  private tiled=false
@@ -459,7 +468,7 @@ export class Atlas{
   }
   return true
  }
- private details=new Map<string,Architecture>()
+ private details=new Map<string,{ring:number[],fields:Architecture}[]>()
  architecture=new WeakMap<House,Architecture>()
  carriageways=new Map<number,Survey>()
  private fittedParts=new WeakMap<House,BuildingPart[]>()
@@ -481,8 +490,12 @@ export class Atlas{
  private async buildingSurveys(){
   const r=await this.read('/architecture.gz')
   if(!r.ok||!r.body)return
-  const records:[number,number,...Architecture][]=await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json()
-  for(const [x,z,...fields] of records)this.details.set(x+','+z,fields)
+  const records:[number[],...Architecture][]=await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json()
+  for(const [ring,...fields] of records){
+   const key=ring[0]+','+ring[1],list=this.details.get(key)??[]
+   list.push({ring,fields})
+   this.details.set(key,list)
+  }
  }
  private async roadSurveys(){
   const r=await this.read('/carriageways.gz')
@@ -691,8 +704,17 @@ export class Atlas{
 
  cells=new Map<string,Feature[]>()
  streamRevision=0
- get pendingFinalization(){return this.newCells.size>0}
+ private retryStreets=Infinity
+ get pendingFinalization(){return this.newCells.size>0||performance.now()>=this.retryStreets}
  drawableTile(k:string){return this.newCells.has(k)?undefined:this.cells.get(k)}
+ // A centreline can extend 75 m past its owning cell. Include the widest
+ // verge and the neighbour samples used for rim normals.
+ streetsReady(x:number,z:number,size:number){
+  for(let i=cell(x-104);i<=cell(x+size+104);i++)
+   for(let j=cell(z-104);j<=cell(z+size+104);j++)
+    if(!this.drawableTile(i+'_'+j))return false
+  return true
+ }
  buckets=new Map<number,Bucket>()
  hospitals:[number,number,string][]=[]
  overview!:Overview
@@ -720,32 +742,38 @@ export class Atlas{
   if(!r.ok||!r.body)throw Error('Elevation unavailable')
   const raw=path.endsWith('.gz')?new Response(r.body.pipeThrough(new DecompressionStream('gzip'))):r
   const bytes=new Int16Array(await raw.arrayBuffer()),w=bytes[2]
-  if(w<2||bytes[3]<2||bytes.length!==4+w*bytes[3])throw Error('Invalid terrain grid')
+  if(bytes[0]<2048||w<2||bytes[3]<2||bytes.length!==4+w*bytes[3])throw Error('Invalid terrain grid')
   for(let i=4;i<bytes.length;i+=w)for(let j=i+1;j<i+w;j++)bytes[j]+=bytes[j-1]
   return bytes
  }
  private async elevationsAround(x:number,z:number,id:number,priority=0){
   if(!this.tiled)return
-  const lat=(10-z/110610)*rad
-  const a=(x/(111330*Math.cos(lat))+256)*524288/360-this.left-.5
-  const b=(1-Math.asinh(Math.tan(lat))/Math.PI)*262144-this.top-.5
+  const {u,v}=reliefPixel(x,z),a=u-this.left,b=v-this.top
   const wanted=new Set<number>(),jobs=[]
-  // 416 samples cover over 30 km including the farthest terrain corners.
-  for(let i=Math.max(0,Math.floor((a-416)/512));i*512<=a+416&&i*512<this.width*4;i++)
-   for(let j=Math.max(0,Math.floor((b-416)/512));j*512<=b+416&&j*512<this.elevation.length/this.width*4;j++){
+  // Cover the 14 km horizon and its outer tile corners. Only the inner
+  // grids affect road grades. Give those precedence over distant ridges.
+  const radius=832
+  for(let i=Math.max(0,Math.floor((a-radius)/512));i*512<=a+radius&&i*512<this.width*4;i++)
+   for(let j=Math.max(0,Math.floor((b-radius)/512));j*512<=b+radius&&j*512<this.elevation.length/this.width*4;j++){
     const k=key(i,j)
     wanted.add(k)
-    if(!this.grids.has(k))jobs.push(this.raster('/elevation/'+i+'_'+j+'.gz',priority).then(data=>{
-     if(data[2]!==513||data[3]!==513)throw Error('Invalid elevation tile')
+    const near=Math.max(Math.abs(i*512+256-a),Math.abs(j*512+256-b))<384
+    if(this.grids.has(k))continue
+    const load=this.raster('/elevation/'+i+'_'+j+'.gz',near?priority:1800).then(data=>{
+     if(data[2]!==513||data[3]!==513||data[0]*256!==this.left||data[1]*256!==this.top)throw Error('Invalid elevation tile')
      if(id===this.coverGeneration)this.grids.set(k,data.subarray(4))
-    }))
+    })
+    // A distant ridge can use the overview while its grid is in flight.
+    // Keep the full-resolution road and bridge neighbourhood mandatory.
+    if(near)jobs.push(load)
+    else void load.catch(()=>{}) // requested again at the next cover update
    }
   await Promise.all(jobs)
   if(id!==this.coverGeneration)return
   for(const k of this.grids.keys())if(!wanted.has(k))this.grids.delete(k)
  }
  async load(){
-  const [bytes,h,o]=await Promise.all([this.raster(this.tiled?'/elevation/state.gz':'/elevation.bin'),this.read('/hospitals.json'),this.read('/kerala.gz'),this.optionalData(),this.loadHorizon(),this.loadGrades(),this.roadSurveys(),this.buildingSurveys(),this.loadParts(),this.loadComplexes(),this.loadBoundaries(),this.satellite.load(this.read)])
+  const [bytes,h,o]=await Promise.all([this.raster(this.tiled?'/elevation/state.gz':'/relief.bin'),this.read('/hospitals.json'),this.read('/kerala.gz'),this.optionalData(),this.loadHorizon(),this.loadGrades(),this.roadSurveys(),this.buildingSurveys(),this.loadParts(),this.loadComplexes(),this.loadBoundaries(),this.satellite.load(this.read)])
   if(!o.ok||!o.body)throw Error('Missing Kerala map')
   this.overview=await new Response(o.body.pipeThrough(new DecompressionStream('gzip'))).json()
   this.indexCoast()
@@ -765,9 +793,9 @@ export class Atlas{
   }
   return best
  }
- height(x:number,z:number){
-  const lat=(10-z/110610)*rad,lon=x/(111330*Math.cos(lat))+76
-  let a=(lon+180)*524288/360-this.left-.5,b=(1-Math.asinh(Math.tan(lat))/Math.PI)*262144-this.top-.5
+ height(x:number,z:number,waterClearance=true){
+  const pixel=reliefPixel(x,z)
+  let a=pixel.u-this.left,b=pixel.v-this.top
   let w=this.width,e=this.elevation
   if(this.tiled){
    if(a<0||b<0||a>=w*4-1||b>=e.length/w*4-1)return 0
@@ -778,7 +806,9 @@ export class Atlas{
   const i=Math.floor(a),j=Math.floor(b),t=a-i,u=b-j,p=i+j*w
   if(i<0||i+1>=w||j<0||p+w+1>=e.length)return 0
   const v=((e[p]*(1-t)+e[p+1]*t)*(1-u)+(e[p+w]*(1-t)+e[p+w+1]*t)*u)*.25
-  return Math.max(1.45,v)
+  // Retain the physical bank clearance for driving and terrain meshes.
+  // Map contours and profiles can show the actual lowland samples.
+  return waterClearance?Math.max(1.45,v):v
  }
  // Use the same centreline for road rendering, steering, NPCs and collision.
  deck(road:Road){
@@ -934,7 +964,17 @@ export class Atlas{
   for(let i=0;i<tile.length;i++){
    const f=tile[i]
    if(f[0]==='r')tile[i]=['r',drivingWidth(f[1],f[2],this.carriageways.get(f[4])),f[2],f[3],f[4],f[5]]
-   else if(f[0]==='b')this.campusWing(f)
+   else if(f[0]==='b'){
+    const path=f[2],matches=this.details.get(path[0]+','+path[1])
+    const detail=matches?.find(({ring})=>ring.length===path.length&&ring.every((n,i)=>n===path[i]))?.fields
+    if(detail){
+     this.architecture.set(f,detail)
+     const survey=detail[6]
+     if(survey?.height!==undefined)f[1]=survey.height
+     if(survey?.shape&&!f[4])f[4]=survey.shape
+    }
+    this.campusWing(f)
+   }
   }
   if(preview)previewBridges(tile)
   return tile
@@ -955,10 +995,6 @@ export class Atlas{
     if(driving&&performance.now()>=this.indexDeadline)await this.nextIndexFrame()
     this.indexStops(k,this.buckets,touched)
     for(const f of arr){
-     if(f[0]==='b'){
-      const detail=this.details.get(f[2][0]+','+f[2][1])
-      if(detail)this.architecture.set(f,detail)
-     }
      this.index(f,this.buckets,touched)
      if(driving&&performance.now()>=this.indexDeadline)await this.nextIndexFrame()
     }
@@ -1167,7 +1203,7 @@ export class Atlas{
    if(!street)continue
    const facing=side*(dx*(street.z-b)-dz*(street.x-a))/Math.max(.1,street.d)
    if(facing<.38||this.blocked(a-side*dz*.4,b+side*dx*.4))continue
-   const entry=door?.[4]!==undefined&&door[5]!==undefined?project({x,z,dx,dz,length:width},door[4],door[5]).d:undefined
+   const entry=door?.[4]!=null&&door[5]!=null?project({x,z,dx,dz,length:width},door[4],door[5]).d:undefined
    const score=street.d-facing*6-Math.min(18,width)*.25-(entry!==undefined&&entry<.45?32:0)
    if(score>=cost)continue
    let depth=1.22
@@ -1188,8 +1224,15 @@ export class Atlas{
  }
  async around(x:number,z:number,r=760,driving=false,lead:Point={x,z}){
   const id=++this.generation
+  this.retryStreets=Infinity
   const area=streamCells({x,z},r,lead)
   const required=area.map(({i,j,priority})=>this.loadTile(i,j,driving,driving?Math.min(850,priority):0))
+  // Register handlers immediately, even while the elevation grids load.
+  // Retry failed neighbours without requiring the player to move again.
+  const roadRequests=Promise.allSettled(required).then(results=>{
+   if(id===this.generation&&results.some(r=>r.status==='rejected'))this.retryStreets=performance.now()+1600
+   return results
+  })
   if(!driving||dist({x,z},this.coverAnchor)>600){
    const coverCycle=++this.coverGeneration
    this.coverAnchor={x,z}
@@ -1200,12 +1243,17 @@ export class Atlas{
    for(let i=Math.floor(x/4096)-1;i<=Math.floor(x/4096)+1;i++)
     for(let j=Math.floor(z/4096)-1;j<=Math.floor(z/4096)+1;j++)jobs.push(this.coverTile(i,j,driving?2400:0))
    const optional=Promise.allSettled(jobs)
-   if(!driving)await optional
-   else void optional.then(outcomes=>{
-    if(coverCycle===this.coverGeneration&&outcomes[1].status==='rejected')this.coverAnchor={x:Infinity,z:Infinity}
+   if(!driving){
+    await optional
+    // Do not build and cache road alignments from the coarse overview.
+    await jobs[1]
+   }else void optional.then(outcomes=>{
+    if(coverCycle===this.coverGeneration&&outcomes[1].status==='rejected'){
+     this.coverAnchor={x:Infinity,z:Infinity}
+     this.retryStreets=performance.now()+1600
+    }
    })
   }
-  const roadRequests=Promise.allSettled(required)
   let streets:PromiseSettledResult<void>[]
   if(driving){
    let timer:ReturnType<typeof setTimeout>|undefined

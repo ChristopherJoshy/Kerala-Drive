@@ -1,12 +1,13 @@
 import './atlas.css'
 import {lifeLocations,type LifeKind,type LifeLocation} from './life'
 import {kinds,icon,siteById,distanceText} from './activities'
-import {Atlas, roadOutline, cell, clamp, coordinates, dist, buildingKind, directoryLink, findSites, gpsPoint, siteColour, siteTypes, type Feature, type Point, type Town} from './map'
+import {Atlas, roadOutline, clamp, coordinates, dist, buildingKind, directoryLink, findSites, gpsPoint, siteColour, siteTypes, type Road, type Point, type Town} from './map'
 import {el} from './hud'
 import type {Network,Pin} from './network'
 import {discoveries,placeKey,type Discovery,type TravelBook} from './discoveries'
 import {metres,type DriveRoute,type Navigation} from './navigation'
 import {topography} from './topography'
+import {StreetTiles,streetKeys} from './mapStreets'
 
 function path(lines:number[][]){
  const p=new Path2D()
@@ -21,7 +22,7 @@ type SitePhotos=Record<string,[number,string,string,string,string]>
 export class WorldMap{
  private terrain?:ReturnType<typeof topography>
  private paths=new Map<string,Path2D>()
- private details=new Map<string,Feature[]>()
+ private details=new StreetTiles()
  private photos?:Promise<SitePhotos>
  constructor(private atlas:Atlas,private net:Network,private navigation:Navigation,private book:TravelBook){}
  open(panel:HTMLDialogElement,player:Point&{y:number},travel:(p:Point,name?:string)=>void,
@@ -84,10 +85,21 @@ export class WorldMap{
    pins.width=canvas.width;pins.height=canvas.height
    schedule()
   }
-  function schedule(){
+  const detail=this.details
+  let visible:string[]=[]
+  function redraw(){
    if(!scheduled){scheduled=true;requestAnimationFrame(draw)}
+  }
+  function schedule(){
+   redraw()
+   const keys=streetKeys(center,w,h,zoom)
+   if(visible.length===keys.length&&keys.every((k,i)=>k===visible[i]))return
+   visible=keys
+   detail.stop()
    clearTimeout(timer)
-   if(zoom>.14)timer=window.setTimeout(loadStreets,125)
+   if(visible.length)timer=window.setTimeout(()=>{
+    if(canvas.isConnected&&panel.open)detail.load(atlas,visible,redraw)
+   },100)
   }
   canvas.onkeydown=e=>{
    const step=110/zoom
@@ -100,26 +112,6 @@ export class WorldMap{
     schedule()
    }else return
    e.preventDefault()
-  }
-  const detail=this.details
-  async function loadStreets(){
-   if(!canvas.isConnected||!panel.open)return
-   const a=world(0,0),b=world(w,h)
-   const radius=3
-   const jobs:Promise<void>[]=[]
-   for(let i=Math.max(cell(center.x)-radius,cell(a.x));i<=Math.min(cell(center.x)+radius,cell(b.x));i++)
-    for(let j=Math.max(cell(center.z)-radius,cell(a.z));j<=Math.min(cell(center.z)+radius,cell(b.z));j++){
-     const k=i+'_'+j
-     if(atlas.cells.has(k)){detail.set(k,atlas.cells.get(k)!);continue}
-     if(detail.has(k))continue
-     jobs.push(atlas.read('/tiles/'+k).then(async r=>{
-      if(!r.ok)return
-      detail.set(k,atlas.tileFeatures(k,await r.json()))
-     }))
-    }
-   await Promise.allSettled(jobs)
-   while(detail.size>80)detail.delete(detail.keys().next().value!)
-   if(canvas.isConnected&&panel.open)draw()
   }
   // Update drivers independently of the expensive street and terrain layers.
   function selectDriver(pin:Pin){
@@ -239,47 +231,74 @@ export class WorldMap{
    stroke(region,'#2a95d03d',20);stroke(region,'#72e1e79c',4)
    ctx.save();ctx.clip(region)
    map.terrain.draw(ctx)
-   ctx.fillStyle='#1185ac';ctx.fill(layer('lakes'),'evenodd')
+   ctx.fillStyle='#1185ac';ctx.fill(layer('lakes'))
    stroke(layer('rivers'),'#399eb6',clamp(zoom*50,.85,5))
    ctx.setLineDash([5/zoom,5/zoom]);stroke(layer('borders'),'#bca8e577',1);ctx.setLineDash([])
-   if(zoom>.003)stroke(layer('local'),'#74839b93',clamp(zoom*10,.6,2))
-   if(zoom>.0019)stroke(layer('minor'),'#839ab4dc',clamp(zoom*14,.75,2.5))
-   if(zoom>.14){
-    const streets:Feature[]=[]
-    for(const [k,tile] of detail){
-     const [i,j]=k.split('_').map(Number),a=screen(i*1024,j*1024)
-     if(a.x>w||a.y>h||a.x+1024*zoom<0||a.y+1024*zoom<0)continue
-     const local=atlas.cells.get(k)
-     for(const f of local??tile){
-      if(f[0]==='b'&&zoom>.36){
-       if(local&&!atlas.clearOfRoad(f))continue
-       const kind=buildingKind(f,atlas.buildingSites.get(f))
-       ctx.fillStyle=kind?siteColour(kind)+'77':zoom>1?'#536783':'#475d77'
-       const outline=path([f[2],...f[8]??[]])
-       ctx.fill(outline,'evenodd')
-       if(zoom>1)stroke(outline,'#7286a4a1',1)
-       continue
-      }
-      if(f[0]==='w'||f[0]==='o'){ctx.fillStyle='#136d96';ctx.fill(path(f[1]),'evenodd')}
-      if(f[0]!=='r'||f[2]&40)continue
-      streets.push(f)
-     }
-    }
-    // Finish all road casings before painting their cores. A single
-    // continuous junction stays visible at tile and road-class boundaries.
-    for(const casing of [true,false])for(const f of streets){
-     if(f[0]!=='r')continue
-     const col=casing?'#1b2741':f[2]&1?'#ffca69':'#c4cde3'
-     if(f.widths){
-      const outline=path([roadOutline(f)])
-      if(casing)stroke(outline,col,2.8)
-      else{ctx.fillStyle=col;ctx.fill(outline);stroke(outline,col,.6)}
-     }else stroke(path([f[5]]),col,Math.max(1.8,f[1]*zoom)+(casing?2.25:0))
+   const tiles=visible.map(k=>detail.get(atlas,k))
+   // Keep a continuous main-road network while finer surveys arrive.
+   if(!tiles.length||tiles.some(tile=>!tile)){
+    if(zoom>.003)stroke(layer('local'),'#74839b93',clamp(zoom*10,.6,2))
+    if(zoom>.0019)stroke(layer('minor'),'#839ab4dc',clamp(zoom*14,.75,2.5))
+    for(const [key,n,col] of [['major',1.1,'#e0e9fe'],['highways',2,'#ffc672']] as const){
+     const size=n*clamp(zoom*100,.84,2.5)
+     stroke(layer(key),'#111a3699',size+1.65);stroke(layer(key),col,size)
     }
    }
-   if(zoom<=.36)for(const [key,n,col] of [['major',1.1,'#e0e9fe'],['highways',2,'#ffc672']] as const){
-    const size=n*clamp(zoom*100,.84,2.5)
-    stroke(layer(key),'#111a3699',size+1.65);stroke(layer(key),col,size)
+   const streets:Road[]=[],paths=new Path2D(),privateWays=new Path2D()
+   const grids:Record<string,Path2D>[]=[]
+   for(const [index,tile] of tiles.entries()){
+    if(!tile)continue
+    if(!Array.isArray(tile)){
+     grids.push(tile)
+     ctx.fillStyle='#136d96';ctx.fill(tile.water)
+     stroke(tile.canals,'#3097b9',clamp(zoom*5,.68,2))
+     continue
+    }
+    const local=tile===atlas.cells.get(visible[index].slice(7))
+    for(const f of tile){
+     if(f[0]==='b'){
+      if(local&&!atlas.clearOfRoad(f))continue
+      const kind=buildingKind(f,atlas.buildingSites.get(f))
+      ctx.fillStyle=kind?siteColour(kind)+'77':zoom>1?'#536783':'#475d77'
+      const outline=path([f[2],...f[8]??[]])
+      ctx.fill(outline,'evenodd')
+      if(zoom>1)stroke(outline,'#7286a4a1',1)
+     }else if(f[0]==='w'||f[0]==='o'){
+      ctx.fillStyle='#136d96';ctx.fill(path(f[1]),'evenodd')
+     }else if(f[0]==='s'){
+      stroke(path([f[2]]),'#2895b6',Math.max(.6,zoom*f[1]))
+     }else if(f[0]==='r'){
+      if(f[2]&32)privateWays.addPath(path([f[5]]))
+      else if(f[2]&8)paths.addPath(path([f[5]]))
+      else streets.push(f)
+     }
+    }
+   }
+   if(zoom>.18){
+    ctx.setLineDash([1.5/zoom,3/zoom])
+    for(const tile of grids)stroke(tile.paths,'#91b4b3',1)
+    stroke(paths,'#a3c7c6',clamp(zoom,1.2,2.4))
+    ctx.setLineDash([4/zoom,3/zoom])
+    for(const tile of grids)stroke(tile.private,'#b89b91',1.2)
+    stroke(privateWays,'#d0afa0',clamp(zoom*2,1.5,3))
+    ctx.setLineDash([])
+   }
+   // Paint all casings before the cores so a continuous junction survives
+   // even when connecting roads belong to different tiles.
+   for(const tile of grids){
+    stroke(tile.tracks,'#baaa89',clamp(zoom*5,.65,1.8))
+    stroke(tile.roads,'#a8bdd4',clamp(zoom*7,.8,2.8))
+    stroke(tile.bridges,'#e8f4ff',clamp(zoom*11,1.6,4.2))
+   }
+   for(const tile of grids)stroke(tile.main,'#172742',clamp(zoom*14,1.8,5)+1.7)
+   for(const tile of grids)stroke(tile.main,'#ffca69',clamp(zoom*14,1.8,5))
+   for(const casing of [true,false])for(const f of streets){
+    const col=casing?'#1b2741':f[2]&1?'#ffca69':f[2]&2?'#cdb795':'#c4cde3'
+    if(f.widths){
+     const outline=path([roadOutline(f)])
+     if(casing)stroke(outline,col,2.8)
+     else{ctx.fillStyle=col;ctx.fill(outline);stroke(outline,col,.6)}
+    }else stroke(path([f[5]]),col,Math.max(1.8,f[1]*zoom)+(casing?2.25:0))
    }
    ctx.restore()
    stroke(region,'#daf8e4aa',1.25)
@@ -444,7 +463,7 @@ export class WorldMap{
    const {width,height}=profile
    const elevation=Array.from({length:141},(_,i)=>{
     const p=route.point(route.length*i/140)
-    return atlas.height(p.x,p.z)
+    return atlas.height(p.x,p.z,false)
    })
    const low=Math.min(...elevation),high=Math.max(...elevation)
    const walk=dist(route.point(route.length),target)
@@ -684,7 +703,7 @@ export class WorldMap{
   window.addEventListener('resize',resize)
   panel.addEventListener('close',()=>{
    clearInterval(refresh);clearInterval(refreshDrivers)
-   clearTimeout(timer);window.removeEventListener('resize',resize);panel.classList.remove('atlas')
+   detail.stop();clearTimeout(timer);window.removeEventListener('resize',resize);panel.classList.remove('atlas')
   },{once:true})
  }
 }

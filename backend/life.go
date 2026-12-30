@@ -173,6 +173,8 @@ type lifePlayer struct {
 }
 
 type lifeProfile struct {
+	Market       marketAccount `json:"market"`
+	Offer        *tradeOffer   `json:"offer,omitempty"`
 	Balance      int           `json:"balance"`
 	Owned        []string      `json:"owned"`
 	Vehicle      string        `json:"vehicle"`
@@ -193,35 +195,39 @@ type lifeRide struct {
 }
 
 type lifeEvent struct {
-	Type    string      `json:"type"`
-	Profile lifeProfile `json:"profile"`
-	Message string      `json:"message,omitempty"`
-	Spawn   *lifePoint  `json:"spawn,omitempty"`
-	Ride    *lifeRide   `json:"ride,omitempty"`
+	Arrested bool        `json:"arrested,omitempty"`
+	Type     string      `json:"type"`
+	Profile  lifeProfile `json:"profile"`
+	Message  string      `json:"message,omitempty"`
+	Spawn    *lifePoint  `json:"spawn,omitempty"`
+	Ride     *lifeRide   `json:"ride,omitempty"`
 }
 
 type lifeState struct {
 	lifeProfile
-	enforcementWanted bool
-	speedingSince     time.Time
-	lastDriving       time.Time
-	incident          pursuitContact
-	policeCar         policeSample
-	backup            [2]policeSample
-	escapeSince       time.Time
-	dispatchWindow    time.Time
-	wantedUntil       time.Time
-	wantedAfter       time.Time
-	lastAction        time.Time
-	lastRoster        time.Time
-	lastMission       time.Time
-	lastTea           time.Time
-	poseUnstable      time.Time
-	spawn             *lifePoint
-	ride              *lifeRide
-	boardUntil        time.Time
-	progress          float64
-	pending           *lifeEvent
+	sale                *tradeOffer
+	lastOffer, lastDent time.Time
+	enforcementWanted   bool
+	speedingSince       time.Time
+	lastDriving         time.Time
+	incident            pursuitContact
+	policeCar           policeSample
+	backup              [2]policeSample
+	escapeSince         time.Time
+	dispatchWindow      time.Time
+	wantedUntil         time.Time
+	wantedAfter         time.Time
+	lastAction          time.Time
+	lastIncident        time.Time
+	lastRoster          time.Time
+	lastMission         time.Time
+	lastTea             time.Time
+	poseUnstable        time.Time
+	spawn               *lifePoint
+	ride                *lifeRide
+	boardUntil          time.Time
+	progress            float64
+	pending             *lifeEvent
 }
 
 func newLife() *lifeState {
@@ -244,8 +250,15 @@ func (c *client) welcome() map[string]any {
 		if c.profileToken != "" {
 			msg["profileToken"] = c.profileToken
 		}
+		// A rejoined job resumes at its last server-observed position. Use
+		// the existing spawn guard on the first movement after reconnect.
+		if c.life.spawn == nil && !c.ready && (c.life.Mission != nil || c.life.Tea != nil) {
+			c.life.spawn = &lifePoint{X: c.X, Z: c.Z}
+		}
 		if c.life.spawn != nil {
 			msg["spawn"] = c.life.spawn
+		} else if c.resume != nil && c.life.Ticket == nil {
+			msg["resume"] = c.resume
 		}
 	}
 	return msg
@@ -279,7 +292,11 @@ func (c *client) lifeFlush() {
 }
 
 func (c *client) lifeReport(message string, ride *lifeRide) {
+	c.reportEvent(message, ride, false)
+}
+func (c *client) reportEvent(message string, ride *lifeRide, arrested bool) {
 	if pending := c.life.pending; pending != nil {
+		arrested = arrested || pending.Arrested
 		if message == "" {
 			message = pending.Message
 		}
@@ -288,7 +305,7 @@ func (c *client) lifeReport(message string, ride *lifeRide) {
 		}
 	}
 	c.life.pending = &lifeEvent{
-		Type: "life", Profile: c.life.lifeProfile, Message: message, Spawn: c.life.spawn, Ride: ride,
+		Type: "life", Arrested: arrested, Profile: c.life.lifeProfile, Message: message, Spawn: c.life.spawn, Ride: ride,
 	}
 	c.lifeFlush()
 }
@@ -434,10 +451,28 @@ func (w *world) lifeCommand(c *client, m message, now time.Time) {
 		w.samplePolice(c, m, now)
 		return
 	}
-	if s == nil || now.Sub(s.lastAction) < 150*time.Millisecond {
+	if s == nil {
 		return
 	}
-	s.lastAction = now
+	// Automatic collision reports must not consume the player's action slot.
+	if m.Action == "dent" {
+		if c.lifePoseFresh(now) {
+			w.marketCommand(c, m, now)
+		}
+		return
+	}
+	if m.Action == "hit-run" || m.Action == "npc-arrest" {
+		if now.Sub(s.lastIncident) < 150*time.Millisecond {
+			return
+		}
+		s.lastIncident = now
+	} else {
+		if now.Sub(s.lastAction) < 150*time.Millisecond {
+			c.lifeReport("One action at a time. Try again.", nil)
+			return
+		}
+		s.lastAction = now
+	}
 	leavingBus := m.Action == "ticket-arrive" || s.Ticket != nil && (m.Action == "alight" || m.Action == "cancel")
 	if !c.lifePoseFresh(now) && !leavingBus {
 		c.lifeReport("Wait until your position is synced.", nil)
@@ -451,12 +486,15 @@ func (w *world) lifeCommand(c *client, m message, now time.Time) {
 	var note string
 	var ride *lifeRide
 	var arrest lifeArrestResult
-	if s.Tea != nil && m.Action != "tea-serve" && m.Action != "cancel" && m.Action != "pursuits" {
+	if s.Tea != nil && m.Action != "tea-step" && m.Action != "tea-serve" && m.Action != "cancel" && m.Action != "pursuits" {
 		c.lifeReport("Finish your tea shift or clock out first.", nil)
 		return
 	}
 	changes := []lifeChange{{c, *s}}
 	switch m.Action {
+	case "repair", "purchase", "sell", "offer", "accept", "decline":
+		w.marketCommand(c, m, now)
+		return
 	case "pursuits":
 		note = c.togglePursuits()
 	case "hit-run":
@@ -485,8 +523,8 @@ func (w *world) lifeCommand(c *client, m message, now time.Time) {
 		note = c.startLifeMission(m.Action, site, m.Target, m.Operator, now)
 	case "tea-start":
 		note = c.startTeaShift(site, now)
-	case "tea-serve":
-		note = c.serveTea(m.Target, now)
+	case "tea-step", "tea-serve":
+		note = c.workCounter(m.Action, m.Target, now)
 	case "complete":
 		note = c.finishLifeMission(now)
 	case "cancel":
@@ -517,7 +555,7 @@ func (w *world) lifeCommand(c *client, m message, now time.Time) {
 	}
 	if arrest.target != nil {
 		arrest.target.sendLifeTo(arrest.station)
-		arrest.target.lifeReport(fmt.Sprintf("Arrested. You paid ₹%d in game credits and were taken to %s.", arrest.fine, arrest.station.Name), nil)
+		arrest.target.reportEvent(fmt.Sprintf("Arrested · −₹%d", arrest.fine), nil, true)
 	}
 	c.lifeReport(note, ride)
 }

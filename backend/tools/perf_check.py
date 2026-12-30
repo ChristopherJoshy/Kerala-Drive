@@ -12,6 +12,7 @@ parser.add_argument("url", nargs="?", default="http://127.0.0.1:8081/")
 parser.add_argument("--discrete", action="store_true", help="Request the high performance GPU for this test process")
 parser.add_argument("--uncapped", action="store_true", help="Request unlimited Chromium rendering for a throughput test")
 parser.add_argument("--desktop", action="store_true", help="Compare desktop modes at 1920x1080")
+parser.add_argument("--mobile-sim", action="store_true", help="Simulate a 3x density phone with 4x CPU throttling on the host GPU")
 parser.add_argument("--sunset", action="store_true", help="Check both renderers near sunset")
 args = parser.parse_args()
 url = args.url
@@ -33,7 +34,9 @@ def clock(wet):
 def sample(browser, renderer, mode, width, height, wet):
     mobile = width == 844
     page = browser.new_page(viewport={"width": width, "height": height},
-                            has_touch=mobile, is_mobile=mobile)
+                            has_touch=mobile, is_mobile=mobile, device_scale_factor=3 if args.mobile_sim else 1)
+    if args.mobile_sim:
+        page.context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": 4})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)[:200]))
     page.on("console", lambda m: errors.append(m.text[:200]) if m.type == "error" else None)
@@ -79,8 +82,10 @@ def sample(browser, renderer, mode, width, height, wet):
         scene.onBeforeRender=function(renderer,...args){
             before.call(this,renderer,...args)
             const target=renderer.getRenderTarget()
-            if(target?.texture?.name==='output' && sceneSizes.at(-1)?.[0]!==target.width)
-                sceneSizes.push([target.width,target.height])
+            if(target?.texture?.name==='output'){
+                window.driveRenderer=renderer
+                if(sceneSizes.at(-1)?.[0]!==target.width)sceneSizes.push([target.width,target.height])
+            }
         }
     })""")
     start = time.monotonic()
@@ -118,7 +123,12 @@ def sample(browser, renderer, mode, width, height, wet):
     tag='sunset' if args.sunset else 'perf'
     suffix = '-rain' if wet else ''
     page.screenshot(path=str(output / f"{tag}-{renderer}-{mode}{suffix}.jpg"), quality=88)
+    memory = page.evaluate("""()=>({rendererBytes:window.driveRenderer?.info.memory.total,
+                              heapBytes:performance.memory?.usedJSHeapSize})""")
+    page.locator("#menu").click()
+    condition = page.locator("#yourPlace").inner_text()
     print(json.dumps(dict(gpu=gpu, mode=mode, viewport=[width, height], canvas=size, scene=sizes, rain=wet,
+                          weather=condition, throttled=args.mobile_sim, **memory,
                           uncapped=args.uncapped, drained_fps=round(1000*len(timings)/elapsed, 1),
                           road=page.locator("#road").inner_text(), kmh=speed,
                           startup=startup, fps=round(1000*len(timings)/sum(timings), 1),
@@ -140,6 +150,8 @@ with sync_playwright() as pw:
         configs = [("webgpu", mode, 1920, 1080, wet) for mode in ("Auto", "Fast") for wet in (False, True)]
     if args.sunset:
         configs = [(renderer, "Auto", 1280, 720, False) for renderer in ("webgpu", "webgl")]
+    if args.mobile_sim:
+        configs = [("webgl", "Auto", 844, 390, wet) for wet in (False, True)]
     for config in configs:
         sample(browser, *config)
     browser.close()

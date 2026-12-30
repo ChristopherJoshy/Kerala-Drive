@@ -1,7 +1,7 @@
 import type {LifeLocation,LifePoint,LifeTicket,LifeProfile,BusOperator,TeaRecipe} from './life.ts'
 
 export const busOperatorText=(operator?:BusOperator)=>operator==='private'?'Private bus':'KSRTC'
-export const teaRecipes={milk:'Milk chai',black:'Black tea',ginger:'Ginger chai'} satisfies Record<TeaRecipe,string>
+export const teaRecipes={milk:'Milk chai',black:'Black tea',ginger:'Ginger chai',dosa:'Ghee roast',masala:'Masala dosa',porotta:'Kerala porotta'} satisfies Record<TeaRecipe,string>
 
 export function busService(profile:Pick<LifeProfile,'ticket'|'mission'>){
  const {ticket,mission}=profile

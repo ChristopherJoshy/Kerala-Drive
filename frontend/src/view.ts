@@ -12,7 +12,7 @@ import {Atlas,clamp} from './map'
 import {atmosphere,daylight,shaftStrength} from './daylight'
 import {clouds} from './clouds'
 import {breeze,sunDirection,sunlight,grassSamples} from './grove'
-import {prepareSky,environment,skyTint,lightingBudget,savedQuality} from './lighting'
+import {prepareSky,environment,skyTint,lightingBudget,savedQuality,renderRatio} from './lighting'
 import {worldClock} from './clock'
 import {download,loadAsset} from './downloads'
 import {Resolution} from './resolution'
@@ -156,7 +156,13 @@ export class View{
   // Three binds a linear comparison sampler for PCF. One hardware 2x2
   // footprint keeps the shadow edge crisp without five overlapping
   // rotated lookups per fragment for this sub-texel penumbra.
-  s.shadow.filterNode=({depthTexture,shadowCoord})=>texture(depthTexture,shadowCoord.xy).compare(shadowCoord.z)
+  s.shadow.filterNode=({depthTexture,shadowCoord})=>{
+   const d=shadowCoord.xy.sub(.5).abs()
+   const occluded=texture(depthTexture,shadowCoord.xy).compare(shadowCoord.z).oneMinus()
+   // Fade across the last six metres instead of cutting a moving square
+   // across the road at the boundary of the orthographic shadow camera.
+   return occluded.mul(smoothstep(.413,.498,d.x.max(d.y)).oneMinus()).oneMinus()
+  }
   // Aerial perspective. Peak contrast survives even in heavy rain.
   const distance=positionWorld.sub(cameraPosition).length()
   const valley=smoothstep(-250,600,cameraPosition.y.sub(positionWorld.y))
@@ -171,7 +177,7 @@ export class View{
   const r=this.renderer
   this.camera.aspect=innerWidth/innerHeight
   this.camera.updateProjectionMatrix()
-  r.setPixelRatio(devicePixelRatio)
+  r.setPixelRatio(renderRatio(this.mode,this.low,innerWidth,innerHeight,devicePixelRatio))
   r.setSize(innerWidth,innerHeight,false)
   this.scenePass?.setResolutionScale(this.resolution.scale)
  }

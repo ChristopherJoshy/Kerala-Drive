@@ -14,7 +14,8 @@ export function cabinTrim(s:Shape){
  return {dash:0x323744,skin:0x586377,trim:0x424859,seats:0x535c72,stitch:0xa3afc5}
 }
 
-export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,x0:number,y:number,z:number,f:number,p:number,floor:number){
+export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,eye:Vec,y:number,z:number,f:number,p:number,floor:number){
+ const [x0,,eyeZ]=eye
  const width=s.width*.445,palette=cabinTrim(s)
  const profile=[-1,-.82,-.57,-.32,-.08,.19,.45,.72,1]
  const cross=(t:number):{x:number,rise:number,reach:number}=>({
@@ -38,7 +39,14 @@ export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,x0:number,y:num
   return [[x,rise-.036,reach+.003],[x,rise-.026,reach+.002]]
  }),[0,0,1])
 
- const gaugeY=y+(s.style==='pickup'||s.style==='cargo'?.175:.121),gaugeZ=z+.105
+ // The old cab-over binnacle rose into the centre of the windscreen.
+ const gaugeY=y+.100,gaugeZ=z+.105
+ // Close the gap from the windscreen foot down to the fascia, including
+ // short cab-over noses where the dashboard used to float above the road.
+ a.loft('rubber',palette.dash,profile.map(t=>{
+  const {x,rise}=cross(t)
+  return [[x,s.belt-.082,f+.008],[x,rise+.042,Math.max(f+.037,z-.163)]]
+ }),[0,1,1])
  const hood=[-.197,-.168,-.124,0,.124,.168,.197]
  a.loft('rubber',palette.dash,hood.map(dx=>{
   const crest=gaugeY+.095-.071*(Math.abs(dx)/.198)**4
@@ -57,8 +65,8 @@ export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,x0:number,y:num
  const saddleZ=z+.211
  a.box('rubber',0x313947,[0,y-.15,saddleZ+.03],[.258,.325,.161],.045,.16)
  a.box('trim',0x6b7585,[0,y-.112,saddleZ+.121],[.199,.079,.049],.016,.15)
- const dial=vehicleLabel(electricBody(s.style)?'DRIVE  •  READY':'AUDIO  •  FM','#24334d','#adccd9',.162,.044,true)
- dial.rotation.x=.15;dial.position.set(0,y-.113,saddleZ+.149);body.add(dial)
+ const dial=vehicleLabel('91.9   MANGO','#122634','#80ffe0',.177,.052,true)
+ dial.name='radio_display';dial.rotation.x=.15;dial.position.set(0,y-.113,saddleZ+.149);body.add(dial)
  for(const side of [-1,1]){
   const ventX=side*width*.790,ventY=y-.008,ventZ=z+.151
   a.box('rubber',dark,[ventX,ventY,ventZ],[.179,.071,.058],.020,-.07)
@@ -77,10 +85,13 @@ export function premiumDashboard(a:Assembly,body:T.Group,s:Shape,x0:number,y:num
   a.box('rubber',0x303741,[pedalX,floor+.083,z+.121],[side>0?.027:.043,.051,.013],.008,.2)
  }
 
- const open=openCabin(s.style),mirrorZ=open?p+.025:p+.071
- const mirrorY=s.height-(open?.220:.170)
- a.rod('rubber',dark,open?[0,mirrorY-.14,mirrorZ-.03]:[0,mirrorY+.084,mirrorZ-.073],
-  [0,mirrorY,mirrorZ-.028],.014,8)
- placeMirror(body,'mirror_rear',[0,mirrorY,mirrorZ],.289,.073,.041,dark,.098,-.09)
+ // Size the offset from the actual eye to the left edge of the housing.
+ // Reserve room for its yaw and the camera's downward pitch at 16:9.
+ const mirrorZ=p+Math.min(.058,Math.max(.006,eyeZ-p-.62))
+ const mx=Math.max(0,x0+.29-1.27*(eyeZ-mirrorZ-.046))
+ const mirrorY=s.height-(openCabin(s.style)?.146:.166)
+ a.rod('rubber',dark,[mx,mirrorY+.102,p],
+  [mx,mirrorY+.034,mirrorZ-.032],.014,8)
+ placeMirror(body,'mirror_rear',[mx,mirrorY,mirrorZ],.289,.073,.041,dark,.15,-.046)
  return [x0,gaugeY,gaugeZ+.039] as Vec
 }

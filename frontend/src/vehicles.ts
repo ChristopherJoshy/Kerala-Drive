@@ -13,7 +13,10 @@ import type {Scenery} from './scenery.ts'
 import {MotionTrack,type Peer} from './snapshot.ts'
 import {worldClock} from './clock.ts'
 import {poseHands} from './vehicleCockpit.ts'
+import {rimLock} from './steering.ts'
 import {animateShifter} from './vehicleGearshift.ts'
+import {steerTraffic,closingTraffic,settleTraffic,type Chassis} from './trafficMotion.ts'
+import {TrafficDriver,type Reaction,type FootPose,type Confrontation} from './trafficDriver.ts'
 
 const templates=new Map<string,T.Group>()
 export function animatePoliceLights(){flashPolice(worldClock.now())}
@@ -100,24 +103,25 @@ function rest(obj:T.Object3D){
  if(!saved){saved=obj.quaternion.clone();rests.set(obj,saved)}
  return saved
 }
-export function wheels(car:T.Group,steer:number,spin:number,braking?:boolean,speedMps?:number,gear?:number,dt=0,electric?:boolean,wheelTravel?:readonly number[]){
+export function wheels(car:T.Group,steer:number,spin:number,braking?:boolean,speedMps?:number,gear?:number,dt=0,electric?:boolean,wheelTravel?:readonly number[],wheelInput?:number){
  const body=car.children[0]
  if(!body)return
  let hands=handsByCar.get(car)
  if(hands===undefined){hands=car.getObjectByName('cockpit_hands')??null;handsByCar.set(car,hands)}
  const shift=gear===undefined?undefined:animateShifter(car,gear,dt,speedMps??0,electric)
- if(hands?.visible)poseHands(hands,steer,shift)
+ const rotation=wheelInput===undefined?steer*5.3:wheelInput*rimLock
+ if(hands?.visible)poseHands(hands,rotation/5.3,shift)
  const {track,wheelbase,modelScale=1}=car.userData
  if(body instanceof T.LOD){
-  for(const {object} of body.levels)animateWheels(object,steer,spin,track,wheelbase,braking,modelScale,wheelTravel)
- }else animateWheels(body,steer,spin,track,wheelbase,braking,modelScale,wheelTravel)
+  for(const {object} of body.levels)animateWheels(object,steer,spin,track,wheelbase,braking,modelScale,wheelTravel,rotation)
+ }else animateWheels(body,steer,spin,track,wheelbase,braking,modelScale,wheelTravel,rotation)
  if(speedMps!==undefined){
   addInstruments(car)
   vehicleSpeed(car,speedMps)
  }
 }
 const brakeLights=new WeakMap<T.Mesh,T.MeshStandardMaterial>()
-function animateWheels(car:T.Object3D,steer:number,spin:number,track=.84,wheelbase=2.65,braking?:boolean,scale=1,travel?:readonly number[]){
+function animateWheels(car:T.Object3D,steer:number,spin:number,track=.84,wheelbase=2.65,braking?:boolean,scale=1,travel?:readonly number[],rotation=steer*5.3){
  let rig=parts.get(car)
  if(!rig){rig=wheelParts(car);parts.set(car,rig)}
  const tangent=Math.tan(steer)
@@ -138,7 +142,7 @@ function animateWheels(car:T.Object3D,steer:number,spin:number,track=.84,wheelba
  const wheel=rig.rim
  if(wheel){
   const initial=rest(wheel)
-  wheel.quaternion.copy(initial).multiply(turn.setFromAxisAngle(vertical,steer*5.3))
+  wheel.quaternion.copy(initial).multiply(turn.setFromAxisAngle(vertical,rotation))
  }
  const lamp=rig.lamp
  if(lamp&&braking!==undefined){
@@ -150,9 +154,12 @@ function animateWheels(car:T.Object3D,steer:number,spin:number,track=.84,wheelba
   brakeLight.emissiveIntensity=braking?3:.5
  }
 }
-export type TrafficPose={id:string,kind:string,owner:string,x:number,y:number,z:number,a:number,v:number,road:number,dir:number,wait?:number,sign?:string,stamp:number,horn?:number,goal?:[number,number]}
+export type TrafficPose={id:string,kind:string,owner:string,x:number,y:number,z:number,a:number,v:number,road:number,dir:number,wait?:number,sign?:string,stamp:number,horn?:number,goal?:[number,number],
+ reaction?:Reaction,pursuing?:string,until?:number,driver?:FootPose}
 export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number,uid?:string,sent?:number,horn?:number,remote?:{motion:MotionTrack,pos:Peer},
- trip?:TrafficTrip,goal?:Point,planAfter?:number,tripCount?:number,bias?:number,passUntil?:number}
+ trip?:TrafficTrip,goal?:Point,planAfter?:number,tripCount?:number,bias?:number,passUntil?:number,
+ steer?:number,lean?:number,nod?:number,spin?:number,previousSpeed?:number,previousYaw?:number,
+ reaction?:Reaction,pursuing?:string,until?:number,driver?:TrafficDriver,foot?:FootPose,retryExit?:number}
 export class Traffic {
  cars:NPC[]=[]
  distant=new DistantTraffic()
@@ -161,6 +168,7 @@ export class Traffic {
  private seq=0
  shared=false
  private retired=new Set<string>()
+ onConfrontation:(kind:Confrontation)=>void=()=>{}
  publish(self:string){
   const seq=++this.seq
   const traffic=[]
@@ -173,7 +181,7 @@ export class Traffic {
    traffic.push({id:c.uid,kind:c.label==='KSRTC Fast Passenger'?'ksrtc':c.id,
     x:+c.x.toFixed(2),z:+c.z.toFixed(2),y:+(c.y??0).toFixed(2),a:+c.a.toFixed(4),v:+c.velocity.toFixed(2),
     road:c.track[4],dir:c.dir,wait:+c.wait.toFixed(2),sign:c.vehicle.userData.destination,horn:c.horn,
-    goal:c.goal?[c.goal.x,c.goal.z]:undefined})
+    goal:c.goal?[c.goal.x,c.goal.z]:undefined,driver:c.driver?.pose.map(n=>+n.toFixed(3))})
   }
   return {type:'traffic',seq,traffic,retired:[...this.retired]}
  }
@@ -230,14 +238,28 @@ export class Traffic {
     this.scene.add(vehicle)
     this.cars.push(c)
    }
+   if(c.pursuing!==p.pursuing){
+    if(p.pursuing===self)this.onConfrontation('chase')
+    if(c.pursuing===self)this.onConfrontation('escape')
+    c.trip=c.turn=c.goal=c.planAfter=undefined
+   }
+   if(c.reaction!==p.reaction&&p.reaction==='flee'){
+    if(dist(c,player)<15)this.onConfrontation('flee')
+    c.wait=0;c.trip=c.turn=c.goal=c.planAfter=undefined
+   }
+   c.reaction=p.reaction;c.pursuing=p.pursuing;c.until=p.until
    if(p.owner===self){
     if(c.remote){
      const route=this.locate(p)
      if(!route)continue
      Object.assign(c,route,{turn:undefined,trip:undefined,planAfter:undefined,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,remote:undefined})
     }
-    c.sent=ack
+    c.sent=ack;c.foot=undefined
+    if(!p.pursuing&&c.driver){c.driver.dispose();c.driver=undefined}
    }else{
+    c.foot=p.driver
+    if(p.driver&&!c.driver)c.driver=new TrafficDriver(this.scene,c,[...p.driver])
+    if(!p.driver&&c.driver){c.driver.dispose();c.driver=undefined}
     if(p.horn&&c.horn!==p.horn)this.honk(c,player)
     c.horn=p.horn;c.wait=p.wait??0
     c.goal=p.goal?{x:p.goal[0],z:p.goal[1]}:undefined
@@ -250,7 +272,10 @@ export class Traffic {
  }
  resetNetwork(){
   this.shared=false;this.retired.clear()
-  for(const c of this.cars){c.uid=undefined;c.sent=undefined;c.remote=undefined}
+  for(const c of this.cars){
+   c.uid=undefined;c.sent=undefined;c.remote=undefined
+   c.driver?.dispose();c.driver=c.foot=c.reaction=c.pursuing=undefined
+  }
  }
  private scene:T.Scene
  private land:Scenery
@@ -331,6 +356,20 @@ export class Traffic {
    }
   }
  }
+ ground(c:NPC,dt:number,range=0){
+  const chassis=c.vehicle.userData as Chassis&{tyreRadius:number}
+  const da=c.a-(c.previousYaw??c.a),dv=c.velocity-(c.previousSpeed??c.velocity)
+  c.previousYaw=c.a;c.previousSpeed=c.velocity
+  const inv=dt>0?1/dt:0
+  const rate=Math.atan2(Math.sin(da),Math.cos(da))*inv
+  const pose=settleTraffic(this.land.atlas,c,chassis,dt,dv*inv,rate,!!(c.track[2]&2))
+  c.y=pose.y
+  c.vehicle.position.set(c.x-this.land.origin.x,c.y+.006,c.z-this.land.origin.z)
+  c.vehicle.rotation.set(pose.pitch,-c.a,pose.roll,'YXZ')
+  c.spin=((c.spin??0)+c.velocity*dt/chassis.tyreRadius)%(2*Math.PI)
+  if(c.remote)c.steer=clamp(Math.atan(rate*chassis.wheelbase/Math.max(1,c.velocity)),-.62,.62)
+  if(range<140&&c.vehicle.visible)wheels(c.vehicle,c.steer??0,c.spin,dv*inv<-.85||c.velocity<.45,undefined,undefined,dt,undefined,pose.travel)
+ }
  update(dt:number,p:Point&{speed:number,a:number,y?:number,mode?:Mode},ride?:NPC,wet=0,peers:Peer[]=[],at=worldClock.now()){
   let planBudget=dt>0
   const atlas=this.land.atlas
@@ -344,8 +383,23 @@ export class Traffic {
     const {motion,pos}=c.remote
     motion.sample(pos,at-65)
     c.x=pos.x;c.z=pos.z;c.y=pos.y;c.a=pos.a;c.velocity=pos.speed??0
-    setPose(c.vehicle,c,this.land)
+    this.ground(c,dt,playerRange)
+    c.driver?.draw(this.land,dt,c.foot)
     continue
+   }
+   const chase=!!c.pursuing&&at<(c.until??0)&&!ride&&playerRange<165
+   if(chase&&c.reaction==='fight'&&p.mode==='walk'&&!c.driver&&at>=(c.retryExit??0)){
+    c.retryExit=at+2100
+    const door=TrafficDriver.exit(this.land,c)
+    if(door)c.driver=new TrafficDriver(this.scene,c,[door.x,door.y,door.z,c.a,0,0])
+   }
+   if(c.driver){
+    c.velocity=0
+    if(chase&&c.driver.step(this.land,c,p,dt,this.onConfrontation)){
+     this.ground(c,dt,playerRange)
+     continue
+    }
+    c.driver.dispose();c.driver=undefined;c.retryExit=at+2200
    }
    const path=c.track[5]
    let k=c.at,q=k+2*c.dir
@@ -359,7 +413,19 @@ export class Traffic {
    const bus=c.id==='bus',heavy=bus||c.id==='truck',half=c.vehicle.userData.nose as number
    const halfWidth=(c.vehicle.userData.width as number)*.5
    const tx=dx/length,tz=dz/length,remaining=length-c.distance
-   if(planBudget&&!c.trip&&c.wait<=0&&at>=(c.planAfter??0)&&playerRange<850){
+   if(chase&&planBudget&&at>=(c.planAfter??0)){
+    // Replan toward a real road vertex ahead of the moving player. Keep
+    // the previous legal route if the target is off-road or unreachable.
+    planBudget=false;c.planAfter=at+1200
+    const target=atlas.road(p.x,p.z,p.y).s
+    if(target){
+     const along=Math.sin(p.a)*target.dx-Math.cos(p.a)*target.dz
+     const i=target.index+(p.speed*along>=0?2:0),v=target.road[5]
+     const trip=planTrafficTrip(atlas,c.track,c.at,c.dir,heavy,c.track[4],{x:v[i],z:v[i+1]})
+     if(trip?.steps.length){c.goal=trip.goal;c.trip=trip;c.turn=trip.steps[0]}
+    }
+   }
+   if(!chase&&planBudget&&!c.trip&&c.wait<=0&&at>=(c.planAfter??0)&&playerRange<850){
     planBudget=false
     const seed=c.track[4]+c.at+(c.tripCount??0)*3791
     c.trip=planTrafficTrip(atlas,c.track,c.at,c.dir,heavy,seed,c.goal)
@@ -378,18 +444,15 @@ export class Traffic {
     if(c!==ride&&Math.abs(p.speed)<2)waiting.push(p)
     c.turn=chooseExit(this.land.atlas.at(path[q],path[q+1]).roads,path[q],path[q+1],tx,tz,heavy,waiting)
    }
-   let gap=Infinity,leader=0,crossing=false
+   let gap=Infinity,leader=0,crossing=false,yieldLeft=0
    const watch=(other:Point&{y?:number},heading:number,speed:number,extent:number,width:number)=>{
-    if(other.y!==undefined&&c.y!==undefined&&Math.abs(c.y-other.y)>2.8)return
-    const sx=other.x-c.x,sz=other.z-c.z
-    const range=sx*tx+sz*tz
-    const tangent=Math.sin(heading)*tx-Math.cos(heading)*tz
-    if(range<0||range>75||Math.abs(sx*tz-sz*tx)>halfWidth+width+.45)return
-    const clearance=range-half-extent
-    if(clearance<gap){
-     gap=clearance
-     leader=Math.max(0,speed*tangent)
-     crossing=Math.abs(tangent)<.66
+    const otherCar=closingTraffic(c,tx,tz,half,halfWidth,other,heading,speed,extent,width)
+    if(!otherCar)return
+    if(otherCar.oncoming&&otherCar.side>-.3&&otherCar.clearance<34)yieldLeft=.67
+    if(otherCar.clearance<gap){
+     gap=otherCar.clearance
+     leader=otherCar.leader
+     crossing=otherCar.crossing
     }
    }
    if(c!==ride)watch(p,p.a,p.speed,p.mode==='walk'?.3:2.5,p.mode==='walk'?.32:1.1)
@@ -411,10 +474,11 @@ export class Traffic {
    const urban=c.id==='auto'?12:trafficCruise(heavy,bus,!!(c.track[2]&1))
    const bend=c.turn?.turn??0
    const limit=bend>.3?Math.sqrt((heavy?12:23)/bend+4*Math.max(0,remaining-4)):Infinity
-   const endOfTrip=c.trip?.steps.length===0
+   const endOfTrip=!chase&&c.trip?.steps.length===0
    const deadEnd=!c.turn&&(endOfTrip||q+c.dir*2<0||q+c.dir*2>=path.length)
    if(deadEnd&&remaining<34){gap=Math.min(gap,remaining-half);leader=0}
-   const desired=Math.min(urban*c.cruise,curveSpeed(c.track,k,c.dir,c.distance,heavy),limit)*(1-.21*wet)
+   const hurry=chase||c.reaction==='flee'&&at<(c.until??0)
+   const desired=Math.min(urban*c.cruise*(hurry?1.24:1),curveSpeed(c.track,k,c.dir,c.distance,heavy),limit)*(1-.21*wet)
    // No horns at lights or boarding stops. Warn only on a closing gap
    // or after the driver has been blocked by an idling player.
    const impeded=c.wait<=0&&gap===vehicleGap&&gap<12
@@ -434,7 +498,8 @@ export class Traffic {
     (v.x-c.x)*tz-(v.z-c.z)*tx < -halfWidth&&Math.abs((v.x-c.x)*tz-(v.z-c.z)*tx)<halfWidth+3.7)){
     c.passUntil=at+1750
    }
-   const nudge=canPass&&at<(c.passUntil??0)?Math.min(2.4,edgeClearance):0
+   const margin=Math.max(0,width*.5-laneOffset(width,c.track[2])-halfWidth-.4)
+   const nudge=yieldLeft?-Math.min(yieldLeft,margin):canPass&&at<(c.passUntil??0)?Math.min(2.4,edgeClearance):0
    c.bias=(c.bias??0)+(nudge-(c.bias??0))*Math.min(1,dt*2.4)
    c.hornDelay=Math.max(0,(c.hornDelay??0)-dt)
    if(impeded&&!c.hornDelay&&(c.velocity-leader>3&&gap<(c.velocity-leader)*1.1||gap===playerGap&&c.blocked>2.6)){
@@ -442,6 +507,7 @@ export class Traffic {
     this.honk(c,p)
     c.hornDelay=7+c.cruise*4
    }
+   if(chase&&p.mode==='walk'&&playerRange<14)gap=Math.min(gap,Math.max(0,playerRange-half-3))
    if(c.wait>0){c.wait=Math.max(0,c.wait-dt);gap=0}
    c.velocity=gap===vehicleGap&&crossing&&c.velocity>9&&gap<7&&c.wait<=0?
     evasiveBrake(c.velocity,desired,wet,dt):follow(c.velocity,desired,gap,leader,heavy,wet,dt)
@@ -453,7 +519,6 @@ export class Traffic {
     c.trip=undefined;c.goal=undefined;c.turn=undefined
     c.wait=bus?6:3
    }
-   c.distance+=dt*c.velocity
    const pose=lane(c.track,k,c.dir,c.distance)
    pose.x-=tz*c.bias;pose.z+=tx*c.bias
    if(c.turn&&bend>.12){
@@ -467,14 +532,11 @@ export class Traffic {
    if(!c.initialized){
     c.x=pose.x;c.z=pose.z;c.a=pose.angle;c.initialized=true
    }else{
-    const turn=Math.atan2(Math.sin(pose.angle-c.a),Math.cos(pose.angle-c.a))
-    c.a+=turn*(1-Math.exp(-dt*(heavy?5.4:9.6)))
     driftAfterImpact(c,dt)
-    const ex=pose.x-c.x,ez=pose.z-c.z
-    const parallel=clamp(ex*tx+ez*tz,0,(c.velocity+1.6)*dt)
-    const lateralSpeed=dt*Math.min(c.velocity*.84,1.45+c.velocity*.28)
-    const lateral=clamp(-ex*tz+ez*tx,-lateralSpeed,lateralSpeed)
-    c.x+=tx*parallel-tz*lateral;c.z+=tz*parallel+tx*lateral
+    const wheelbase=c.vehicle.userData.wheelbase
+    steerTraffic(c,pose,wheelbase,heavy,wet,dt)
+    const along=(c.x-pose.x)*tx+(c.z-pose.z)*tz
+    c.distance+=clamp(c.velocity+along*2.8,0,c.velocity*1.38)*dt
    }
    c.y=this.land.atlas.roadHeight({road:c.track,index:Math.min(k,q),length,
     x:path[Math.min(k,q)],z:path[Math.min(k,q)+1],dx:tx*c.dir,dz:tz*c.dir},c.x,c.z)
@@ -486,7 +548,7 @@ export class Traffic {
      c.turn=c.trip?.steps[0]
     }
    }
-   setPose(c.vehicle,c,this.land)
+   this.ground(c,dt,playerRange)
   }
   if(dt<=0)return
   for(let i=0;i<this.cars.length;i++){
@@ -497,12 +559,13 @@ export class Traffic {
     if(b.remote)continue
     const aa=a.vehicle.userData,bb=b.vehicle.userData
     if(!trafficImpact(a,b,{nose:aa.nose,width:aa.width,length:aa.length},{nose:bb.nose,width:bb.width,length:bb.length}))continue
-    setPose(a.vehicle,a,this.land)
-    setPose(b.vehicle,b,this.land)
+    this.ground(a,0,dist(a,p))
+    this.ground(b,0,dist(b,p))
    }
   }
  }
  remove(c:NPC){
+  c.driver?.dispose()
   // Bus liveries include a route-specific destination, so only pool
   // generic vehicles. The group owns no per-trip simulation state.
   const key=c.id+c.vehicle.userData.variant

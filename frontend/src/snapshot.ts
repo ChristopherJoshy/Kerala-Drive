@@ -1,6 +1,6 @@
 const models=['gt','time','coast','walk','bus','taxi','van','suv','sedan','truck',
  'sundown','lagoon','kaveri','monsoon','scarlet','pepper','coconut','backwater','neelam','firefly',
- 'thumba','ponmudi','periyar','anila','kadal','nilgiri']
+ 'thumba','ponmudi','periyar','anila','kadal','nilgiri','mini','banyan','mango','swiftlet','malabar','vembanad','kovalam','mala','pulse','pearl']
 const rollingModels=new Set(['gt',...models.slice(10)])
 export const animatedWheels=(model:string)=>rollingModels.has(model)
 export type Peer={id:string,x:number,z:number,a:number,model:string,y?:number,speed?:number,pitch?:number,roll?:number,steer?:number,spin?:number,yaw?:number,age?:number}

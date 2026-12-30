@@ -24,7 +24,10 @@ export class Resolution {
   // must not cross into the lower resolution band and resize all targets.
   this.slow=this.scale>floor&&fps<(target?target*.92:30)?this.slow+1:0
   this.smooth=this.scale<1&&fps>=(target?target-.5:36)?this.smooth+1:0
-  if(this.slow>=2)this.scale=Math.max(floor,this.scale-(fps<(target?target*.64:21)?.2:.1))
+  // On high-refresh screens, a large sustained miss warrants a single
+  // resize straight to the detail floor. Avoid allocating and discarding
+  // another multisampled HDR scene for the intermediate two seconds.
+  if(this.slow>=2)this.scale=Math.max(floor,this.scale-(fps<(target?target*(floor===.8?.81:.64):21)?.2:.1))
   else if(this.smooth>=4)this.scale=Math.min(1,this.scale+.1)
   else return false
   this.scale=Math.round(this.scale*10)/10

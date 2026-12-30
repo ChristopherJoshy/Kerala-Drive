@@ -11,7 +11,15 @@ export function lightingBudget(mode:string,constrained:boolean){
  const low=mode==='Fast'||mode==='Auto'&&constrained
  const adaptive=low||mode==='Auto'
  return {low,adaptive,samples:low?0:4,shadowSize:low?1024:adaptive?1536:2048,
-  mirrorScale:low?.25:adaptive?.5:.625,shaftScale:low?0:adaptive?.20:.32}
+  mirrorScale:low?.34:adaptive?.56:.75,shaftScale:low?0:adaptive?.20:.32}
+}
+
+// Bound offscreen attachments on high-density devices before dynamic
+// resolution kicks in. CSS and pointer coordinates remain native.
+export function renderRatio(mode:string,low:boolean,width:number,height:number,dpr:number){
+ if(mode==='Native'||mode==='FSR 1')return dpr
+ const budget=low?1_050_000:2_600_000
+ return Math.min(dpr,Math.sqrt(budget/Math.max(1,width*height)))
 }
 
 // Apply the changing incident light to the linear probe before the BRDF

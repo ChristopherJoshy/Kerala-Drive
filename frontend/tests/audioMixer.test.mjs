@@ -73,7 +73,7 @@ test('driving layers respond to gears, throttle, speed, terrain, cabin and power
 test('playback buses ramp independently and cannot bypass the output limiter',()=>{
  const {context,nodes}=graph(),mix=new AudioMix()
  mix.connect(context)
- for(const channel of ['effects','engine','ambience','radio','voice']){
+ for(const channel of ['effects','engine','ambience','radio','voice','chatter']){
   assert.deepEqual(mix.bus(channel).outputs,[mix.bus('master')])
  }
  mix.set('engine',200)
@@ -91,7 +91,7 @@ test('playback buses ramp independently and cannot bypass the output limiter',()
  const cap=Math.max(...peak.curve)
  assert.ok(cap<1&&cap>.96)
 })
-test('streamed radio and nearby speech feed the adjustable buses',()=>{
+test('the radio cue and nearby speech use the adjustable buses',()=>{
  const {context,nodes}=graph()
  globalThis.localStorage=storage()
  globalThis.Audio=class {}
@@ -99,7 +99,7 @@ test('streamed radio and nearby speech feed the adjustable buses',()=>{
  try{
   const sound=new Sound()
   sound.start()
-  assert.deepEqual(nodes.find(n=>n.kind==='media').outputs,[sound.mixer.bus('radio')])
+  assert.equal(nodes.some(n=>n.kind==='media'),false)
   assert.ok(nodes.find(n=>n.type==='highpass').outputs.includes(sound.mixer.bus('voice')))
   sound.setMixLevel('radio',200)
   assert.deepEqual(sound.mixer.bus('radio').gain.target,[2,4,.045])

@@ -68,13 +68,24 @@ def poi(tags,p):
         hospitals.append([*p,tags.get('name','Hospital')])
     if tags.get("place") in ('city','town','village','suburb') and tags.get('name'):
         emit(*p,['p',*p,tags.get('name'),tags.get('name:ml','')])
-def indoor_route(road):
-    return road in ('corridor', 'elevator', 'escalator')
+def excluded_highway(tags):
+    # A service area is a place. Its actual access ways are separate roads.
+    road=tags.get('highway')
+    return road in ('corridor','elevator','escalator','construction','proposed','planned','abandoned',
+                    'platform','services','rest_area','bus_stop','emergency_access_point',
+                    'traffic_island','separator') or (tags.get('area')=='yes' and road in ('raceway','yes'))
+
+def mapped_height(value):
+    match=re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(m|meter|metre|ft|feet|')?\s*",value or '',re.I)
+    if not match:
+        return 0
+    metres=float(match[1])*(.3048 if (match[2] or '').lower() in ('ft','feet',"'") else 1)
+    return round(metres,1) if 0<metres<=250 else 0
 
 def building_record(tags, ring, holes=()):
-    height = number(tags.get('height'), number(tags.get('building:levels'), 0)*3.2)
+    height = mapped_height(tags.get('height')) or number(tags.get('building:levels'), 0)*3.2
     use = tags.get('amenity') or ('shop' if tags.get('shop') else tags['building'])
-    meta = [use if use != 'yes' else '', tags.get('roof:shape',''), tags.get('building:colour',''),
+    meta = [use if use != 'yes' else '', tags.get('roof:shape') or tags.get('building:roof:shape',''), tags.get('building:colour',''),
             tags.get('roof:colour',''), tags.get('name',''), holes]
     while meta and not meta[-1]:
         meta.pop()
@@ -104,7 +115,7 @@ def run():
             if stream in ('stream','canal','river','ditch','drain'):
                 w=number(tags.get('width'),{'stream':2,'canal':5,'river':9,'drain':.7,'ditch':1}[stream])
                 line(pts,['s',min(w,90)])
-            if not road or indoor_route(road) or road in ('construction','proposed','abandoned','platform'):continue
+            if not road or excluded_highway(tags):continue
             typ=road.removesuffix('_link')
             main=typ in ('trunk','primary','motorway','secondary','tertiary')
             narrow=typ in ('path','footway','steps','pedestrian','bridleway','cycleway')

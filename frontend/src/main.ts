@@ -1,15 +1,26 @@
 import {RearView} from './rearView'
+import {StreetEffects,Cutscenes} from './streetEffects'
+import {StreetPlay} from './streetPlay'
+import {Carry} from './carry'
+import {shoreCrossing} from './pedestrianContact'
+import {CameraBoom,releaseOrbit} from './cameraBoom'
+import {BodyDamage,crush} from './damage'
+import {assist,mouseAxis,wheelAxis,wheelPedal} from './steering'
+import {openLeaderboard} from './leaderboard'
+import './leaderboard.css'
 import {alignShade} from './vehicleSurfaces'
 import {dispatch,pursuitRange,pursuitSlots,type Pursuit} from './pursuit'
 import {pursuitDisplay} from './pursuitDisplay'
 import './pursuit.css'
 import {Activities,siteById} from './activities'
+import {practice} from './practice'
 import {busService,PassengerTrip} from './excursions'
 import {playerCars,selectedCar,vehicleScale,type PlayerCarId} from './vehicleCatalog'
 import {lifeLocations,type LifeLocation,type LifePoint,type LifeProfile,type LifeRide} from './life'
-import {Pedestrians,walkingPerson,walkerScale} from './people'
+import {Pedestrians,walkingPerson,walkerScale,walkPace,footContact,groundFeet} from './people'
 import {contact,strike,walkingImpact} from './contact'
 import './style.css'
+import './street.css'
 import * as T from 'three/webgpu'
 import {Atlas,dist,start,clamp,type Point} from './map'
 import {WorldMap} from './worldMap'
@@ -39,9 +50,16 @@ const atlas=new Atlas(readMap,true),d=new Driver(),view=new View()
 const [land]=await Promise.all([
  view.loadWorld(atlas),atlas.load()
 ]).catch(e=>{
- stage('Could not load the game')
+ stage(e instanceof Error?e.message:'Could not load the game')
+ el('loading').classList.add('failed')
  const retry=document.createElement('button')
  retry.textContent='Retry';retry.onclick=()=>location.reload();el('progress').append(' ',retry)
+ if(new URLSearchParams(location.search).get('renderer')!=='webgl'){
+  const alternate=document.createElement('button')
+  alternate.textContent='Use WebGL2'
+  alternate.onclick=()=>{const url=new URL(location.href);url.searchParams.set('renderer','webgl');location.replace(url)}
+  el('progress').append(' ',alternate)
+ }
  throw e
 })
 const traffic=new Traffic(view.scene,land,sound),net=new Network(view.scene,land,sound,notify,await profile,traffic,d)
@@ -52,25 +70,61 @@ let arrivedAt:Point={x:0,z:0}
 net.onDriver=pin=>{if(!busy&&!panel.open)mapMenu(undefined,pin)}
 const pedestrians=new Pedestrians(view.scene,land)
 const playerWalk=walkingPerson(0),walker=playerWalk.body
+const feet=footContact()
+feet.visible=false;view.scene.add(feet)
 walker.visible=false;view.scene.add(walker)
 let thirdPerson=false
 const panel=el('panel') as HTMLDialogElement
 const keys=new Set<string>()
+let mouseSteer=localStorage.mouseSteer==='on',mouseTurn=0
+let wheelMode=localStorage.wheelMode==='on',assisted=localStorage.assisted==='on'
+let pedalAxes=localStorage.pedalAxes==='on'
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)')
+let tactile=localStorage.tactile!=='off',jolt=0,joltSide=0,joltAt=-1
 let car:T.Group,owned:PlayerCarId|'bus'='sundown',camera=0,orbit=0,tilt=0,angle=0,locality='',namedAt={x:Infinity,z:Infinity}
 let occupant:T.Object3D|undefined,hands:T.Object3D|undefined,shade:T.Object3D|undefined
+let instruments:T.Object3D|undefined,shifter:T.Object3D|undefined
 let busy=true,ride:NPC|undefined,parked:{x:number,z:number,a:number,y:number}|undefined
+const carry=new Carry(view.scene,land,net,d,pedestrians,notify,()=>parked,()=>car,dog=>sound.startle(dog))
+carry.onLanded=()=>{thirdPerson=true;blend=false}
+const effects=new StreetEffects(view.scene),scenes=new Cutscenes(view.scene,sound,effects,reducedMotion)
+const street=new StreetPlay(view.scene,land,net,pedestrians,playerWalk,sound,effects,d,view.camera,notify,
+ ()=>!busy&&!panel.open&&!scenes.locked&&net.admitted&&d.mode==='walk'&&!d.swimming&&d.grounded&&!carry.active)
+pedestrians.memory.open(net.username)
+carry.onAction=action=>{
+ if(action==='grab'){keys.clear();scenes.start('grab',d)}
+ else sound.action(action)
+}
+pedestrians.onHit=()=>traffic.onConfrontation('hit')
 let destination:(Point&{name:string})|undefined
 let lastTravel=0,trip:PassengerTrip|undefined,arrivalSent=0
-const jobs=new Activities(net,d,show,mapMenu)
-let pendingLife:[LifeProfile,string?,LifePoint?,LifeRide?]|undefined
-net.onLife=(profile,message,spawn,receipt)=>{
- pendingLife=[profile,message??pendingLife?.[1],spawn??pendingLife?.[2],receipt??pendingLife?.[3]]
+const jobs=new Activities(net,d,show,mapMenu,()=>{
+ tilt=0;thirdPerson=false
+ practice(view.scene,view.camera,sound,show)
+})
+let pendingLife:[LifeProfile,string?,LifePoint?,LifeRide?,boolean?]|undefined
+net.onLife=(profile,message,spawn,receipt,arrested)=>{
+ pendingLife=[profile,message??pendingLife?.[1],spawn??pendingLife?.[2],receipt??pendingLife?.[3],arrested||pendingLife?.[4]]
 }
 let entry:{x:number,z:number,level:number,power:number,age:number}|undefined
 let roadPoint={x:0,z:0,a:0,y:0},anchor={x:Infinity,z:Infinity},fetching=false
 let streamAhead={x:Infinity,z:Infinity},streamAgain=0
 let last=performance.now(),frames=0,sample=0,elapsed=0,acc=0,time=0,nextTraffic=0
 let nextHit=0,lastThunder=-10
+traffic.onConfrontation=kind=>{
+ if(!sound.speaking)sound.chatter.react(kind)
+ if(kind==='warning')notify('Watch it! The driver noticed that.')
+ if(kind==='chase')notify('Angry driver behind you · Lose them or keep moving')
+ if(kind==='escape')notify('The driver gave up')
+ if(kind==='flee')notify('Hit and run · The driver is taking off')
+ if(kind==='swing')notify('Step back!')
+ if(kind==='hit'&&d.mode==='walk'&&time>=nextHit){
+  nextHit=time+.52
+  d.speed=0
+  street.perform('flinch');sound.action('hit')
+  effects.burst({x:d.x,y:d.y+1.3,z:d.z},'hit')
+ }
+}
 let patrol:Pursuit|undefined,nextPatrolSample=0
 const patrolUnits:Pursuit[]=[],cruisers:T.Group[]=[],nextDispatch=[0,0,0]
 const ground=(x:number,z:number,y:number)=>atlas.surface(x,z,y)
@@ -167,9 +221,14 @@ function transfer(label=''){
  if(label!==transferStatus.textContent)transferStatus.textContent=label
 }
 const forward=new T.Vector3(),pos=new T.Vector3(),target=new T.Vector3()
+const boom=new CameraBoom()
+const bodyDamage=new BodyDamage()
+let lookUntil=0
 const temp=new T.Vector3()
 function waitScreen(msg:string){busy=true;net.ready=false;keys.clear();holder.hidden=false;stage(msg);sound.chatter.stop();sound.cue('open')}
 function resetCamera(){
+ boom.reset()
+ jolt=0
  blend=false;acc=0
  orbit=tilt=0;angle=d.a
 }
@@ -177,20 +236,32 @@ let serviceKey:string|undefined
 async function selectCar(id:PlayerCarId|'bus',service?:ReturnType<typeof busService>){
  const privateBus=service?.operator==='private'
  const selected=id==='bus'?model('bus',privateBus?2:0,!privateBus,siteById(service?.destination)?.name)!:await playerModel(id,view.low)
+ carry.detach()
  serviceKey=service?.key
  d.power=selectedCar(id)?.power??'petrol'
  if(d.power==='electric')d.manual=false
+ bodyDamage.attach(selected,view.low)
  if(car){rearView.set();removeModel(car)}
  owned=id;car=selected;view.scene.add(car)
  occupant=car.getObjectByName('occupant')
  hands=car.getObjectByName('cockpit_hands')
+ instruments=car.getObjectByName('instrument_cluster')
+ shifter=car.getObjectByName('cockpit_shifter')
  shade=car.getObjectByName('contactShade')
  d.tyreRadius=car.userData.tyreRadius
  parked=undefined;ride=undefined
  d.mode=id;d.place(d.x,d.z,d.a);camera=0;resetCamera()
+ if(id!=='bus')bodyDamage.apply(net.life?.market?.dents?.[id])
+ d.damage=bodyDamage.severity
  pedals()
 }
-async function applyLife([profile,message,spawn,receipt]:NonNullable<typeof pendingLife>){
+async function applyLife([profile,message,spawn,receipt,arrested]:NonNullable<typeof pendingLife>){
+ if(arrested&&spawn&&!scenes.locked){
+  panel.close();keys.clear();carry.detach();updatePolice(0)
+  d.speed=d.side=0;blend=false
+  scenes.start('arrest',d,()=>{void applyLife([net.life??profile,message,spawn,receipt]).catch(fail)})
+  return
+ }
  if(message)notify(message)
  if(!profile.wanted)updatePolice(0)
  if(receipt){
@@ -208,15 +279,23 @@ async function applyLife([profile,message,spawn,receipt]:NonNullable<typeof pend
   await selectCar(next,service)
   if(trip)camera=1
  }
+ if(owned!=='bus'&&profile.market){
+  bodyDamage.apply(profile.market.dents?.[owned])
+  d.damage=bodyDamage.severity
+ }
  const goal=siteById(profile.mission?.to??ticket?.to)
+ const pickup=trip?.position(worldClock.now())
+ if(spawn){
+  if(!(profile.mission||profile.tea)||dist(d,spawn)>70)await travel(spawn)
+  if(profile.tea&&d.mode!=='walk')exit()
+ }else if(pickup&&dist(pickup,d)>300){
+  await travel(pickup)
+  camera=1
+ }
+ // Travel clears ordinary pins. Reattach mission guidance afterwards.
  if(goal){destination=goal;navigation.set(d)}
  else if(oldTrip||destination&&'id' in destination)destination=undefined
- const pickup=trip?.position(worldClock.now())
- if(spawn)await travel(spawn)
- else if(pickup&&dist(pickup,d)>300){
-  await travel(pickup)
-  destination=goal;camera=1
- }
+ jobs.receive(profile,message)
 
 }
 function placeName(){
@@ -227,8 +306,10 @@ function placeName(){
  }
  return locality
 }
-async function travel(point:Point,hospital?:[number,number,string],initial=false,name?:string){
- if(!car||busy&&!initial)return
+async function travel(point:Point,hospital?:[number,number,string],initial=false,name?:string,resume=false):Promise<void>{
+ if(!car||busy&&!initial||scenes.locked||carry.restrained&&!hospital)return
+ carry.detach()
+ net.resetTravel()
  stopRecording();stopGhost()
  panel.close()
  const {x,z}=hospital?{x:hospital[0],z:hospital[1]}:point
@@ -239,8 +320,9 @@ async function travel(point:Point,hospital?:[number,number,string],initial=false
  else if(!local)transfer(hospital?'Recovering at '+hospital[2]:name??atlas.district(x,z)??'Travelling')
  try{
   if(!local)await atlas.around(x,z,1240)
-  const spawn=atlas.nearest(x,z,initial)
+  const spawn=atlas.nearest(x,z,initial&&!resume)
   if(!spawn){
+   if(initial&&resume)return travel(start(),undefined,true)
    if(initial)throw Error('Starting road unavailable')
    await atlas.around(d.x,d.z,1240)
    busy=false;net.ready=true;holder.hidden=true;transfer()
@@ -248,7 +330,7 @@ async function travel(point:Point,hospital?:[number,number,string],initial=false
    notify('No nearby public road · Choose another pin')
    return
   }
-  if(initial&&Math.cos(spawn.a)>0){
+  if(initial&&!resume&&Math.cos(spawn.a)>0){
    const cross=spawn.shift*2
    spawn.x+=Math.cos(spawn.a)*cross;spawn.z+=Math.sin(spawn.a)*cross;spawn.a+=Math.PI
   }
@@ -300,6 +382,7 @@ async function travel(point:Point,hospital?:[number,number,string],initial=false
 }
 function fail(e:unknown){
  transfer();console.error(e);waitScreen(e instanceof Error?e.message:'Could not load this drive')
+ holder.classList.add('failed')
  const retry=document.createElement('button');retry.textContent='Reload';retry.onclick=()=>location.reload();el('progress').append(' ',retry)
 }
 function cycleCamera(){
@@ -309,11 +392,15 @@ function cycleCamera(){
  notify(['Chase','Cockpit','Bonnet','Wide chase'][camera])
 }
 function recover(){
- if(trip)return
+ if(trip||carry.restrained||scenes.locked)return
+ carry.detach()
+ net.resetTravel()
  ride=undefined;parked=undefined
  d.mode=owned;d.place(roadPoint.x,roadPoint.z,roadPoint.a);d.y=roadPoint.y;entry=undefined;resetCamera();notify('Back on the road')
 }
 function exit(){
+ if(scenes.locked)return
+ if(carry.lifting||carry.riding){notify('Release first · U');return}
  if(trip){jobs.send({action:'alight'});return}
  stopRecording()
  if(entry)return
@@ -331,6 +418,7 @@ function exit(){
 function nearby(){return traffic.cars.filter(c=>dist(c,d)<28&&Math.abs((c.y??d.y)-d.y)<2.8).sort((a,b)=>dist(a,d)-dist(b,d))[0]}
 function offer(){
  if(entry||trip)return
+ if(carry.active){notify('Release first · U');return}
  const c=nearby()
  if(!c||d.mode!=='walk'){notify('Stand near a driver on foot');return}
  c.wait=25
@@ -344,9 +432,9 @@ function offer(){
 
  }
 }
-function show(html:string){keys.clear();panel.classList.remove('settings');el('content').innerHTML=html;if(!panel.open)panel.showModal();panel.scrollTop=0}
+function show(html:string){keys.clear();mouseTurn=0;panel.classList.remove('settings');el('content').innerHTML=html;if(!panel.open)panel.showModal();panel.scrollTop=0}
 function mapMenu(initial?:LifeLocation,driver?:Pin){
- keys.clear()
+ keys.clear();mouseTurn=0
  panel.addEventListener('close',()=>{
   sample=last=performance.now();frames=acc=0
  },{once:true})
@@ -373,11 +461,12 @@ function menu(){
  <div class="destinations">
  ${menuTile('district','atlas','World map','M')}
  ${menuTile('jobmenu','bag','Jobs','J')}
- ${menuTile('jobmap','car','Dealership')}
+ ${menuTile('jobmap','car','Dealer & meet')}
  </div>
  <div class="drive-tools">
  ${menuTile('walk','walkicon',parked?ride?'Leave ride':'Enter car':'Walk','E')}
  ${menuTile('talk','voiceGlyph','Ask for a lift','B')}
+ ${menuTile('leaderboard','atlas','Distance ranks')}
  ${menuTile('recover','restore','Recover','F')}
  </div></section>
  <section><h2>Garage</h2><div class="grid">${playerCars.filter(c=>net.life?.owned.includes(c.id)).map(({id,name})=>`<button data-car="${id}" aria-pressed="${id===owned}">${name}</button>`).join('')}</div>
@@ -387,17 +476,32 @@ function menu(){
  </section><section><h2>Controls</h2>
  ${matchMedia('(pointer:coarse)').matches?'<button id="tilt">'+(tiltSteering?'Disable tilt steering':'Enable tilt steering')+'</button>':''}
  <label>Manual gearbox · Q / Z<input type="checkbox" id="manual" ${d.manual?'checked':''}></label>
- ${[['Drive','WASD / ↑ ← ↓ →'],['Brake / reverse','S'],['Handbrake','Space'],['Boost / sprint','Shift'],['Camera','C'],['Look around','Drag']].map(([label,key])=>`<div class="binding">${label}<kbd>${key}</kbd></div>`).join('')}
+ <label>Mouse steering · drag to look<input type="checkbox" id="mouseSteer" ${mouseSteer?'checked':''}></label>
+ <label>900° wheel · Gamepad axis 1<input type="checkbox" id="wheelMode" ${wheelMode?'checked':''}></label>
+ <label>Gas / brake · axes 2 / 3, rest +1<input type="checkbox" id="pedalAxes" ${pedalAxes?'checked':''} ${wheelMode?'':'disabled'}></label>
+ <label>Gentle steering &amp; throttle<input type="checkbox" id="assisted" ${assisted?'checked':''}></label>
+ <label>Kidnapping & pranks · 45 s max<input type="checkbox" id="chaos" ${localStorage.chaos==='on'?'checked':''}></label>
+ <p>When both players enable this, the first grab wins. Pull the highlighted knots to escape. Switch off to leave.</p>
+ <label>Road vibration &amp; camera feedback<input type="checkbox" id="tactile" ${tactile?'checked':''}></label>
+ ${[['Drive','WASD / ↑ ← ↓ →'],['Brake / reverse','S'],['Handbrake','Space'],['Boost / sprint','Shift'],['Camera','C'],['Look around','Drag'],['Wave / popper','N / P'],['Take / return snacks','K'],['Paint pistol / fire','I / L']].map(([label,key])=>`<div class="binding">${label}<kbd>${key}</kbd></div>`).join('')}
  </section><section><h2>Graphics</h2>
  <label>Quality<select id="quality">${['Auto','Fast','Native','FSR 1'].map(v=>`<option ${v===view.mode?'selected':''}>${v}</option>`).join('')}</select></label>
  <label>Bloom &amp; colour<input type="checkbox" id="cinematic" ${view.cinematic?'checked':''}></label>
  <label>Motion blur<input type="checkbox" id="motion" ${view.motion?'checked':''}></label>
  <p id="qualityNote"></p>
  </section><section><h2>Audio</h2>
- <div class="grid"><button id="voice"></button><button id="tune">Radio<kbd>R</kbd></button></div>
+ <div class="grid"><button id="voice"></button><button id="tune">Radio Mango ↗</button></div>
+ <label>Show Radio Mango when joining<input id="mangoJoin" type="checkbox" ${localStorage.mangoJoin==='off'?'':'checked'}></label>
+ <div id="mango">
+  <a href="${mangoURL}" target="_blank" rel="noopener noreferrer"><b>91.9</b> Radio Mango <span>Listen ↗</span></a>
+  <small>Opens the official site. Control volume in that tab.</small>
+  <div><a href="https://www.radiomango.fm/on-air.html" target="_blank" rel="noopener noreferrer">On air ↗</a>
+  <a href="https://play.google.com/store/apps/details?id=org.radiomango.app" target="_blank" rel="noopener noreferrer">Android ↗</a>
+  <a href="https://apps.apple.com/in/app/radio-mango/id956511007" target="_blank" rel="noopener noreferrer">iOS ↗</a></div>
+ </div>
  <label>Mute game audio<input type="checkbox" id="muteMix" ${sound.mixer.silent?'checked':''}></label>
  <label>NPC voices<input type="checkbox" id="chatter" ${sound.chatter.active?'checked':''}></label>
- <label>Station<select id="station">${sound.stations.map((v,i)=>`<option value="${i}" ${i===sound.station?'selected':''}>${v}</option>`).join('')}</select></label>
+ <label>NPC captions · മലയാളം + English<input type="checkbox" id="npcCaptions" ${sound.chatter.captions?'checked':''}></label>
  <fieldset class="audio-mixer"><legend>Volume</legend>
  ${audioChannels.map(([channel,label])=>`<div class="audio-mixer-row"><label for="mix-${channel}">${label}</label>
  <input type="range" id="mix-${channel}" min="0" max="200" value="${sound.mixer.level(channel)}" aria-valuetext="${sound.mixer.level(channel)}%">
@@ -407,7 +511,7 @@ function menu(){
  <div class="grid" id="listeners"></div>
  <h4>Text · 25 m</h4>
  <input id="chat" placeholder="Message nearby drivers" maxlength="90" aria-label="Nearby text chat">
- </section><section><h2>Credits</h2><p>© <a target="_blank" href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · Google Open Buildings · Microsoft · ESA WorldCover · Meta and WRI · OpenAerialMap · AWS Terrain Tiles · Wikimedia Commons · Poly Haven</p><p>3D models by <a href="https://3dcity.live" target="_blank">Michael van Bonn, 3dcity.live</a>, Kenney, vicent091036, vegzavr and Ddiaz Design.</p><a target="_blank" href="/credits.txt">Full credits and changes ↗</a></section>
+ </section><section><h2>Credits</h2><p>Built by <a href="https://github.com/christopherjoshy" target="_blank" rel="noopener noreferrer">Christopher Joshy</a> · SJCET</p><p>© <a target="_blank" href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · Google Open Buildings · Microsoft · ESA WorldCover · Meta and WRI · OpenAerialMap · Copernicus WorldDEM-30 · AWS Terrain Tiles · Wikimedia Commons · Poly Haven</p><p>3D models by <a href="https://3dcity.live" target="_blank">Michael van Bonn, 3dcity.live</a>, Kenney, vicent091036, vegzavr and Ddiaz Design.</p><a target="_blank" href="/credits.txt">Full credits and changes ↗</a></section>
  </div>`)
  panel.classList.add('settings')
  el('yourPlace').textContent=placeName()+'   ·   '+view.condition
@@ -432,8 +536,15 @@ function menu(){
   }
  })
  switchTo(0)
- el('tune').onclick=radio
- el('station').onchange=e=>{void tune(Number((e.target as HTMLSelectElement).value))}
+ el('tune').onclick=()=>window.open(mangoURL,'_blank','noopener,noreferrer')
+ el('chaos').onchange=e=>{
+  localStorage.chaos=(e.target as HTMLInputElement).checked?'on':'off'
+  net.send({type:'carry',action:'chaos',data:localStorage.chaos})
+ }
+ el('mangoJoin').onchange=e=>{
+  localStorage.mangoJoin=(e.target as HTMLInputElement).checked?'on':'off'
+  if(localStorage.mangoJoin==='off')showRadio(false)
+ }
  el('muteMix').onchange=e=>{sound.muteMix((e.target as HTMLInputElement).checked)}
  for(const [channel] of audioChannels){
   const input=el('mix-'+channel) as HTMLInputElement
@@ -445,9 +556,11 @@ function menu(){
   }
  }
  el('jobmenu').onclick=()=>jobs.open()
- el('jobmap').onclick=()=>mapMenu(jobsDealer())
+ el('leaderboard').onclick=()=>openLeaderboard(net,show,menu)
+ el('jobmap').onclick=()=>jobs.meet(jobsDealer())
  const chatter=el('chatter') as HTMLInputElement
  chatter.onchange=()=>{sound.chatter.active=chatter.checked}
+ el('npcCaptions').onchange=e=>{sound.chatter.captions=(e.target as HTMLInputElement).checked}
  el('district').onclick=()=>mapMenu()
  const rename=el('rename')
  rename.textContent=net.username
@@ -502,6 +615,12 @@ function menu(){
  }
  ;(el('manual') as HTMLInputElement).disabled=d.power==='electric'
  el('manual').onchange=()=>{d.manual=!d.manual;pedals()}
+ el('mouseSteer').onchange=()=>{mouseSteer=!mouseSteer;mouseTurn=0;localStorage.mouseSteer=mouseSteer?'on':'off'}
+ const pedalsInput=el('pedalAxes') as HTMLInputElement
+ el('wheelMode').onchange=()=>{wheelMode=!wheelMode;pedalsInput.disabled=!wheelMode;localStorage.wheelMode=wheelMode?'on':'off'}
+ pedalsInput.onchange=()=>{pedalAxes=pedalsInput.checked;localStorage.pedalAxes=pedalAxes?'on':'off'}
+ el('assisted').onchange=()=>{assisted=!assisted;localStorage.assisted=assisted?'on':'off'}
+ el('tactile').onchange=()=>{tactile=!tactile;localStorage.tactile=tactile?'on':'off';jolt=0}
  el('chat').onkeydown=e=>{if(e.key==='Enter'){const data=(e.target as HTMLInputElement).value.trim();if(data)net.send({type:'say',data});panel.close()}}
  el('voice').onclick=toggleVoice
  micStatus()
@@ -522,14 +641,21 @@ function menu(){
   jobs.send({action:'equip',model:b.dataset.car})
  })
 }
-function radio(){void tune()}
-async function tune(index?:number){
- await sound.toggleRadio(index).then(station=>{
-  if(station===undefined)return
-  if(station)notify('Radio · '+station)
-  el('radio').classList.toggle('on',!!station)
- }).catch(()=>notify('Radio unavailable'))
+const mangoURL='https://www.radiomango.fm/home.html'
+let radioTimer=0,radioMotion=-Infinity
+function showRadio(on:boolean){
+ clearTimeout(radioTimer)
+ el('mangoPrompt').hidden=!on
+ el('radio').classList.toggle('on',on)
+ el('radio').setAttribute('aria-expanded',String(on))
 }
+function radio(){
+ sound.radioCue()
+ radioMotion=performance.now()
+ showRadio(!!el('mangoPrompt').hidden)
+}
+el('mangoHide').onclick=()=>{localStorage.mangoJoin='off';showRadio(false)}
+el('mangoListen').onclick=()=>showRadio(false)
 function peerLabel(id:string){return (net.muted.has(id)?'Unmute ':'Mute ')+net.name(id)}
 let wantsMic=localStorage.getItem('mic')!=='muted',started=false
 let mic:'off'|'pending'|'live'|'blocked'='off'
@@ -585,6 +711,9 @@ panel.addEventListener('close',()=>{if(!panel.open){panel.classList.remove('sett
 panel.addEventListener('click',e=>{if((e.target as Element).closest('button'))sound.cue('select')})
 el('action').onclick=()=>ride||parked&&dist(parked,d)<5?exit():offer()
 const actions:Record<string,()=>void>={KeyJ:()=>jobs.open(),KeyX:()=>jobs.interact(),KeyH:honk,KeyM:mapMenu,KeyC:cycleCamera,Escape:menu,KeyR:radio,KeyE:exit,KeyB:offer,KeyF:recover,KeyV:toggleVoice,KeyQ:()=>{if(d.manual)d.gear=Math.min(6,d.gear+1)},KeyZ:()=>{if(d.manual)d.gear=Math.max(1,d.gear-1)}}
+for(const key of ['KeyG','KeyT','KeyU'])actions[key]=()=>carry.act(key)
+actions.KeyY=()=>carry.beginThrow()
+for(const key of ['N','P','K','I','L'])actions['Key'+key]=()=>street.act(key)
 function pedals(){
  el('lower').hidden=el('higher').hidden=!d.manual||d.power==='electric'
 }
@@ -618,27 +747,34 @@ for(const event of ['contextmenu','auxclick','mousedown','dragstart','wheel']){
 addEventListener('keydown',e=>{
  const modified=e.ctrlKey||e.metaKey||e.altKey
  if(panel.open&&panel.classList.contains('atlas')&&!modified&&e.code==='KeyM'&&e.target!==el('search')){panel.close();return}
- if(panel.open||busy||!net.admitted)return
+ if(panel.open||busy||scenes.locked||!net.admitted)return
  if(!modified&&(e.code==='Tab'||e.code==='Enter'))return
  e.preventDefault()
  if(modified||e.repeat)return
+ if(carry.restrained&&e.code!=='Escape'){carry.act(e.code);return}
  if(driveKeys.has(e.code)){
   keys.add(e.code)
   if(!e.code.startsWith('Shift'))startDrive()
  }else if(actions[e.code]){sound.start();actions[e.code]()}
 })
-addEventListener('keyup',e=>keys.delete(e.code))
-addEventListener('blur',()=>keys.clear())
+addEventListener('keyup',e=>{
+ keys.delete(e.code)
+ if(e.code==='KeyY')carry.finishThrow()
+})
+addEventListener('blur',()=>{keys.clear();mouseTurn=0;carry.cancelThrow()})
 document.addEventListener('visibilitychange',()=>{
  keys.clear();acc=frames=0;last=sample=performance.now()
  sound.visibility(document.hidden)
  syncMic()
 })
-addEventListener('pagehide',()=>{sound.stopTalk();mic='off';micStatus();net.send({type:'exit'})})
+addEventListener('pagehide',()=>{sound.stopTalk();mic='off';micStatus()
+ // Preserve active work for the server's two-minute reconnect window.
+ if(!net.life?.mission&&!net.life?.tea&&!net.life?.ticket)net.send({type:'exit'})
+ else net.ws?.close()})
 for(const button of document.querySelectorAll<HTMLElement>('[data-key]')){
  const code=button.dataset.key!
  button.onpointerdown=e=>{
-  if(e.button!==0||busy||!net.admitted)return
+  if(e.button!==0||busy||scenes.locked||!net.admitted)return
   button.setPointerCapture(e.pointerId);keys.add(code);button.classList.add('on');startDrive()
  }
  button.onlostpointercapture=()=>{keys.delete(code);button.classList.remove('on')}
@@ -651,11 +787,16 @@ world.onpointerenter=e=>{
 world.onpointerdown=e=>{
  if(e.button!==0||lookPointer!==-1||busy||panel.open)return
  lookPointer=e.pointerId;lastX=e.clientX;lastY=e.clientY
+ world.style.cursor='grabbing'
  world.setPointerCapture(lookPointer)
 }
 world.onpointermove=e=>{
  const walk=d.mode==='walk',drag=e.pointerId===lookPointer
- if(busy||panel.open||!drag&&(!walk||e.pointerType!=='mouse'||lookPointer!==-1))return
+ if(mouseSteer&&!busy&&!panel.open&&!walk&&!drag&&e.pointerType==='mouse'){
+  mouseTurn=mouseAxis(e.clientX,innerWidth)
+  return
+ }
+ if(busy||panel.open||!drag||scenes.locked)return
  // Touch movementX/Y can both be zero. Keep the finger that began on
  // the world separate from pointers holding a pedal or steering wheel.
  const dx=e.clientX-lastX,dy=e.clientY-lastY
@@ -666,14 +807,19 @@ world.onpointermove=e=>{
   if(blend)previousPose.a+=dx*gain
   tilt=clamp(tilt+dy*gain,-1.27,1.29)
  }else{
-  orbit-=dx*.006
-  tilt=clamp(tilt+dy*.005,-.45,.85)
+  const gain=e.pointerType==='touch'?3.8/Math.max(360,Math.min(innerWidth,innerHeight)):.006
+  orbit+=dx*gain*(camera===1||camera===2?1:-1)
+  tilt=clamp(tilt+dy*gain,-.45,.85)
  }
 }
+world.onpointerleave=()=>{mouseTurn=0}
 world.onlostpointercapture=e=>{
  if(e.pointerId!==lookPointer)return
  lookPointer=-1
- if(d.mode!=='walk')orbit=tilt=0
+ world.style.cursor=''
+ // Keep a short inspection drag visible even if down, move and up all
+ // arrive before the next frame. Parked players can look around freely.
+ lookUntil=performance.now()+950
 }
 
 addEventListener('deviceorientation',e=>{
@@ -683,26 +829,60 @@ addEventListener('deviceorientation',e=>{
  neutral??=reading
  tiltInput=clamp((reading-neutral)/29,-1,1)
 })
+function activePad(){
+ const pads=navigator.getGamepads?.()
+ return wheelMode?pads?.find(p=>p?.connected&&p.mapping!=='standard')??pads?.[0]:pads?.[0]
+}
+function roadFeedback(pool:number){
+ const hit=d.roadHit
+ sound.pothole(hit,d.hitSide,d.hitRear,camera===1,pool)
+ if(!tactile)return
+ jolt=hit*(d.hitRear?.78:1);joltAt=time;joltSide=d.hitSide
+ const motor=activePad()?.vibrationActuator
+ if(motor?.playEffect)void motor.playEffect('dual-rumble',{
+  duration:Math.round(32+hit*64),weakMagnitude:hit*.63,strongMagnitude:hit*.91
+ }).catch(()=>{})
+ else if(hit>.28&&navigator.userActivation?.hasBeenActive)navigator.vibrate?.(Math.round(15+hit*34))
+}
 function controls(){
- const pad=navigator.getGamepads?.()[0]
+ if(panel.open||document.hidden){
+  input.brake=input.gas=input.turn=0
+  input.slide=input.boost=false
+  return
+ }
+ const pad=activePad()
  const down=(a:string,b:string)=>Number(keys.has(a)||keys.has(b))
  const pedal=(index:number)=>Math.max(0,((pad?.buttons[index]?.value??0)-.04)/.96)
  input.brake=Math.max(down('KeyS','ArrowDown'),pedal(6))
  input.gas=Math.max(down('KeyW','ArrowUp'),pedal(7))
+ if(wheelMode&&pedalAxes&&pad&&pad.mapping!=='standard'&&d.mode!=='walk'){
+  input.gas=Math.max(input.gas,wheelPedal(pad.axes[1]))
+  input.brake=Math.max(input.brake,wheelPedal(pad.axes[2]))
+ }
  input.turn=wheelTurn||down('KeyD','ArrowRight')-down('KeyA','ArrowLeft')
  if(!input.turn&&tiltSteering&&Math.abs(tiltInput)>.065)input.turn=tiltInput
  const axis=pad?.axes[0]??0
- if(!input.turn&&Math.abs(axis)>.055)input.turn=Math.sign(axis)*clamp((Math.abs(axis)-.055)/.945,0,1)
+ if(!input.turn)input.turn=wheelAxis(axis,wheelMode?.014:.055)
+ if(mouseSteer&&!input.turn&&d.mode!=='walk')input.turn=mouseTurn
+ if(assisted&&d.mode!=='walk'){
+  const setting=assist(d.speed,d.steer,input.turn)
+  input.turn=setting.turn;input.gas*=setting.throttle
+ }
  input.slide=keys.has('Space')||!!pad?.buttons[0]?.pressed
  input.boost=keys.has('ShiftLeft')||keys.has('ShiftRight')
 }
 let renderAt=0
-const previousPose={x:0,y:0,z:0,a:0,pitch:0,roll:0,compression:0,steer:0,spin:0,roadPitch:0,roadRoll:0,roadOffset:0}
-const visualPose={...previousPose,mode:d.mode,speed:0,regen:0,gear:d.gear,power:d.power,wheelTravel:d.wheelTravel}
+const previousPose={x:0,y:0,z:0,a:0,side:0,pitch:0,roll:0,compression:0,steer:0,spin:0,roadPitch:0,roadRoll:0,roadOffset:0}
+const visualPose={...previousPose,mode:d.mode,speed:0,regen:0,gear:d.gear,power:d.power,wheelTravel:d.wheelTravel,swimming:false,grounded:true}
 const poseKeys=Object.keys(previousPose) as (keyof typeof previousPose)[]
 let blend=false
 let drivingSurface:'asphalt'|'gravel'|'earth'|'grass'='asphalt',wheelWater=0,wheelBump=0,roadGrade=0
 function physics(dt:number){
+ if(scenes.locked||carry.follow()){
+  blend=false;acc=0
+  traffic.update(dt,d,undefined,view.wet,net.peers,renderAt)
+  return
+ }
  if(trip){
   const now=worldClock.now(),pose=trip.position(now)
   d.x=pose.x;d.z=pose.z;d.y=atlas.surface(d.x,d.z,d.y)
@@ -727,7 +907,8 @@ function physics(dt:number){
    const hit=walkingImpact(d,npc,dt,land.blocked)
    if(!hit)continue
    nextHit=time+.55
-   sound.impact(hit*.6)
+   sound.impact(hit*.6);street.perform('flinch')
+   effects.burst({x:d.x,y:d.y+.91,z:d.z},'hit')
    d.y=atlas.surface(d.x,d.z,d.y)
    d.speed=0
    break
@@ -741,7 +922,7 @@ function physics(dt:number){
   acc-=step
   for(const key of poseKeys)previousPose[key]=d[key]
   blend=true
-  if(!entry){
+  if(!entry&&d.mode!=='walk'){
    const level=atlas.immersion(d.x,d.z,d.y)
    if(level!==undefined&&d.y<=level+.24){
     const power=clamp(.34+Math.hypot(d.speed,d.side)*.032,.34,1)
@@ -774,30 +955,39 @@ function physics(dt:number){
   drivingSurface=off?(ground==='f'||ground==='a'||ground==='i'||ground==='e'?'grass':'earth'):dirt?'gravel':'asphalt'
   wheelWater=pool;wheelBump=bump;roadGrade=grade
   d.move(input,surface.grip,grade,off,surface.drag,pool,draft,bank,bump,patch,dirt)
+  if(d.roadHit>.075)roadFeedback(pool)
   if(recording&&recordStep++%10===0&&!replay.record(d,input)){stopRecording();notify('Three-minute drive saved')}
+  const reversing=d.speed<0,sideHit=clamp(d.side/6,-1,1)
   let impact=0
   if(!walk)for(const npc of traffic.cars){
    const v=npc.velocity,dx=npc.slideX??0,dz=npc.slideZ??0
+   const drivingSpeed=Math.hypot(d.speed,d.side)
    const hit=strike(d,npc)
    if(hit>5&&net.life?.pursuits&&!net.life.wanted&&time>nextHit&&npc.uid)net.lifeAction({action:'hit-run',target:npc.uid})
-   if(hit>.6&&npc.remote&&time>nextHit){
+   if(hit>.6&&npc.uid&&time>nextHit){
+    const collision=hit>2.4
+    if(collision&&drivingSpeed>2.5&&drivingSpeed>=v-2.5&&!npc.reaction)traffic.onConfrontation('warning')
     const dv=npc.velocity-v
-    net.send({type:'impact',ride:npc.uid,x:(npc.slideX??0)-dx+Math.sin(npc.a)*dv,z:(npc.slideZ??0)-dz-Math.cos(npc.a)*dv})
-    npc.slideX=npc.slideZ=0
+    if(npc.remote||collision)net.send({type:'impact',ride:npc.uid,speed:collision?hit:0,
+     x:(npc.slideX??0)-dx+Math.sin(npc.a)*dv,z:(npc.slideZ??0)-dz-Math.cos(npc.a)*dv})
+    if(npc.remote)npc.slideX=npc.slideZ=0
    }
-   if(hit>0)setPose(npc.vehicle,npc,land)
+   if(hit>0)traffic.ground(npc,0)
    impact=Math.max(impact,hit)
   }
   const obstacles=walk?traffic.cars:[]
   const postHit=walk?0:land.breakPosts(d)
   if(postHit){sound.snap(postHit);impact=Math.max(impact,postHit*.42)}
   if(!walk)impact=Math.max(impact,land.breakFixtures(d,time))
-  if(contact(d,walk,land.blocked,obstacles)&&!contact({x,z,a,y,mode:d.mode},walk,land.blocked,obstacles)){
+  const crossing=walk?shoreCrossing(atlas,d.x,d.z,d.y):undefined
+  const blocked=crossing?land.crossingBank:land.blocked
+  const stall=walk&&street.blocks(d.x,d.z,d.y)&&!street.blocks(x,z,y)
+  if(stall||contact(d,walk,blocked,obstacles)&&!contact({x,z,a,y,mode:d.mode},walk,blocked,obstacles)){
    impact=Math.max(impact,Math.hypot(d.speed,d.side))
    const right=Math.cos(d.a),forward=Math.sin(d.a)
    let vx=forward*d.speed+right*d.side,vz=-right*d.speed+forward*d.side
-   const slideX=!contact({x:d.x,z,a,y:d.y,mode:d.mode},walk,land.blocked,obstacles)
-   const slideZ=!contact({x,z:d.z,a,y:d.y,mode:d.mode},walk,land.blocked,obstacles)
+   const slideX=!stall&&!contact({x:d.x,z,a,y:d.y,mode:d.mode},walk,blocked,obstacles)
+   const slideZ=!stall&&!contact({x,z:d.z,a,y:d.y,mode:d.mode},walk,blocked,obstacles)
    if(slideX&&(!slideZ||Math.abs(d.x-x)>Math.abs(d.z-z))){d.z=z;vx*=.78;vz*=walk?0:-.13}
    else if(slideZ){d.x=x;vx*=walk?0:-.13;vz*=.78}
    else{d.x=x;d.z=z;vx*=walk?0:-.12;vz*=walk?0:-.12}
@@ -806,10 +996,37 @@ function physics(dt:number){
    d.side=vx*Math.cos(a)+vz*Math.sin(a)
    d.yaw*=.42
   }
-  if(walk)d.y=atlas.surface(d.x,d.z,d.y)
+  if(walk){
+   const water=atlas.immersion(d.x,d.z,d.y)
+   const swim=water!==undefined&&(crossing?.swimming??!!atlas.waterArea(d.x,d.z))
+   if(swim!==d.swimming){
+    sound.splash(swim?.51:.27)
+    if(swim)carry.detach()
+   }
+   d.swimming=swim
+   const floor=(crossing?.y??(swim?water-1.56:atlas.surface(d.x,d.z,d.y)))+(swim?.045*Math.cos(time*4):0)
+   const landed=d.walkFloor(floor,!!crossing)
+   if(landed>=14){
+    keys.clear();d.speed=d.side=0;acc=0;blend=false;carry.detach()
+    scenes.start('burst',d,()=>{void travel(d,atlas.hospital(d.x,d.z))})
+    return
+   }
+   if(landed>3.5){sound.action('land');street.perform('flinch')}
+  }
   if(!walk&&time>nextHit&&impact>.6){
     nextHit=time+.3;sound.impact(impact)
-    d.damage=clamp(d.damage+Math.max(0,impact-3)*.016,0,1)
+    if(impact>4){
+     const tip=(reversing?-1:1)*car.userData.length*.47
+     effects.burst({x:d.x+Math.sin(d.a)*tip,y:d.y+.72,z:d.z-Math.cos(d.a)*tip},'spark')
+    }
+    if(impact>4&&owned!=='bus'&&!ride){
+     const damage=crush(bodyDamage.zones,impact,sideHit,reversing,view.low)
+     if(damage.some((n,i)=>n!==bodyDamage.zones[i])){
+      bodyDamage.apply(damage)
+      d.damage=bodyDamage.severity
+      if(net.life?.market)net.lifeAction({action:'dent',revision:net.life.market.revision,model:owned,damage})
+     }
+    }
   }
  }
  if(d.mode!=='walk'){
@@ -830,11 +1047,14 @@ function displayPose(){
   if(key==='spin')delta=Math.atan2(Math.sin(delta),Math.cos(delta))
   visualPose[key]=previousPose[key]+fraction*delta
  }
- visualPose.mode=d.mode;visualPose.speed=d.speed;visualPose.regen=d.regen
+ visualPose.mode=d.mode;visualPose.speed=d.speed;visualPose.regen=d.regen;visualPose.swimming=d.swimming;visualPose.grounded=d.grounded
  visualPose.gear=d.gear;visualPose.power=d.power;visualPose.wheelTravel=d.wheelTravel
  return visualPose
 }
 function draw(dt:number,d=displayPose()){
+ const swimActive=d.mode==='walk'&&d.swimming
+ playerWalk.swim.value=swimActive?1:0
+ playerWalk.carry.value=carry.lifting?1:0
  if(ghost){
   const q=replay.sample(replayTime)
   if(q){
@@ -847,13 +1067,18 @@ function draw(dt:number,d=displayPose()){
  const cockpit=!parked&&camera===1
  rearView.set(car,cockpit)
  land.rearView=cockpit
- if(hands)hands.visible=cockpit
+ if(hands){
+  hands.visible=cockpit
+  hands.userData.tuning=Math.sin(Math.PI*clamp((performance.now()-radioMotion)/710,0,1))**2
+ }
+ if(instruments)instruments.visible=cockpit||walk||!!orbit
+ if(shifter)shifter.visible=cockpit||walk||!!orbit
  if(occupant)occupant.visible=!parked&&camera!==1&&camera!==2
  if(parked){setPose(car,parked,land);wheels(car,0,d.spin,false,0,d.gear,0,d.power==='electric')}
  else{
   car.position.set(d.x-land.origin.x,d.y+.006+d.compression,d.z-land.origin.z)
   car.rotation.set(d.pitch,-d.a,d.roll,'YXZ')
-  wheels(car,d.steer,d.spin,input.slide||input.brake>0&&d.speed>=0||d.regen>1,d.speed,d.gear,dt,d.power==='electric',d.wheelTravel)
+  wheels(car,d.steer,d.spin,input.slide||input.brake>0&&d.speed>=0||d.regen>1,d.speed,d.gear,dt,d.power==='electric',d.wheelTravel,wheelMode?input.turn:undefined)
  }
  if(shade)alignShade(shade,car,parked||trip?undefined:d)
  pos.set(d.x-land.origin.x,d.y+.04,d.z-land.origin.z)
@@ -863,27 +1088,32 @@ function draw(dt:number,d=displayPose()){
  }
  view.splash(entry)
  angle+=Math.atan2(Math.sin(d.a-angle),Math.cos(d.a-angle))*(1-Math.exp(-dt*14))
+ if(!walk&&lookPointer===-1&&Math.abs(d.speed)>1&&performance.now()>lookUntil){
+  orbit=releaseOrbit(orbit,dt);tilt=releaseOrbit(tilt,dt)
+ }
  const a=(walk||camera===1||camera===2?d.a:angle)+orbit
  forward.set(Math.sin(a),0,-Math.cos(a))
- const cam=view.camera,speed=Math.abs(d.speed)
+ const cam=view.camera,speed=walk?Math.hypot(d.speed,d.side):Math.abs(d.speed)
  cam.fov+=(clamp((camera===1?76:walk?72:56)+speed*.23,52,83)-cam.fov)*(1-Math.exp(-6*dt));cam.updateProjectionMatrix()
- walker.visible=walk&&thirdPerson
- if(walk&&thirdPerson){
+ walker.visible=walk&&!scenes.locked&&!street.aiming&&(thirdPerson||swimActive||carry.active||street.showing||!d.grounded)
+ if(walker.visible){
   playerWalk.phase.value=d.spin
-  playerWalk.pace.value=Math.min(1,speed*.75)
+  playerWalk.pace.value=walkPace(speed)
   walker.position.copy(pos)
+  walker.position.y=d.y-.013
   walker.rotation.y=-d.a
   const pitch=clamp(.14+tilt,-1.05,1.32)
-  target.copy(pos);target.y+=1.42*walkerScale
+  target.copy(pos);target.y+=swimActive?2.01:1.42*walkerScale
   let range=3.5*walkerScale
   for(let t=.42;t<range;t+=.36){
    const x=d.x-forward.x*t*Math.cos(pitch),z=d.z-forward.z*t*Math.cos(pitch)
    const y=target.y+t*Math.sin(pitch)
-   if(atlas.surface(x,z,d.y)>y-.24||land.blocked(x,z,.15,y)){range=Math.max(.2,t-.32);break}
+   if((swimActive?atlas.immersion(x,z,d.y)??atlas.surface(x,z,d.y):atlas.surface(x,z,d.y))>y-.24||land.blocked(x,z,.15,y)){range=Math.max(.2,t-.32);break}
   }
-  walker.visible=range>.76
+  walker.visible=range>.76&&!carry.riding
   cam.position.copy(target).addScaledVector(forward,-range*Math.cos(pitch))
   cam.position.y+=range*Math.sin(pitch)
+  if(swimActive)cam.position.y=Math.max(cam.position.y,pos.y+1.86)
  }else if(walk){
   cam.position.copy(pos);cam.position.y+=1.66*walkerScale+Math.sin(time*10)*.021*Math.min(speed,1)
   target.copy(cam.position).addScaledVector(forward,Math.cos(tilt));target.y-=Math.sin(tilt)
@@ -892,27 +1122,34 @@ function draw(dt:number,d=displayPose()){
   temp.set(eye[0],eye[1],eye[2])
   cam.position.copy(temp.applyQuaternion(car.quaternion)).add(car.position)
   target.copy(cam.position).add(forward)
-  target.y+=Math.sin(d.pitch)-(camera===1?.115:.055)-tilt
+  target.y+=Math.sin(d.pitch)-(camera===1?.164:.055)-tilt
  }else{
-  let range=vehicleScale*(ride||owned==='bus'?15:camera===3?12:owned==='coconut'?9.2:7.35)
-  for(let t=2.6;t<range;t+=.45){
-   const x=d.x-forward.x*t,z=d.z-forward.z*t
-   const elevation=atlas.surface(x,z,d.y)
-   if(elevation>pos.y+1+t*.22||land.blocked(x,z,.36,d.y)){range=Math.max(3.35,t-.85);break}
-  }
+  const length=vehicleScale*(ride||owned==='bus'?15:camera===3?12:owned==='coconut'?9.2:7.35)
+  const rise=Math.max(2.12,length*.343)+length*tilt+Math.min(speed*.008,.45)-Math.sin(d.pitch)*length*.82
+  const range=boom.update(d.x,pos.y,d.z,forward.x,forward.z,length,rise,dt,(x,z)=>atlas.surface(x,z,d.y),land.blocked)
   cam.position.copy(pos).addScaledVector(forward,-range)
-  cam.position.y+=Math.max(2.12,range*.343)+range*tilt+Math.min(speed*.008,.45)-Math.sin(d.pitch)*range*.82
-  for(let t=1;t<=4;t++){
-   const k=t/4,x=d.x-forward.x*range*k,z=d.z-forward.z*range*k
-   const ground=atlas.surface(x,z,d.y)
-   cam.position.y=Math.max(cam.position.y,pos.y+1+(ground-pos.y+.12)/k)
+  cam.position.y+=boom.height
+  if(range<(owned==='bus'?6.4:3.05)){
+   cam.position.y=Math.max(cam.position.y,pos.y+(car.userData.height??1.7)+.6)
   }
   target.copy(pos).addScaledVector(forward,10)
   target.y+=.38+clamp(atlas.surface(d.x+forward.x*10,d.z+forward.z*10,d.y)-pos.y,-2,2)*.8
  }
+ feet.visible=walker.visible&&!swimActive&&!entry&&d.grounded
+ if(feet.visible)groundFeet(feet,land,d.x,d.y,d.z,d.a,d.spin,playerWalk.pace.value)
  cam.lookAt(target)
+ scenes.camera(cam,d,land)
+ street.draw(dt);effects.draw(dt,cam,land)
+ if(jolt&&!walk&&time-joltAt<.28&&!reducedMotion.matches){
+  const t=time-joltAt
+  const shock=jolt*Math.sin(t*47)*Math.exp(-t*16)
+  cam.position.y+=shock*(cockpit?.054:.085)
+  cam.rotateX(shock*(cockpit?.021:.01))
+  cam.rotateZ(-shock*joltSide*.012)
+ }
  view.draw(pos,time,d.x,d.z,ride?.vehicle??(parked?undefined:car),walk||camera===1||orbit?0:speed)
  net.draw(renderAt,cam.position,view.low)
+ carry.draw()
  traffic.distant.draw(traffic.cars,cam,view.low,land)
  view.render()
  if(cockpit)rearView.draw(view.renderer,view.scene,time,view.low)
@@ -922,7 +1159,7 @@ function draw(dt:number,d=displayPose()){
 let publishAt=0
 function frame(now:number){
  if(document.hidden){requestAnimationFrame(frame);return}
- if(!busy&&net.admitted&&pendingLife){
+ if(!busy&&net.admitted&&!scenes.locked&&pendingLife){
   const update=pendingLife;pendingLife=undefined
   void applyLife(update).catch(fail)
  }
@@ -932,6 +1169,8 @@ function frame(now:number){
  if(!busy&&net.admitted&&!panel.classList.contains('atlas')){
   view.frameInterval(dt)
   time+=dt;elapsed+=dt
+  scenes.update(dt,carry.restrained)
+  if(busy){requestAnimationFrame(frame);return}
   renderAt=worldClock.renderTime()
   physics(dt)
   if(busy){requestAnimationFrame(frame);return}
@@ -947,7 +1186,9 @@ function frame(now:number){
   }
   land.update(d.x,d.z,view.low,lead)
   updatePolice(dt)
-  pedestrians.update(d.x,d.z,dt)
+  pedestrians.update(d.x,d.z,dt,d.mode==='walk'&&!d.swimming&&!carry.riding&&!scenes.locked?d.y:undefined)
+  street.animate(dt,d.mode==='walk'&&!d.grounded&&!carry.riding)
+  if(!carry.riding&&!scenes.locked&&!entry)effects.trail(d,drivingSurface,view.wet,dt,()=>atlas.coastDistance(d.x,d.z))
   if(time>nextTraffic){traffic.populate(d);traffic.update(0,d,ride,view.wet,net.peers,renderAt);nextTraffic=time+3}
   draw(dt);frames++
   if(now-sample>=1000){
@@ -968,6 +1209,7 @@ function frame(now:number){
    if(elapsed>.09){
    elapsed=0
    jobs.tick(patrol)
+   carry.buttons();street.tick()
    const following=net.following&&!net.life?.mission&&!trip?net.locate(net.following):undefined
    if(dist(arrivedAt,d)>12&&!trip&&!ride){
     const landmark=book.visit(d)
@@ -975,7 +1217,7 @@ function frame(now:number){
    }
    hud(d,atlas,traffic.cars,net,placeName(),parked,following??destination,patrol,following?undefined:navigation)
    const prompt=ride?'Leave ride · E':parked&&dist(d,parked)<5?'Enter car · E':parked&&nearby()?'Ask for a lift · B':''
-   el('action').hidden=!prompt||!!net.life?.fishing;el('action').textContent=prompt
+   el('action').hidden=!prompt||!!net.life?.fishing||d.swimming||carry.lifting||carry.riding;el('action').textContent=prompt
    el('speedometer').hidden=d.mode==='walk'
    const passenger=!!(trip||ride),speed=Math.abs(d.speed),bus=d.mode==='bus'
    const passengerGear=Math.min(6,1+Math.floor(speed/6))
@@ -1003,10 +1245,17 @@ async function main(){
   sessionStorage.setItem('gpuReturn',JSON.stringify({...roadPoint,time:Date.now()}))
   location.reload()
  }
+ const arrival=new Promise<LifePoint|undefined>(resolve=>{net.onReturn=resolve})
  net.connect()
  await Promise.all([land.ready,selectCar('sundown')])
- await travel(retry&&saved.y?saved:start(),undefined,true)
+ const resumePoint=retry?undefined:await Promise.race([arrival,new Promise<undefined>(resolve=>setTimeout(resolve,900))])
+ net.onReturn=undefined
+ await travel(retry?saved:resumePoint??start(),undefined,true,undefined,!!resumePoint)
  sessionStorage.removeItem('gpuReturn')
+ if(localStorage.mangoJoin!=='off'){
+  showRadio(true)
+  radioTimer=window.setTimeout(()=>showRadio(false),11000)
+ }
  sample=performance.now()
  requestAnimationFrame(frame)
 }

@@ -40,7 +40,7 @@ func runLife(w *world, c *client, now time.Time, action, site, target, model str
 }
 
 func TestLifeDirectory(t *testing.T) {
-	if len(lifeSites) != len(clientLifeDirectory.Locations) || len(lifeCars) != 16 {
+	if len(lifeSites) != len(clientLifeDirectory.Locations) || len(lifeCars) != 26 {
 		t.Fatal("duplicate sites or missing vehicles")
 	}
 	districts := make(map[string]map[string]bool)
@@ -371,35 +371,84 @@ func TestTeaShopShiftRequiresThreeCorrectLocalOrders(t *testing.T) {
 	positionLife(player, shop, "walk", now)
 	runLife(w, player, now, "tea-start", shop.ID, "", "")
 	shift := player.life.Tea
-	if shift == nil {
-		t.Fatal("tea shift missing")
+	if shift == nil || shift.Reward != 300 {
+		t.Fatal("tea shift missing or unbalanced")
 	}
-	runLife(w, player, now.Add(time.Second), "tea-serve", "", shift.Order.Recipe, "")
-	if player.life.Tea.Served != 0 {
-		t.Fatal("served tea before it brewed")
+	next := func(late bool) time.Time {
+		at := time.UnixMilli(player.life.Tea.Order.ReadyAt)
+		if late {
+			at = at.Add(3 * time.Second)
+		}
+		if now.Add(200 * time.Millisecond).After(at) {
+			return now.Add(200 * time.Millisecond)
+		}
+		return at
 	}
-	now = time.UnixMilli(shift.Order.ReadyAt)
-	runLife(w, player, now, "tea-serve", "", "invalid", "")
+	order := shift.Order
+	runLife(w, player, now.Add(200*time.Millisecond), "tea-step", "", order.Steps[0], "")
+	if player.life.Tea.Order.Step != 0 {
+		t.Fatal("early action counted")
+	}
+	now = next(false)
+	runLife(w, player, now, "tea-serve", "", order.Recipe, "")
 	if player.life.Tea.Served != 0 || player.life.Tea.Order.ReadyAt <= now.UnixMilli() {
-		t.Fatal("wrong recipe advanced the shift")
+		t.Fatal("skipped cooking")
 	}
-	now = time.UnixMilli(player.life.Tea.Order.ReadyAt)
+	now = next(false)
 	positionLife(player, lifeSites["idukki-pizza"], "walk", now)
-	runLife(w, player, now, "tea-serve", "", player.life.Tea.Order.Recipe, "")
-	if player.life.Tea.Served != 0 {
-		t.Fatal("served remotely")
+	runLife(w, player, now, "tea-step", "", order.Steps[0], "")
+	if player.life.Tea.Order.Step != 0 {
+		t.Fatal("cooked remotely")
 	}
 	now = now.Add(time.Second)
 	positionLife(player, shop, "walk", now)
-	for player.life.Tea != nil {
-		tea := player.life.Tea
-		if due := time.UnixMilli(tea.Order.ReadyAt); due.After(now) {
-			now = due
+	var tips int
+	kinds := map[string]bool{}
+	for n := 0; n < 3; n++ {
+		shift := player.life.Tea
+		if shift == nil || shift.Served != n {
+			t.Fatal("lost a customer")
 		}
-		runLife(w, player, now, "tea-serve", "", tea.Order.Recipe, "")
+		order := shift.Order
+		kinds[order.Recipe] = true
+		for i, step := range order.Steps {
+			now = next(false)
+			runLife(w, player, now, "tea-step", "", step, "")
+			if player.life.Tea.Order.Step != i+1 {
+				t.Fatal("correct step rejected")
+			}
+			if n == 1 && i == 1 {
+				w.leave(player, now, false)
+				now = now.Add(2 * time.Second)
+				back := w.join(new(websocket.Conn), player.token, player.Name, now, true, "")
+				if back != player || back.life.Tea.Order.Step != i+1 || back.life.Tea.Order.Customer != order.Customer {
+					t.Fatal("reconnect lost the order")
+				}
+				if !back.lifeMoved(&back.State, now) {
+					t.Fatal("failed to resume at counter")
+				}
+				positionLife(back, shop, "walk", now)
+			}
+		}
+		now = next(n == 0)
+		if n > 0 {
+			tips += order.Tip
+		}
+		if n == 2 {
+			runLife(w, player, now, "tea-serve", "", "wrong", "")
+			if player.life.Tea.Served != 2 {
+				t.Fatal("served the wrong ticket")
+			}
+			now = now.Add(time.Second)
+		}
+		runLife(w, player, now, "tea-serve", "", order.Recipe, "")
+		runLife(w, player, now.Add(200*time.Millisecond), "tea-serve", "", order.Recipe, "")
 	}
-	if player.life.Balance != lifeStartingBalance+shift.Reward {
-		t.Fatal("tea wages missing")
+	if !kinds["porotta"] || !(kinds["dosa"] || kinds["masala"]) || !(kinds["milk"] || kinds["ginger"] || kinds["black"]) {
+		t.Fatal("shift lacked variety")
+	}
+	if player.life.Tea != nil || player.life.Balance != lifeStartingBalance+shift.Reward+tips {
+		t.Fatal("sales, bonus or tips paid incorrectly")
 	}
 }
 

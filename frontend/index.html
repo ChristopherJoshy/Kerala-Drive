@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Kerala Drive · Free roam</title>
 <meta name="theme-color" content="#12191a">
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="/drive.svg">
 <link rel="preload" href="/ghats.webp" as="image" fetchpriority="high">
 </head>
 <body>
@@ -21,10 +21,14 @@
   <button id="leave" aria-label="Walk or drive" title="Walk or drive · E"><svg viewBox="0 0 24 24"><path d="M12 21H4V3h8M8 12h13m-5-5 5 5-5 5"/></svg></button>
   <button id="horn" aria-label="Horn" title="Horn · H"><svg viewBox="0 0 24 24"><path d="M3 9h5l8-5v16l-8-5H3zM7 15v5h4l-1-4M20 9q3 3 0 6"/></svg></button>
   <button id="mic" aria-label="Enable microphone" title="Nearby voice · V" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/><path id="slash" d="M3 3l18 18"/></svg></button>
-  <button id="radio" title="Radio · R" aria-label="Toggle radio"><svg><use href="#sound"/></svg></button>
+  <button id="radio" title="Radio Mango · R" aria-label="Radio Mango" aria-controls="mangoPrompt" aria-expanded="false"><svg><use href="#sound"/></svg></button>
   <button id="camera" title="Camera · C" aria-label="Switch camera"><svg><use href="#cam"/></svg></button>
   <button id="menu" title="Garage and settings · Esc" aria-label="Garage and settings"><svg><use href="#cog"/></svg></button>
  </nav>
+ <div id="mangoPrompt" hidden>
+  <a id="mangoListen" href="https://www.radiomango.fm/home.html" target="_blank" rel="noopener noreferrer"><b>91.9</b><span>Radio Mango<small>Listen on official site ↗</small></span></a>
+  <button id="mangoHide" aria-label="Do not show Radio Mango when joining" title="Hide on join">×</button>
+ </div>
  <button id="map" title="Explore Kerala · M" aria-label="Open district map">
   <div class="dial"><canvas id="radar" width="420" height="420"></canvas><span class="arrow"></span><strong id="north">N</strong></div>
  </button>

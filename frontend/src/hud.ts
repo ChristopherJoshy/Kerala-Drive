@@ -1,7 +1,7 @@
 import {Atlas,cell,siteTypes,siteColour,type Feature,type Point} from './map'
 import {type Driver} from './drive'
 import type {Network} from './network'
-import {metres,type Navigation} from './navigation'
+import {DriveRoute,metres,type Navigation} from './navigation'
 export const el=(id:string)=>document.getElementById(id)!
 let timer=0
 export function notify(s:string){
@@ -24,12 +24,19 @@ function path(feature:Feature,rings:number[][]){
  }
  return p
 }
+let jobRoute:DriveRoute|undefined,jobIndex=0
 export function hud(d:Driver,atlas:Atlas,near:Point[],net:Network,location:string,car:Point|undefined,destination?:Point&{name:string},patrol?:Point,navigation?:Navigation){
  const road=atlas.road(d.x,d.z,d.y)
  const route=net.life?.mission?.path??net.life?.ticket?.path
  if(route||navigation?.target!==destination)navigation=undefined
  navigation?.update(d,road.s?!!(road.s.road[2]&4):undefined)
- const pos=navigation?.position,plan=navigation?.route
+ const assigned=net.life?.mission?.path
+ if(jobRoute?.path!==assigned){
+  jobRoute=assigned&&assigned.length>1?new DriveRoute(assigned):undefined
+  jobIndex=0
+ }
+ const pos=jobRoute?.locate(d,jobIndex)??navigation?.position,plan=jobRoute??navigation?.route
+ jobIndex=pos?.index??0
  const guide=el('guide')
  guide.hidden=!destination
  if(destination){
@@ -38,7 +45,7 @@ export function hud(d:Driver,atlas:Atlas,near:Point[],net:Network,location:strin
   const arrow=guide.querySelector('i')!,turn=guide.querySelector('svg')!,remaining=guide.querySelector('small')!
   guide.querySelector('span')!.textContent=bend?bend.distance<1?'Now':metres(bend.distance):metres(direct)
   arrow.hidden=!!bend;turn.toggleAttribute('hidden',!bend)
-  remaining.hidden=!navigation?.target
+  remaining.hidden=!jobRoute&&!navigation?.target
   if(bend){
    const a=Math.abs(bend.angle)
    turn.style.transform=bend.angle<0?'scaleX(-1)':''

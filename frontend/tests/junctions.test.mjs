@@ -110,6 +110,67 @@ test('a footpath crossing leaves the continuous asphalt clear of gravel',()=>{
  assert.ok(layers(parts.get('gravel'),.14,19.3).length>0)
 })
 
+test('a skew gravel path reaches the asphalt on both sides across a tile boundary',()=>{
+ const map=new Atlas()
+ map.height=()=>3
+ map.coastDistance=()=>100
+ const road=['r',16,1,'Main',1,[970,0,1070,0]]
+ const path=['r',1.8,8,'Footpath',2,[1014,-22,1032,22]]
+ map.index(road);map.index(path)
+ // Only the path belongs to this cell. A neighbouring shoulder must
+ // neither hide a gap nor substitute for the missing path surface.
+ const gravel=finish(buildTile(map,1,0,[path])).parts.get('gravel')
+ for(const side of [-1,1])for(const lateral of [-.52,.13,.57]){
+  for(const depth of [7.96,8.04,8.61,9.87,10.4]){
+   const z=side*depth,x=1023+z*18/44+lateral-1024
+   assert.equal(layers(gravel,x,z).length,Number(depth>8),'gravel at '+x+','+z)
+  }
+ }
+})
+
+test('zebra paint stays centred on a taper and follows a crest inside the crossing',()=>{
+ const map=new Atlas()
+ map.height=x=>4.5-Math.abs(x-20)*.075
+ map.coastDistance=()=>100
+ const road=['r',11.6,1,'Ghat road',1,[0,0,20,0,40,0]]
+ road.widths=new Map([[2,10.6],[4,8]])
+ map.index(road)
+ map.stops.set('0_0',[[20,0,'crossing','']])
+ const {parts}=finish(buildTile(map,0,0,[road]))
+ const p=parts.get('marking').attributes.position
+ const edges=new Set()
+ let crest=false
+ for(let i=0;i<p.count;i++){
+  const x=p.getX(i),z=p.getZ(i)
+  edges.add(z)
+  if(x===20)crest=true
+  assert.ok(map.road(x,z).edge<-.6)
+  assert.ok(Math.abs(p.getY(i)-map.height(x)-.027)<.001)
+ }
+ assert.ok(crest)
+ assert.ok(edges.size>=16)
+ for(const z of edges)assert.ok(edges.has(-z))
+})
+
+test('bridge rails have closed sections above the footway with the carriageway clear',()=>{
+ for(const flags of [5,21]){
+  const map=new Atlas()
+  map.height=()=>3
+  map.coastDistance=()=>100
+  const deck=['r',8,flags,'Bridge',2,[0,32,100,32]]
+  map.index(deck)
+  const {parts}=finish(buildTile(map,0,0,[deck]))
+  const x=11.32,base=layers(parts.get('asphalt'),x,33)[0]
+  for(const side of [-1,1]){
+   const lip=32+side*(4+map.footway(deck)-.08)
+   const levels=layers(parts.get('detail'),x,lip).map(y=>y-base)
+   for(const h of flags===5?[.49,.6,.78,.89,1.07,1.18]:[1.02])
+    assert.ok(levels.some(y=>Math.abs(y-h)<.001),'missing beam surface at '+h)
+   assert.ok(layers(parts.get('detail'),x,32+side*3.95).every(y=>y<base))
+  }
+ }
+})
+
 test('Munnar – Top Station Highway culvert keeps the hillside stream off the graded road',()=>{
  // Cell 117_-11. The raw DEM at the north lip is 1632.48 m, roughly
  // two metres above the road grade. OSM splits the culvert at both lips.

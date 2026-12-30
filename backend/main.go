@@ -52,19 +52,24 @@ type client struct {
 	Peer
 	trafficClient
 	voicePosition
-	life                *lifeState
-	profileToken        string
-	profileTaken        bool
-	token               string
-	conn                *websocket.Conn
-	out                 chan []byte
-	until               time.Time
-	active, ready       bool
-	binary              bool
-	muted               map[string]bool
-	known               map[string]string
-	lastMap             time.Time
-	lastVoice, lastText time.Time
+	carryClient
+	life                   *lifeState
+	profileToken           string
+	profileTaken           bool
+	token                  string
+	conn                   *websocket.Conn
+	out                    chan []byte
+	until                  time.Time
+	active, ready          bool
+	binary                 bool
+	muted                  map[string]bool
+	known                  map[string]string
+	lastMap                time.Time
+	lastRanks              time.Time
+	resume                 *lifePoint
+	lastGesture, lastPrank time.Time
+	travelCredit           float64
+	lastVoice, lastText    time.Time
 }
 type world struct {
 	sync.Mutex
@@ -151,6 +156,7 @@ func (w *world) join(conn *websocket.Conn, token, name string, now time.Time, en
 		if validName(name) {
 			old.Name = name
 		}
+		w.addTravel(old, 0)
 		old.until = time.Time{}
 		if enableLife && old.life == nil && !profileTaken {
 			w.openLifeProfile(old, privateToken)
@@ -174,12 +180,31 @@ func (w *world) join(conn *websocket.Conn, token, name string, now time.Time, en
 		name = "Driver " + c.ID[:4]
 	}
 	c.Name = name
+	w.addTravel(c, 0)
 	w.members[c.token] = c
 	w.queue = append(w.queue, c)
 	w.admit(now)
 	return c
 }
 func (w *world) leave(c *client, now time.Time, intent bool) {
+	// A private return point is a convenience only. Never credit a jump
+	// or restore a restraint, bus trip or a passenger's transient position.
+	if c.ready && c.life != nil && c.life.spawn == nil && c.life.Ticket == nil && c.riding == "" && (c.carry == nil || c.carry.target != c) {
+		c.resume = &lifePoint{c.X, c.Z}
+		if s, id := w.progress, c.profileToken; s != nil && id != "" {
+			profile := s.accounts[id]
+			if profile.Vehicle == "" {
+				profile = c.life.progressProfile()
+			}
+			profile.Return = c.resume
+			s.accounts[id], s.pending[id] = profile, profile
+		}
+	}
+	w.endCarry(c, "release", now)
+	c.carryClient = carryClient{}
+	if w.progress != nil && c.profileToken != "" {
+		w.progress.flushDistance()
+	}
 	w.removeVoicePosition(c)
 	c.trafficClient = trafficClient{}
 	c.conn = nil
@@ -205,7 +230,7 @@ func dist(a, b *client) float64 { x, z := a.X-b.X, a.Z-b.Z; return x*x + z*z }
 
 var models = []string{"gt", "time", "coast", "walk", "bus", "taxi", "van", "suv", "sedan", "truck",
 	"sundown", "lagoon", "kaveri", "monsoon", "scarlet", "pepper", "coconut", "backwater", "neelam", "firefly",
-	"thumba", "ponmudi", "periyar", "anila", "kadal", "nilgiri"}
+	"thumba", "ponmudi", "periyar", "anila", "kadal", "nilgiri", "mini", "banyan", "mango", "swiftlet", "malabar", "vembanad", "kovalam", "mala", "pulse", "pearl"}
 
 func modelIndex(name string) int {
 	for i, m := range models {
@@ -254,6 +279,10 @@ func motionSnapshot(now time.Time, online int, peers []Peer, timed bool) []byte 
 func (w *world) frame(now time.Time) {
 	w.Lock()
 	defer w.Unlock()
+	if s := w.progress; s != nil && !now.Before(s.nextFlush) {
+		s.nextFlush = now.Add(10 * time.Second)
+		s.flushDistance()
+	}
 	w.admit(now)
 	for i, c := range w.queue {
 		send(c, map[string]any{"type": "queue", "number": i + 1})
@@ -262,6 +291,9 @@ func (w *world) frame(now time.Time) {
 	count := 0
 	for _, c := range w.members {
 		if c.active && c.conn != nil {
+			if link := c.carry; link != nil && link.expired(now) {
+				w.endCarry(c, "release", now)
+			}
 			if c.expiringLift(now) {
 				c.reserveLiftRefund()
 				c.lifeReport("Boarding expired. The lift fare was returned.", nil)
@@ -294,6 +326,7 @@ func (w *world) frame(now time.Time) {
 				near = near[:99]
 			}
 			peers := make([]Peer, len(near))
+			c.syncCarries(near)
 			for i, e := range near {
 				peers[i] = e.Peer
 				if c.life == nil {
@@ -335,6 +368,9 @@ func (w *world) frame(now time.Time) {
 }
 
 type message struct {
+	Price        int           `json:"price"`
+	Revision     uint64        `json:"revision"`
+	Damage       [4]uint8      `json:"damage"`
 	Stamp        int64         `json:"stamp"`
 	Traffic      []trafficPose `json:"traffic"`
 	Retired      []string      `json:"retired"`
@@ -350,6 +386,7 @@ type message struct {
 	Target       string        `json:"target"`
 	Operator     string        `json:"operator"`
 	ProfileToken string        `json:"profileToken"`
+	Relocated    bool          `json:"relocated"`
 	State
 }
 
@@ -360,7 +397,17 @@ func (w *world) receive(c *client, m message) {
 		return
 	}
 	switch m.Type {
+	case "gesture":
+		w.gesture(c, m, time.Now())
+	case "carry":
+		w.carryCommand(c, m, time.Now())
 	case "life":
+		if c.carry != nil && c.carry.target == c {
+			if c.life != nil {
+				c.lifeReport("Get free before starting an activity.", nil)
+			}
+			return
+		}
 		w.lifeCommand(c, m, time.Now())
 	case "listeners":
 		w.listeners(c, time.Now())
@@ -380,6 +427,12 @@ func (w *world) receive(c *client, m message) {
 	case "rename":
 		if validName(m.Name) {
 			c.Name = m.Name
+			w.addTravel(c, 0)
+		}
+	case "leaderboard":
+		if time.Since(c.lastRanks) >= time.Second {
+			c.lastRanks = time.Now()
+			send(c, w.leaderboard(c))
 		}
 	case "map":
 		if !c.ready || time.Since(c.lastMap) < 900*time.Millisecond {
@@ -409,15 +462,31 @@ func (w *world) receive(c *client, m message) {
 			return
 		}
 		now := time.Now()
+		if link := c.carry; link != nil && link.target == c {
+			if !m.Relocated || link.grabbed {
+				return
+			}
+			w.endCarry(c, "release", now)
+		}
 		if !c.lifeMoved(&m.State, now) {
 			return
 		}
+		if c.carry != nil && !c.canCarryTo(m, now) {
+			w.endCarry(c, "release", now)
+		}
+		if c.profileToken != "" && !now.Before(c.travelAfter) {
+			w.addTravel(c, c.travelStep(m, now))
+		}
 		w.updateVoicePosition(c, m.X, m.Z)
+		c.noteParking(m)
 		c.State = m.State
 		c.ready = true
 		previousMove := c.moved
 		c.moved = now
 		c.stamp = sampleTime(c.moved, m.Stamp)
+		if c.carry != nil {
+			w.followCarrier(c.carry)
+		}
 		canRide := c.lifeAllowsRide(m.Ride, now)
 		c.riding = ""
 		if car := w.fleet[m.Ride]; canRide && car != nil && car.rangeSq(c) < 20*20 && math.Abs(car.Y-c.Y) < 3 && (car.Kind == c.Model || car.Kind == "ksrtc" && c.Model == "bus" || car.Kind == "auto" && c.Model == "taxi") {

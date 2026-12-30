@@ -24,14 +24,24 @@ type trafficPose struct {
 	Sign  string      `json:"sign,omitempty"`
 	Horn  uint32      `json:"horn,omitempty"`
 	Goal  *[2]float64 `json:"goal,omitempty"`
+	// World position, heading, gait and punch phase of a driver on foot.
+	Driver *[6]float64 `json:"driver,omitempty"`
 }
 type trafficCar struct {
 	trafficPose
-	Owner   string `json:"owner"`
-	Stamp   int64  `json:"stamp"`
-	updated time.Time
-	history [4]contactSample
-	cursor  int
+	Owner      string `json:"owner"`
+	Stamp      int64  `json:"stamp"`
+	Pursuing   string `json:"pursuing,omitempty"`
+	Until      int64  `json:"until,omitempty"`
+	Reaction   string `json:"reaction,omitempty"` // empty is normal traffic
+	encounters [4]driverEncounter
+	updated    time.Time
+	history    [4]contactSample
+	cursor     int
+}
+type driverEncounter struct {
+	player string
+	when   time.Time
 }
 type contactSample struct {
 	x, y, z float64
@@ -117,6 +127,78 @@ func nearTrafficContact(c *client, car *trafficCar, now time.Time) bool {
 	return false
 }
 
+// The memory belongs to this NPC across simulator handovers. A scrape earns a warning,
+// a harder collision or a separate repeat offence can trigger a chase.
+// Never accept a target ID, deadline or player damage from a simulator.
+func (car *trafficCar) remember(c *client, closing float64, now time.Time) {
+	if closing <= 2.4 || closing > 180 || c.riding != "" ||
+		(car.Reaction != "" && car.Reaction != "warning") {
+		return
+	}
+	// A rear-end collision with a slow player is the NPC's fault. A
+	// minority of drivers try to leave the scene, never a service bus.
+	dx, dz := c.X-car.X, c.Z-car.Z
+	if car.Speed > math.Abs(c.Speed)+2.5 && dx*math.Sin(car.A)-dz*math.Cos(car.A) > 0 {
+		if car.Kind != "ksrtc" && car.Kind != "bus" && len(car.ID) > 0 && (car.Road+int64(car.ID[len(car.ID)-1]))&3 == 0 {
+			car.Reaction, car.Until = "flee", now.Add(9*time.Second).UnixMilli()
+		}
+		return
+	}
+	if math.Abs(c.Speed) <= 2.5 {
+		return
+	}
+	slot := 0
+	for i, e := range car.encounters {
+		if e.player == c.ID {
+			slot = i
+			break
+		}
+		if e.when.Before(car.encounters[slot].when) {
+			slot = i
+		}
+	}
+	last := car.encounters[slot]
+	elapsed := now.Sub(last.when)
+	if last.player == c.ID && elapsed < time.Second {
+		return
+	}
+	repeat := last.player == c.ID && elapsed < 45*time.Second
+	car.encounters[slot] = driverEncounter{c.ID, now}
+	// Public transport stays in service.
+	if car.Kind == "ksrtc" || car.Kind == "bus" || closing < 5 && !repeat {
+		car.Reaction, car.Until = "warning", now.Add(2400*time.Millisecond).UnixMilli()
+		return
+	}
+	car.Reaction = "chase"
+	car.Pursuing, car.Until = c.ID, now.Add(18*time.Second).UnixMilli()
+}
+
+// Resolve transitions on the shared clock. Only the targeted player can
+// simulate an active chase and only that player's own client reacts to a hit.
+func (car *trafficCar) react(now time.Time, target *client, occupied bool) bool {
+	switch car.Reaction {
+	case "warning", "cooldown", "flee":
+		if now.UnixMilli() >= car.Until {
+			car.Reaction, car.Until = "", 0
+		}
+	case "chase", "fight":
+		if target == nil || target.ID != car.Pursuing || now.UnixMilli() >= car.Until ||
+			car.rangeSq(target) > 165*165 || now.Sub(target.moved) > time.Second || target.riding != "" || occupied {
+			car.Reaction, car.Pursuing, car.Driver = "cooldown", "", nil
+			car.Until = now.Add(7 * time.Second).UnixMilli()
+			return false
+		}
+		if target.Model == "walk" && math.Abs(car.Y-target.Y) < 3 && car.Speed < .85 &&
+			(car.rangeSq(target) < 16*16 || car.Reaction == "fight" && car.rangeSq(target) < 23*23) {
+			car.Reaction = "fight"
+		} else {
+			car.Reaction = "chase"
+		}
+		return true
+	}
+	return false
+}
+
 func (w *world) trafficAction(c *client, m message, now time.Time) {
 	car := w.fleet[m.Ride]
 	if car == nil || !c.trafficEnabled || !c.ready || now.Sub(c.moved) > time.Second {
@@ -124,13 +206,18 @@ func (w *world) trafficAction(c *client, m message, now time.Time) {
 	}
 	if m.Type == "impact" {
 		_, purchasedModel := lifeCars[c.Model]
-		if c.ID == car.Owner || now.Sub(c.lastImpact) < 200*time.Millisecond || math.Hypot(m.X, m.Z) > 90 || (c.Model != "gt" && c.Model != "time" && c.Model != "coast" && !purchasedModel) {
+		if now.Sub(c.lastImpact) < 200*time.Millisecond || math.Hypot(m.X, m.Z) > 90 || (c.Model != "gt" && c.Model != "time" && c.Model != "coast" && !purchasedModel) {
 			return
 		}
 		if !nearTrafficContact(c, car, now) {
 			return
 		}
 		c.lastImpact = now
+		car.remember(c, m.Speed, now)
+		if c.ID == car.Owner {
+			// The simulator already resolved this impulse locally.
+			return
+		}
 		w.notePursuitContact(c, car.ID, now)
 	} else {
 		if c.Model != "walk" || car.rangeSq(c) > 32*32 || math.Abs(c.Y-car.Y) > 3 || m.Type == "hail" && now.Sub(c.lastAction) < 100*time.Millisecond {
@@ -173,6 +260,13 @@ func (w *world) acceptTraffic(c *client, m message, now time.Time) {
 			if math.Hypot(p.X-car.X, p.Z-car.Z) > 4+100*elapsed || math.Abs(p.Y-car.Y) > 4+45*elapsed {
 				continue
 			}
+			if d := p.Driver; d != nil {
+				if car.Pursuing != c.ID || car.Until <= now.UnixMilli() || p.Speed > 1 ||
+					math.Hypot(d[0]-p.X, d[2]-p.Z) > 27 || math.Abs(d[1]-p.Y) > 6 ||
+					math.Abs(d[3]) > 100 || math.Abs(d[4]) > 100 || d[5] < 0 || d[5] > 1 {
+					p.Driver = nil
+				}
+			}
 			car.history[car.cursor] = contactSample{car.X, car.Y, car.Z, car.Stamp}
 			car.cursor = (car.cursor + 1) % len(car.history)
 			car.trafficPose = p
@@ -180,7 +274,7 @@ func (w *world) acceptTraffic(c *client, m message, now time.Time) {
 			car.updated = now
 			continue
 		}
-		if !strings.HasPrefix(p.ID, c.ID+"-") || p.rangeSq(c) > 325*325 {
+		if p.Driver != nil || !strings.HasPrefix(p.ID, c.ID+"-") || p.rangeSq(c) > 325*325 {
 			continue
 		}
 		count := 0
@@ -248,6 +342,9 @@ func (w *world) shareTraffic(now time.Time, grid map[[2]int][]*client) {
 					}
 				}
 			}
+		}
+		if car.Reaction != "" && car.react(now, owners[car.Pursuing], len(riders[id]) > 0) {
+			next = owners[car.Pursuing]
 		}
 		if next == nil {
 			owner := owners[car.Owner]

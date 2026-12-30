@@ -20,8 +20,8 @@ import {Atlas,cell,signalPhase} from './map'
 import {viewer,reach,setPlantRange,plantWetness,grove,trimGrove,random,woods,meadow} from './grove'
 import {roughSky} from './lighting'
 import {depressions,fieldSize,period} from './surface'
-import {bands,tileDistance} from './terrain'
-import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs} from 'three/tsl'
+import {bands,ricePlot,tileDistance} from './terrain'
+import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs,output} from 'three/tsl'
 import {worldClock} from './clock'
 import {download,loadAsset} from './downloads'
 import {streamCells,streamRank,type StreamPoint} from './driveStreaming'
@@ -163,17 +163,22 @@ function soil(distant=false,rural=false){
   sample(materialMap('concrete_pavement_02_arm'),pavingUV),town),sample(materialMap('red_sand_arm'),sandUV),sand)
  const ground=rural?earthTint:mix(mix(earthTint,urban,town),sample(beach,sandUV).rgb.mul(1.74).add(.08),sand)
  const field=smoothstep(.22,.78,data.x).mul(varying(blend).oneMinus()).mul(flat)
- const y=uv().y.mul(11),x=uv().x.mul(11),a=x.add(y.mul(.24)),b=y.sub(x.mul(.24))
- const across=abs(fract(a.div(43)).sub(.5)).mul(43)
- const along=abs(fract(b.div(68)).sub(.5)).mul(68)
+ const {width,length,skew,row}=ricePlot
+ const y=uv().y.mul(11),x=uv().x.mul(11),a=x.add(y.mul(skew)),b=y.sub(x.mul(skew))
+ const across=fract(a.div(width)).sub(.5).mul(width)
+ const along=fract(b.div(length)).sub(.5).mul(length)
  // Suppress rice rows before their spacing becomes subpixel at grazing angles.
  const footprint=fwidth(a).max(fwidth(b))
  const resolved=smoothstep(.4,2.8,footprint).oneMinus()
- const bund=smoothstep(.22,.54,across.min(along)).oneMinus().mul(resolved)
- const channel=smoothstep(.64,1.41,across.min(along)).oneMinus().mul(resolved).sub(bund).max(0)
- const leaf=sin(a.mul(12.3).add(clump.mul(2))).mul(.22).mul(smoothstep(.07,.32,fwidth(a)).oneMinus()).add(.8).add(grain.mul(.42))
- const wet=channel.add(smoothstep(.77,1.19,leaf).oneMinus().mul(.42)).mul(field).clamp()
- const rice=mix(vec3(.92,1.22,.53).mul(leaf),vec3(.47,.32,.14),bund)
+ const boundary=abs(across).min(abs(along))
+ const bund=smoothstep(.22,.54,boundary).oneMinus().mul(resolved)
+ const channel=smoothstep(.64,1.41,boundary).oneMinus().mul(resolved).sub(bund).max(0)
+ const rows=sin(a.mul(2*Math.PI/row).sub(Math.PI/2).add(clump.sub(.5).mul(.74)))
+  .mul(smoothstep(.09,row*.5,fwidth(a)).oneMinus())
+ const leaf=rows.mul(.24).add(.73).add(grain.mul(.32)).add(clump.mul(.2))
+ const film=smoothstep(.66,1.08,leaf).oneMinus().mul(bund.oneMinus()).mul(.45)
+ const flooded=channel.add(film).clamp(),wet=flooded.mul(field)
+ const rice=mix(mix(v.mul(leaf).mul(vec3(.52,.62,.61)),earth.mul(.75),bund),vec3(.043,.103,.091),flooded)
  const mud=smoothstep(.38,.77,basins.add(clump.mul(.16))).mul(moisture).mul(smoothstep(50,190,positionWorld.xz.sub(viewer.xz).length()).oneMinus()).mul(field.oneMinus()).mul(town.oneMinus())
  const far=smoothstep(178,293,positionWorld.xz.sub(viewer.xz).length())
  // Use the two vertical projections of the scanned cliff texture on
@@ -185,10 +190,15 @@ function soil(distant=false,rural=false){
  const bank=mix(mix(ground.mul(v),earth.mul(grain.add(.48)),mud.mul(.84)),stone.mul(vec3(.93,.83,.71)),cliff)
  const damp=mix(bank.mul(cloudLight),hillside,far)
  const water=wet.max(pooling.mul(smoothstep(.986,.999,abs(normalWorld.y)))).mul(smoothstep(130,265,positionWorld.xz.sub(viewer.xz).length()).oneMinus())
- m.colorNode=mix(damp,mix(rice,vec3(.19,.33,.73),wet).mul(v),field).mul(float(1).sub(water.mul(.55)))
+ m.colorNode=mix(damp,rice.mul(cloudLight),field).mul(float(1).sub(water.mul(.55)))
  const detail=far.oneMinus().mul(field.oneMinus())
  m.aoNode=mix(float(1),arm.r,detail)
- m.normalNode=normalMap(reliefMap,vec2(.28).add(hard.mul(.36)).mul(far.oneMinus()).mul(water.oneMinus()))
+ // Sloped earthen ridges beside the channels, expressed in the soil's
+ // tangent frame. Keep the flooded strip smooth for sky reflections.
+ const ridge=vec2(across,along).clamp(-.5,.5).mul(smoothstep(vec2(.18),vec2(.58),abs(vec2(across,along))).oneMinus())
+ const bankNormal=vec2(ridge.x.sub(ridge.y.mul(skew)),ridge.y.add(ridge.x.mul(skew))).mul(field).mul(resolved)
+ const reliefScale=vec2(.28).add(hard.mul(.36)).mul(far.oneMinus()).mul(water.oneMinus())
+ m.normalNode=normalMap(reliefMap.xyz.add(vec3(bankNormal,0)),reliefScale)
  m.roughnessNode=mix(mix(drySoil,arm.g.sub(moisture.mul(.23)),detail).max(.32),.09,water)
  return m
 }
@@ -226,19 +236,26 @@ function waves(){
   const phase=worldXZ.dot(vec2(x*k,z*k)).sub(time.mul(Math.sqrt(9.81*length)))
   return vec2(x*k,z*k).mul(sin(phase)).mul(amplitude)
  }
- const openSea=smoothstep(.19,.52,positionWorld.y.abs()).oneMinus()
- const swash=train(9,4,.109).add(train(22,-7,.046)).add(train(52,11,.012)).mul(openSea.mul(.64).add(.36))
- const slope=wave.add(swash.mul(wind)).add(rainRipples().mul(.57)).add(d.div(radius.max(.05)).mul(sin(front.mul(10))).mul(wake).mul(.31))
- const crest=smoothstep(.71,.89,swell.mul(.54).add(riffle.mul(.46))).mul(wind).mul(openSea.mul(.74).add(.26))
+ const kind=attribute('color','vec3'),openSea=kind.r,channel=kind.g
+ // OSM canals have signed downstream metre coordinates. The quieter
+ // backwater polygons keep their reflections even at Arabian Sea level.
+ const footprint=fwidth(worldXZ).length()
+ const current=sin(uv().y.mul(3.4).sub(time.mul(1.8)).add(riffle.mul(5))).mul(channel)
+  .mul(smoothstep(.18,.91,footprint).oneMinus())
+ const swash=train(9,4,.109).add(train(22,-7,.046)).add(train(52,11,.012))
+  .mul(smoothstep(.52,2.4,footprint).oneMinus()).mul(openSea.mul(.93).add(.07))
+ const slope=wave.mul(openSea.mul(.62).add(.38)).add(swash.mul(wind)).add(vec2(.014,.009).mul(current))
+  .add(rainRipples().mul(.57)).add(d.div(radius.max(.05)).mul(sin(front.mul(10))).mul(wake).mul(.31))
+ const crest=smoothstep(.71,.89,swell.mul(.54).add(riffle.mul(.46))).mul(wind).mul(openSea)
  const foam=crest.add(wake.mul(riffle.add(.35))).clamp()
  const view=cameraPosition.sub(positionWorld).normalize()
  const grazing=float(1).sub(view.y.abs()).pow(5)
  const tide=smoothstep(.24,.81,basins.mul(.69).add(swell.mul(.31)))
- const tint=mix(vec3(.006,.049,.069),vec3(.027,.173,.139),tide)
+ const tint=mix(vec3(.009,.055,.061),vec3(.057,.158,.102),tide).mul(current.mul(.084).add(1))
  const blue=mix(vec3(.006,.061,.193),vec3(.014,.233,.374),tide)
  const body=mix(tint,blue,openSea).mul(cloudLight)
  sea.colorNode=mix(body,vec3(.76,.96,.94),foam)
- sea.roughnessNode=riffle.mul(.09).add(.11).add(rainfall.mul(.11)).add(foam.mul(.42))
+ sea.roughnessNode=riffle.mul(.077).add(.084).add(openSea.mul(.052)).add(rainfall.mul(.11)).add(foam.mul(.42))
  sea.normalNode=normalView.add(cameraViewMatrix.mul(vec4(slope.x,0,slope.y,0)).xyz).normalize()
  // Match only the actual body at this elevation. Other planes keep sky
  // reflections from the environment. The probe supplies the near-normal
@@ -248,7 +265,10 @@ function waves(){
  const edge=smoothstep(.42,.5,radial.x.max(radial.y)).oneMinus()
  const distortion=cameraViewMatrix.mul(vec4(slope.x,0,slope.y,0)).xz.mul(vec2(.08,.16)).mul(edge)
  mirror.uvNode=screenUV.flipX().add(distortion).clamp(.002,.998)
- sea.emissiveNode=mirror.rgb.mul(vec3(.82,.94,1)).mul(match).mul(grazing.mul(.69).add(.078)).mul(foam.oneMinus())
+ // Blend away the environment probe under the planar reflection to
+ // avoid counting the bright sky twice on low-angle lagoon views.
+ const reflectance=match.mul(grazing.mul(.74).add(.045)).mul(foam.oneMinus()).mul(edge)
+ sea.outputNode=vec4(mix(output.rgb,mirror.rgb.mul(vec3(.81,.96,.98)),reflectance),output.a)
  return {sea,mirror,plane}
 }
 function whitewater(){
@@ -295,6 +315,7 @@ export class Scenery{
  marking=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
  asphalt=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
  private reflection=reflector({bounces:false,samples:0})
+ private roadProjection=uniform(new T.Matrix4())
  private reflected=uniform(0)
  vegetation=new Map<string,T.Group>()
  private windfall=new Windfall()
@@ -423,19 +444,32 @@ export class Scenery{
   const film=moisture.mul(.34).add(standing.mul(.66))
   const aggregate=stained.mul(wear).mul(vec3(.47,.5,.61)).add(vec3(.021,.024,.039)).mul(float(1).sub(film.mul(.59)))
   const pigment=vec3(1,.98,.88).mul(road.r.mul(1.35).add(.56)).mul(float(1).sub(film.mul(.29)))
-  asphalt.colorNode=mix(aggregate,pigment,paint).mul(cloudLight)
+  const cavity=smoothstep(.885,1,basins)
+  const rim=smoothstep(.866,.91,basins).mul(cavity.oneMinus())
+  const chipsAtRim=repairs.mul(vec3(.83,.69,.52)).mul(rim.mul(.78))
+  asphalt.colorNode=mix(aggregate,pigment,paint).mul(cavity.mul(-.81).add(1)).add(chipsAtRim).mul(cloudLight)
   const drops=rainRipples().mul(film).mul(.48)
   const wave=cameraViewMatrix.mul(vec4(drops.x,0,drops.y,0)).xyz
   asphalt.normalNode=normalMap(n,vec2(.49,.49).mul(float(1).sub(film.mul(.96)))).add(wave).normalize()
-  asphalt.aoNode=asphaltArm.r
+  asphalt.aoNode=asphaltArm.r.mul(cavity.mul(-.47).add(1))
   asphalt.roughnessNode=mix(asphaltArm.g.mul(.88).add(.13).sub(track.mul(.057)).sub(paint.mul(.15)),.083,film)
   asphalt.metalnessNode=asphaltArm.b
   const micro=n.xy.sub(.5).mul(float(.064).sub(standing.mul(.054)))
   const eye=cameraPosition.sub(positionWorld).normalize()
   const fresnel=float(1).sub(eye.dot(normalWorld).abs()).pow(5).mul(.69).add(.07)
   const nearby=smoothstep(46,112,positionWorld.xz.sub(viewer.xz).length()).oneMinus()
-  asphalt.emissiveNode=this.reflection.rgb.mul(film.mul(film)).mul(fresnel).mul(nearby).mul(this.reflected)
-  this.reflection.uvNode=screenUV.flipX().add(wave.xz.mul(.11)).add(micro).clamp(.002,.998)
+  // A cached road reflection is an image from an earlier camera. Project
+  // the pavement into that view so the texture tracks the road between
+  // refreshes. Fade newly exposed edges instead of stretching a border.
+  const clip=this.roadProjection.mul(vec4(positionWorld,1))
+  const previous=clip.xy.div(clip.w.max(.001)).mul(-.5).add(.5)
+  const border=previous.sub(.5).abs()
+  const valid=smoothstep(.458,.499,border.x.max(border.y)).oneMinus()
+  asphalt.emissiveNode=this.reflection.rgb.mul(film.mul(film)).mul(fresnel).mul(nearby).mul(this.reflected).mul(valid)
+  this.reflection.uvNode=previous.add(wave.xz.mul(.11)).add(micro).clamp(.002,.998)
+  const oceanKind=new T.Float32BufferAttribute(new Float32Array(this.ocean.geometry.attributes.position.count*3),3)
+  for(let i=0;i<oceanKind.count;i++)oceanKind.setX(i,1)
+  this.ocean.geometry.setAttribute('color',oceanKind)
   this.ocean.rotation.x=-Math.PI/2
   this.ocean.renderOrder=90
   this.scene.add(this.reflection.target,this.water.mirror.target,this.ocean)
@@ -512,9 +546,14 @@ export class Scenery{
   this.lastEye.x=Infinity
  }
  private *mesh(key:string,ox:number,oz:number,work:Generator<void,Chunk>,band?:typeof bands[number]){
-  const chunk=this.archive.take(key)??(yield* work)
+  const baked=this.archive.take(key)
+  const missingStreets=!baked&&band?.step===4&&!this.atlas.streetsReady(ox,oz,band.size)
+  const chunk=baked??(yield* work)
   const group=new T.Group()
-  if(band)group.userData.band=band
+  if(band){
+   group.userData.band=band
+   group.userData.missingStreets=missingStreets
+  }
   else{
    group.userData.barriers=new Barriers(chunk.barriers)
    group.userData.walls=[]
@@ -543,10 +582,11 @@ export class Scenery{
   this.position(group,ox,oz)
   return group
  }
- blocked=(x:number,z:number,r:number,y?:number)=>{
+ crossingBank=(x:number,z:number,r:number,y?:number)=>this.blocked(x,z,r,y,true)
+ blocked=(x:number,z:number,r:number,y?:number,crossing=false)=>{
   if(this.roadblock.blocked(x,z,r,y))return true
   if(this.atlas.blocked(x,z,true)||this.atlas.blocked(x-r,z,true)||this.atlas.blocked(x+r,z,true)||this.atlas.blocked(x,z-r,true)||this.atlas.blocked(x,z+r,true))return true
-  for(const group of this.tiles.values())if(group.userData.barriers.hits(x,z,r,y))return true
+  for(const group of this.tiles.values())if(group.userData.barriers.hits(x,z,r,y,crossing))return true
   for(const group of this.vegetation.values()){
    if(Math.abs(x-group.userData.x-64)>67||Math.abs(z-group.userData.z-64)>67)continue
    if(group.userData.barriers.hits(x,z,r,y)||group.userData.fixtures?.hits(x,z,r,y))return true
@@ -617,13 +657,17 @@ export class Scenery{
   // A reflector renders the whole world again. Reuse its last texture on
   // intervening frames, but invalidate on a turn, plane change or travel.
   const active=this.reflected.value>0?this.reflection:this.water.mirror
-  const reuse=adaptive&&mirror&&active===this.lastMirror&&active.reflector.hasOutput&&time-this.mirrorTime<(pressured?1/15:1/24)&&
-   this.mirrorEye.distanceToSquared(camera.position)<(pressured?2:1.45)**2&&
-   Math.abs(this.mirrorRotation.dot(camera.quaternion))>(pressured?.99992:.99998)&&
+  const road=active===this.reflection
+  const interval=road?(pressured?1/11:1/30):(pressured?1/15:1/24)
+  const travel=road?(pressured?2.4:.88):(pressured?.65:.37)
+  const reuse=adaptive&&mirror&&active===this.lastMirror&&active.reflector.hasOutput&&time-this.mirrorTime<interval&&
+   this.mirrorEye.distanceToSquared(camera.position)<travel*travel&&
+   Math.abs(this.mirrorRotation.dot(camera.quaternion))>(road?.99984:pressured?.999986:.999996)&&
    this.lastMirrorNormal.dot(n)>.99996&&Math.abs(height-this.lastPlane)<.18
   this.refreshMirror=mirror&&!reuse?active:undefined
   this.lastMirror=mirror?active:undefined
   if(!reuse){
+   if(mirror&&road)this.roadProjection.value.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
    this.mirrorTime=time;this.mirrorEye.copy(camera.position);this.mirrorRotation.copy(camera.quaternion)
   }
   if(this.lastEye.distanceToSquared(camera.position)<(this.walls.active?.12:4)&&
@@ -747,7 +791,11 @@ export class Scenery{
     for(let i=Math.floor((aim.x-range)/size);i<=Math.floor((aim.x+range)/size);i++)
      for(let j=Math.floor((aim.z-range)/size);j<=Math.floor((aim.z+range)/size);j++){
       const ox=i*size,oz=j*size,k=step+'_'+i+'_'+j
-      if(this.chunks.has(k)||tileDistance(aim.x,aim.z,ox,oz,size)>=range)continue
+      if(tileDistance(aim.x,aim.z,ox,oz,size)>=range)continue
+      // Re-cut provisional terrain once a late road arrives. Keep the old
+      // mesh visible until the replacement is ready to submit.
+      const existing=this.chunks.get(k)
+      if(existing&&(!existing.userData.missingStreets||!this.atlas.streetsReady(ox,oz,size)))continue
       if(driving&&this.archive.warming(k)){awaitingArchive=true;continue}
       const score=streamRank(player,lead,ox,oz,size)
       if(score<nearest){nearest=score;bx=ox;bz=oz;key=k}
@@ -767,6 +815,8 @@ export class Scenery{
       g.visible=tileDistance(x,z,g.userData.x,g.userData.z,band.size)<band.radius*.98+12
       if(g.visible)g.userData.clipTerrain(x-g.userData.x,z-g.userData.z)
      }
+     const old=target.get(pending.key)
+     if(old)dispose(old)
      target.set(pending.key,g)
      this[kind]=undefined
      break

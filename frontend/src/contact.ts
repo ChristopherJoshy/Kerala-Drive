@@ -1,5 +1,5 @@
 import {pedestrianContact} from './pedestrianContact.ts'
-import {vehicleScale} from './vehicleCatalog.ts'
+import {vehicleScale,regional} from './vehicleCatalog.ts'
 import {clamp, type Point} from './map.ts'
 
 export type Pose=Point&{a:number,y?:number}
@@ -8,8 +8,9 @@ type Car=Pose&{id:string}
 export type TrafficBody=Car&{velocity:number,slideX?:number,slideZ?:number}
 const bin=(v:number)=>Math.floor(v/12)
 
-const halfLength=(id:string)=>vehicleScale*(id==='bus'?5.9:id==='truck'?2.45:id==='auto'?1.47:id==='coast'||id==='coconut'?2.55:2.1)
-const halfWidth=(id:string)=>vehicleScale*(id==='bus'?1.29:id==='auto'?.67:1)
+const dimensions=new Map<string,(typeof regional)[number]>(regional.map(v=>[v.id,v]))
+const halfLength=(id:string)=>vehicleScale*(id==='bus'?5.9:id==='truck'?2.45:id==='auto'?1.47:id==='coast'||id==='coconut'?2.55:(dimensions.get(id)?.length??4.2)*.5)
+const halfWidth=(id:string)=>vehicleScale*(id==='bus'?1.29:id==='auto'?.67:(dimensions.get(id)?.width??2)*.5)
 // A passing bus can catch a player stepping out at the last moment.
 // Sweep the displacement in small steps so a hit cannot cross a guard rail.
 export function walkingImpact(p:Pose&{y:number},c:TrafficBody,dt:number,blocked:(x:number,z:number,r:number,y:number)=>boolean){
@@ -105,11 +106,12 @@ export class Barriers {
    }
   return e
  }
- hits(x:number,z:number,r:number,y?:number){
+ hits(x:number,z:number,r:number,y?:number,crossing=false){
   const bucket=this.bins.get(bin(x)*100000+bin(z))
   if(!bucket)return false
   for(const b of bucket){
-   if(b.broken)continue
+   // 4096 is the reserved ceiling of the encoded rail segments.
+   if(b.broken||crossing&&b.ceiling===4096)continue
    const t=clamp(((x-b.x)*b.dx+(z-b.z)*b.dz)*b.inverse,0,1)
    if(y!==undefined&&y>=b.ceiling)continue
    if(y!==undefined&&b.y!==undefined&&Math.abs(y-(b.y+(b.endY!-b.y)*t))>2.5)continue
@@ -128,6 +130,7 @@ function footprint(mode:string){
  return {width,steps,reach,interval:steps?reach/steps:0}
 }
 const carShape=footprint('car'),busShape=footprint('bus'),walkShape=footprint('walk')
+const regionalShapes=new Map<string,typeof carShape>(regional.map(v=>[v.id,footprint(v.id)]))
 const camperShape=footprint('coconut'),truckShape=footprint('truck'),autoShape=footprint('auto')
 export const breakKmh={sign:15,palm:25,barricade:30,lamp:40,tree:45}
 export type MovingCar=Pose&{y:number,speed:number,side:number,mode?:string}
@@ -157,7 +160,7 @@ export function contactShape(mode?:string){
   case 'coconut':case 'coast':return camperShape
   case 'truck':return truckShape
   case 'auto':return autoShape
-  default:return carShape
+  default:return mode&&regionalShapes.get(mode)||carShape
  }
 }
 

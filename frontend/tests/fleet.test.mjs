@@ -88,7 +88,7 @@ function inspectSurfaces(vehicle){
  return triangles
 }
 
-test('sixteen player cars have unique footprints, fitted cabins and mapped PBR surfaces',()=>{
+test('player cars have unique footprints, fitted cabins and mapped PBR surfaces',()=>{
  const footprints=new Set()
  assert.deepEqual(['gt','time','coast'].map(id=>selectedCar(id).id),['sundown','neelam','coconut'])
  for(const entry of playerCars){
@@ -116,13 +116,13 @@ test('sixteen player cars have unique footprints, fitted cabins and mapped PBR s
   assert.ok(box.max.y<height*1.16,entry.id)
   assert.ok(inspectSurfaces(near)>inspectSurfaces(far),entry.id)
  }
- assert.equal(footprints.size,16)
+ assert.equal(footprints.size,26)
 })
 
 test('new unlocks append to the multiplayer model table without moving existing indices',()=>{
  const expected=['gt','time','coast','walk','bus','taxi','van','suv','sedan','truck',
   'sundown','lagoon','kaveri','monsoon','scarlet','pepper','coconut','backwater','neelam','firefly',
-  'thumba','ponmudi','periyar','anila','kadal','nilgiri']
+  'thumba','ponmudi','periyar','anila','kadal','nilgiri','mini','banyan','mango','swiftlet','malabar','vembanad','kovalam','mala','pulse','pearl']
  for(const [i,id] of expected.entries()){
   for(const [version,stride] of [[1,28],[2,30]]){
    const packet=new ArrayBuffer(8+stride),view=new DataView(packet)

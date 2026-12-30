@@ -1,0 +1,11 @@
+{
+ "horn":[["വഴി വിടണേ!","Give them some room!"],["പതുക്കെ പോണേ!","Slow down a bit!"]],
+ "rain":[["മഴ കനക്കുന്നുണ്ട്.","The rain’s picking up."],["റോഡിൽ വെള്ളമുണ്ട്. സൂക്ഷിക്കണേ.","Water on the road. Take care."]],
+ "shore":[["കടലിന്റെ ശബ്ദം കേട്ടോ?","Hear those waves?"],["നല്ല കാറ്റുണ്ടല്ലോ!","Quite a sea breeze!"]],
+ "hill":[["മുകളിലൊക്കെ കോടയുണ്ട്.","There’s mist up the hill."],["വളവിൽ സൂക്ഷിക്കണേ.","Careful on the bends."]],
+ "town":[["ബസ് വന്നോ?","Has the bus come yet?"],["ഒരു ചായ കുടിച്ചാലോ?","How about some tea?"]],
+ "walk":[["എങ്ങോട്ടാ?","Where are you off to?"],["സുഖമാണോ?","How’s it going?"]],
+ "drive":[["യാത്ര എങ്ങനെയുണ്ട്?","How’s the drive?"],["നല്ല വണ്ടിയാണല്ലോ!","Nice car!"]],
+ "warning":[["നോക്കി ഓടിക്കണം!","Watch where you’re driving!"],["എന്റെ വണ്ടി തട്ടി!","You hit my car!"]],
+ "chase":[["വണ്ടി നിർത്തൂ!","Stop the car!"],["നിർത്തൂ! എങ്ങോട്ടാ പോകുന്നത്?","Stop! Where are you going?"]]
+}

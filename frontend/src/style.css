@@ -13,6 +13,12 @@ body{margin:0;overflow:hidden;touch-action:none;overscroll-behavior:none}
 #fps{position:absolute;bottom:var(--edge);left:var(--edge);font:800 11px Manrope;opacity:.88;letter-spacing:.6px;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #0c182a}
 button,select,input{font:inherit;color:inherit;border:none}button,select{pointer-events:auto;cursor:pointer;border-radius:10px;background:#10202aad;backdrop-filter:blur(12px);border:1px solid #ffffff2a;transition:background .16s}
 #hud button{backdrop-filter:none}
+#carryActions{position:absolute;bottom:clamp(92px,18vh,150px);left:50%;transform:translateX(-50%);width:max-content;max-width:68vw;display:flex;gap:6px;justify-content:center}
+#carryActions button{font-size:13px;line-height:1.25;font-weight:800;min-height:44px;border-radius:18px;padding:8px 14px;background:#10263cef;border:1px solid #ffffff7a;box-shadow:0 3px 8px #05111d42}
+#carryActions button:first-child{background:#4de3c9;color:#05252d;border-color:#94ffed}
+#carryActions button:is(:hover,:active){background:var(--gold);color:#102235}
+@media(max-width:900px){#carryActions{bottom:28vh;max-width:57vw}#carryActions button{font-size:12px;padding:6px 9px}}
+@media(orientation:portrait){#carryActions{bottom:36vh;max-width:92vw}}
 button:hover,button.on,button:active,button[aria-pressed=true]{background:var(--gold);color:#152329;text-shadow:none}
 button:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 .brand{display:flex;align-items:center;line-height:1;font:italic 700 clamp(26px,2.4vw,42px)/.95 'Barlow Condensed';letter-spacing:-.6px}
@@ -68,6 +74,9 @@ kbd{display:inline-block;font:800 11px Manrope;border:1px solid #fff7;border-rad
 .loadmark span{display:block;color:var(--gold);margin-left:.28em}
 .loadstatus{bottom:max(env(safe-area-inset-bottom),7dvh);width:min(480px,88vw);font-size:clamp(11px,1.55vw,14px);font-weight:800;text-shadow:0 1px 6px #000}
 .loadstatus>div{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+#loading.failed :is(#transfer,#meter){display:none}
+#loading.failed #progress{overflow-wrap:anywhere;line-height:1.7}
+#loading.failed button{margin:5px 0 0 6px;padding:9px 16px;background:var(--gold);color:#172338;font-weight:800}
 #transfer,#stream{white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
 #meter{display:block;width:100%;height:5px;margin-top:13px;appearance:none;background:#fff4;accent-color:var(--gold);border:0}
 #meter::-webkit-progress-bar{background:transparent}

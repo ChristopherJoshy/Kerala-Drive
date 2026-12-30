@@ -1,4 +1,4 @@
-import {selectedCar,type PlayerCarId} from './vehicleCatalog.ts'
+import {selectedCar,regional,type PlayerCarId} from './vehicleCatalog.ts'
 import type {TyrePatch} from './surface.ts'
 
 export const step=1/120
@@ -11,7 +11,7 @@ const gravity=9.81
 // Relative game tuning. Steering is rack response and lock, not a yaw assist.
 // The two grip columns scale both axles, including the ABS slip threshold force.
 type Tune={steering:number,road:number,loose:number,roll:number}
-const tunes:Record<PlayerCarId|'bus',Tune>={
+const tunes:Record<Exclude<PlayerCarId,(typeof regional)[number]['id']>|'bus',Tune>={
  sundown: {steering:1.06,road:1.06,loose:1.14,roll:.94},
  lagoon:  {steering:1.12,road:1.08,loose:1,   roll:.85},
  kaveri:  {steering:1.01,road:1.08,loose:1,   roll:.90},
@@ -30,6 +30,9 @@ const tunes:Record<PlayerCarId|'bus',Tune>={
  nilgiri: {steering:1.12,road:1.16,loose:.94, roll:.58},
  bus:     {steering:.94, road:.96, loose:.98, roll:1.32},
 }
+const regionalTunes=new Map(regional.map(v=>[v.id,{
+ steering:2.61/v.base,road:1.09-.1*(v.height-1.4),loose:v.body==='trail'?1.24:1.04,roll:v.height/v.width*1.07
+}]))
 function tyreForce(angle:number,stiffness:number){
  const slip=Math.abs(angle)
  return Math.tanh(stiffness*angle)*(1-.28*ease(.14,.58,slip))
@@ -88,6 +91,11 @@ export class Driver {
  get absActive(){return this.absTime>0}
  get brakeSlip(){return (this.frontBrake.slip+this.rearBrake.slip)*.5}
  damage=0
+ swimming=false
+ private pitPeak=[0,0,0,0]
+ roadHit=0
+ hitSide=0
+ hitRear=false
  private shiftTime=0
  private reverseDelay=0
  private previousGear=1
@@ -101,7 +109,24 @@ export class Driver {
   this.roadOffset=this.roadPitch=this.roadRoll=0
   this.supportSpeed=this.verticalSpeed=this.pitchSpeed=this.rollSpeed=this.frontSlip=this.rearSlip=0
   this.wheelTravel.fill(0);this.normalLoad=1;this.grounded=true
-  this.damage=0
+  this.pitPeak.fill(0);this.roadHit=0
+  this.swimming=false
+ }
+ // Walking uses the same vertical state as the suspension, but steps and
+ // shore transitions follow the ground directly. Only unsupported drops
+ // accumulate enough vertical speed to trigger a hard landing.
+ walkFloor(floor:number,shore=false){
+  if(this.swimming||shore||(this.grounded&&floor>=this.y-.42)){
+   this.y=floor;this.grounded=true;this.verticalSpeed=0
+   return 0
+  }
+  this.grounded=false
+  this.verticalSpeed=Math.max(-53,this.verticalSpeed-9.81*step)
+  this.y+=this.verticalSpeed*step
+  if(this.y>floor)return 0
+  const impact=-this.verticalSpeed
+  this.verticalSpeed=0;this.grounded=true;this.y=floor
+  return impact
  }
  submerge(){
   // Integrate linear + quadratic water resistance with no tyre forces.
@@ -156,17 +181,37 @@ export class Driver {
   for(let i=0;i<4;i++){
    const height=body+(i<2?front:-rear)*p+(i%2?halfTrack:-halfTrack)*r
    this.wheelTravel[i]=damp(this.wheelTravel[i],limited((wheels[i]+rise-height)/up,.21),48)
+   // The drop is already in the wheel height. The sharp lip compresses
+   // the tyre on the way out, transmitting an impulse at this corner.
+   // Latch until clear so a rough floor cannot retrigger while parked.
+   const depth=contact.pits?.[i]??0,peak=this.pitPeak[i]
+   if(peak>.006&&depth<peak*.62&&this.grounded){
+    const energy=Math.min(1,Math.max(0,(Math.abs(this.speed)-.65)/14))*peak/.056
+    const kick=energy*(heavy?.57:1)
+    const side=i%2?1:-1
+    this.verticalSpeed+=.37*kick
+    this.pitchSpeed+=(i<2?.16:-.16)*kick
+    this.rollSpeed+=side*.31*kick
+    if(energy>this.roadHit){
+     this.roadHit=energy;this.hitSide=side;this.hitRear=i>=2
+    }
+    this.pitPeak[i]=depth>0?-1:0
+   }else this.pitPeak[i]=depth<=0?0:peak<0?-1:Math.max(peak,depth)
   }
  }
  move(input:Controls,grip:number,grade:number,offroad:boolean,surfaceDrag=0,pool=0,draft=0,bank=0,bump=0,contact?:TyrePatch,loose=offroad){
+  this.roadHit=0
   const walk=this.mode==='walk',van=this.mode==='coast'||this.mode==='coconut'||this.mode==='bus',v=this.speed,s=Math.abs(v)
   const oldA=this.a,oldSide=this.side
   if(walk){
-   this.a+=input.turn*step*2.4
-   this.speed=damp(v,(input.gas-input.brake)*(input.boost?6.8:3.2),14)
-   this.spin=(this.spin+this.speed*step*4.85)%(2*Math.PI)
-   this.side=this.yaw=this.roll=this.pitch=0
-   this.grounded=true;this.normalLoad=1
+   const pace=this.swimming?(input.boost?2.85:1.82):(input.boost?6.8:3.2)
+   const forward=input.gas-input.brake,stride=pace/Math.max(1,Math.hypot(forward,input.turn)),rate=this.swimming?4.8:14
+   this.speed=damp(v,forward*stride,rate)
+   this.side=damp(this.side,input.turn*stride,rate)
+   const travel=Math.hypot(this.speed,this.side)
+   this.spin=(this.spin+(this.speed<0?-1:1)*travel*step*(4.35-1.94*Math.min(1,travel/6.8)))%(2*Math.PI)
+   this.yaw=this.roll=this.pitch=0
+   this.normalLoad=1
   }else{
    if(contact)this.ride(contact,van)
    // A held pedal must first arrest forward motion. Releasing and pressing
@@ -179,7 +224,7 @@ export class Driver {
    const brake=reverse?0:Math.max(input.brake,v<0?input.gas:0)
    const throttle=reverse?-input.brake:brake||input.slide?0:input.gas
    const spec=selectedCar(this.mode)
-   const tune=tunes[this.mode==='bus'?'bus':spec?.id??'sundown']
+   const tune=spec&&'base' in spec?regionalTunes.get(spec.id)!:tunes[this.mode==='bus'?'bus':spec?.id??'sundown']
    const top=this.mode==='bus'?25:spec&&this.mode===spec.id?spec.topSpeed/3.6:van?38:this.mode==='time'?54:82
    const range=[0,.23,.36,.51,.67,.84,1.04]
    if(electric)this.gear=1
@@ -197,7 +242,7 @@ export class Driver {
    const torque=electric?11.1*Math.min(1,26/Math.max(1,s)):
     (van?5.6:9.95)*(1-.15*(pct-.52)**2)*(1+this.boost*(.32-.002*(this.intake-28)))/(1+.245*(this.gear-1))
    const clutch=electric?1:1-this.shiftTime*4.6
-   const drive=reverse?(s>10?0:-4*input.brake):pct>1?0:throttle*torque*clutch*(input.boost?1.15:1)
+   const drive=(reverse?(s>10?0:-4*input.brake):pct>1?0:throttle*torque*clutch*(input.boost?1.15:1))*(1-.37*this.damage)
    // Regen supplies the first part of pedal braking and fades near rest.
    const demand=brake*(1.36-.36*brake)*15.5
    this.regen=electric&&v>0?Math.min(1,v*.42)*Math.max(1.95*(1-throttle),Math.min(3.4,demand)):0
@@ -240,11 +285,11 @@ export class Driver {
    const longitudinal=limited(drive,grip*loadScale*gravity*(1-.42*steeringLoad))
    const acc=longitudinal-gravity*grade/Math.hypot(1,grade)*onGround
    const drag=(rolling+braking)*step
-   const next=v+acc*step
+   const next=v*(1-.004*this.roadHit)+acc*step
    this.speed=Math.sign(next)*Math.max(0,Math.abs(next)-drag)
    if(s<.25&&!throttle)this.speed=0
    this.weight=damp(this.weight,(this.speed-v)/step,7)
-   const steerLimit=Math.min(.74,.71*tune.steering/(1+.009*s+.00325*s*s))
+   const steerLimit=Math.min(.74,.71*tune.steering/(1+.009*s+.00325*s*s))*(1-.16*this.damage)
    const turn=input.turn*(1.04-.04*Math.abs(input.turn))
    const requested=turn*steerLimit
    const returning=requested*this.steer<0||Math.abs(requested)<Math.abs(this.steer)

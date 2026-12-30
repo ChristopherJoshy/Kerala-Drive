@@ -41,15 +41,18 @@ del nodes
 ab=np.array(list(edges),dtype=np.int32)
 limits=np.fromiter(edges.values(),dtype=float)
 del edges
-raw=np.fromfile(data/'elevation.bin',dtype='<i2')
+raw=np.fromfile(data/'relief.bin',dtype='<i2')
 left,top,w,h=map(int,raw[:4])
+scale=256*4096  # zoom 12, as exported by relief.py
+assert left>=2048 and top<2048
 dem=raw[4:].reshape(h,w).cumsum(axis=1,dtype=np.int32)
 def heights(pts):
     x,z=pts.T/10
     lat=np.deg2rad(10-z/110610)
     lon=76+x/(111330*np.cos(lat))
-    a=(lon+180)*524288/360-left*256-.5
-    b=(1-np.arcsinh(np.tan(lat))/np.pi)*262144-top*256-.5
+    a=(lon+180)*scale/360-left*256-.5
+    b=(1-np.arcsinh(np.tan(lat))/np.pi)*(scale/2)-top*256-.5
+    assert a.min()>=0 and a.max()<w-1 and b.min()>=0 and b.max()<h-1
     i=np.floor(a).astype(int).clip(0,w-2)
     j=np.floor(b).astype(int).clip(0,h-2)
     u,v=a-i,b-j

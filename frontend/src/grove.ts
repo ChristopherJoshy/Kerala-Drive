@@ -3,7 +3,7 @@ import {roughSky} from './lighting.ts'
 import {Barriers} from './contact.ts'
 import * as T from 'three/webgpu'
 import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
-import {paddy} from './terrain.ts'
+import {paddy,riceMaturity,ricePlot} from './terrain.ts'
 import {uniform,sin,mix,normalView,normalViewGeometry,cameraPosition,positionGeometry,positionWorld,modelPosition,positionLocal,texture,texture3D,smoothstep,vec3,float,attribute,interleavedGradientNoise,screenCoordinate} from 'three/tsl'
 import {Atlas,clamp,roadWidth,type Segment} from './map.ts'
 
@@ -453,10 +453,15 @@ function plant(kind:string,detail:boolean,variant:number){
    }
    for(let k=first;k<xyz.length;k+=3)rounded.push(k,v.x*.53,.8,v.z*.53)
    if(rice&&i%4===0){
-    const stem=tip.clone().addScaledVector(v,.071).addScaledVector(up,.08)
-    const seed=new T.Color(0xe7be54)
+    // A bent panicle with yellow-green spikelets on alternating sides.
+    const stem=tip.clone().addScaledVector(v,.07).addScaledVector(up,.06)
+    const seed=new T.Color(0xdab558)
     tri(tip,stem.clone().sub(side),stem.clone().add(side),seed)
-    tri(stem.clone().sub(side),stem.clone().add(side),stem.clone().addScaledVector(v,.08).addScaledVector(up,-.06),seed)
+    for(let k=0;k<3;k++){
+     const end=stem.clone().addScaledVector(v,.046).addScaledVector(up,-.012-.017*k)
+     tri(stem,end,end.clone().addScaledVector(side,k%2?1.6:-1.6).addScaledVector(up,-.024),seed,1.1-.12*k)
+     stem.copy(end)
+    }
    }
   }
  }else if(kind==='flowers'){
@@ -516,9 +521,8 @@ export function grassSamples(low:boolean){
 }
 
 type PlantSet={matrices:T.Matrix4[],tints:T.Color[],roots:number[]}
-function plantBatch(geo:T.BufferGeometry,mat:T.Material,set:PlantSet,outer:number,inner=0,capacity=set.matrices.length){
- const mesh=new T.InstancedMesh(geo,mat,capacity)
- mesh.count=set.matrices.length
+function plantBatch(geo:T.BufferGeometry,mat:T.Material,set:PlantSet,outer:number,inner=0){
+ const mesh=new T.InstancedMesh(geo,mat,set.matrices.length)
  mesh.renderOrder=12
  set.matrices.forEach((m,i)=>{mesh.setMatrixAt(i,m);mesh.setColorAt(i,set.tints[i])})
  if(geo.userData.lowPlant)mesh.layers.set(1)
@@ -728,6 +732,7 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
     const use=atlas.landuse(x,z)
     if(use==='yard'||use==='pitch'||use==='u'||atlas.road(x,z).edge<.69||atlas.water(x,z)||atlas.blocked(x,z))continue
     const y=atlas.surface(x,z)-.21
+    if(gap>1.35&&paddy(use,y))continue
     const bloom=Math.sin(x*.45+Math.sin(z*.8))+Math.sin(z*.32)>.34
     if(bloom&&n<.72)add('flowers',x,z,y,.83+n*.68,theta)
     if(gap>1.7&&n<.38)add(n<.15?'ginger':'vergeBush',x,z,y-.11,.69+n*.97,theta)
@@ -747,10 +752,13 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
   for(let i=0;i<(low?540:1640);i++){
    if(i%96===95)yield
    const x=ox+128*r(),z=oz+128*r(),edge=atlas.road(x,z).edge
-   if(edge<1.05||edge>8&&i%2!==0||atlas.water(x,z)||atlas.blocked(x,z)||['u','e','yard','pitch'].includes(atlas.landuse(x,z)))continue
+   if(edge<1.05||edge>8&&i%2!==0||atlas.water(x,z)||atlas.blocked(x,z))continue
+   const use=atlas.landuse(x,z)
+   if(['u','e','yard','pitch'].includes(use))continue
    const y=atlas.surface(x,z)
+   if(paddy(use,y))continue
    if(edge<5&&r()<.22)add('flowers',x,z,y-.2,.87+r()*.51,r()*tau)
-   if(edge>2.2&&edge<16&&i%7===0&&atlas.landuse(x,z)!=='t')add('ginger',x,z,y-.21,.71+r()*.56,r()*tau)
+   if(edge>2.2&&edge<16&&i%7===0&&use!=='t')add('ginger',x,z,y-.21,.71+r()*.56,r()*tau)
    for(let k=0;k<(low?1:2);k++)add('grass',x+r()*.7,z+r()*.6,y-.23,.6+r()*.85,r()*tau)
   }
  }
@@ -929,6 +937,27 @@ export function* woods(atlas:Atlas,ox:number,oz:number,low:boolean){
   }
  }
  if(indices.length){
+  // Break up the upland skyline with irregular crowns growing out of the
+  // continuous canopy. Share its texture, fade, index buffer and draw call.
+  // The same 32 m lattice survives a quality change.
+  for(let i=0;i<16;i++)for(let j=0;j<16;j++){
+   const x=ox+i*32,z=oz+j*32,r=variation(x+7,z+13)
+   if(r<(low?.66:.33))continue
+   const px=(i+r)*32,pz=(j+variation(z+9,x))*32
+   const k=Math.round(px/spacing)*(n+1)+Math.round(pz/spacing)
+   if(!cover[k]||points[3*k+1]<26)continue
+   const y=points[3*k+1],width=4+r*4,tall=3.2+variation(x,z)*5.1
+   const tip=cover.length
+   for(let v=-1;v<6;v++){
+    const angle=r*tau+v*tau/6,top=v<0
+    const radius=top?0:width*(.86+.29*variation(x+v,z))
+    points.push(px+radius*Math.cos(angle),y+(top?tall:-2.8),pz+radius*Math.sin(angle))
+    const light=top?1.26:.71
+    colors.push(colors[k*3]*light,colors[k*3+1]*light,colors[k*3+2]*light)
+    cover.push(1)
+    if(!top)indices.push(tip,tip+1+(v+1)%6,tip+1+v)
+   }
+  }
   const geo=new T.BufferGeometry()
   geo.setAttribute('position',new T.Float32BufferAttribute(points,3))
   geo.setAttribute('color',new T.Float32BufferAttribute(colors,3))
@@ -946,33 +975,60 @@ export function* woods(atlas:Atlas,ox:number,oz:number,low:boolean){
  return group
 }
 
+// Invert the field coordinates used in the soil shader. Own each hill of
+// rice at its final position, including the slight stagger along the row.
+function riceHills(atlas:Atlas,ox:number,oz:number,low:boolean,set:PlantSet,transform:T.Object3D){
+ const {width,length,row,stride,skew}=ricePlot
+ const a=ox+oz*skew,b=oz-ox*skew,det=1+skew*skew
+ const angle=-Math.atan(skew)
+ for(let i=Math.floor(a/row);i<Math.ceil((a+16*(1+skew))/row);i++){
+  const u=(i+.5)*row
+  if(Math.abs(u-width*(Math.floor(u/width)+.5))<1.35)continue
+  for(let j=Math.floor((b-16*skew)/stride);j<Math.ceil((b+16)/stride);j++){
+   if(low&&(i+j)%2!==0)continue
+   const v=(j+.38+.24*variation(i,j))*stride
+   if(Math.abs(v-length*(Math.floor(v/length)+.5))<1.35)continue
+   const x=(u-skew*v)/det,z=(v+skew*u)/det
+   if(x<ox||x>=ox+16||z<oz||z>=oz+16)continue
+   const use=atlas.landuse(x,z)
+   if(use!=='i'&&use!=='a'||atlas.road(x,z).edge<2||atlas.blocked(x,z)||atlas.water(x,z))continue
+   const h=atlas.surface(x,z,-Infinity)
+   if(!paddy(use,h))continue
+   const maturity=riceMaturity(u,v),size=variation(j,i+11),gold=maturity**3
+   transform.position.set(x-ox,h-.36,z-oz)
+   transform.rotation.set(0,angle+(size-.5)*.8,0)
+   transform.scale.set(.95,1.15+.25*maturity+.21*size,1.54)
+   transform.updateMatrix()
+   set.matrices.push(transform.matrix.clone())
+   const light=.86+.35*variation(i+19,j)
+   set.tints.push(new T.Color(light*(.93+.71*gold),light*(1.16-.33*gold),light*.62))
+  }
+ }
+}
+
 // Clump geometry is shared. Only the 16 m squares near the driver carry
 // individual blades, so the cost stays bounded for long drives.
 export function meadow(atlas:Atlas,ox:number,oz:number,low:boolean){
  const g=new T.Group(),r=random(ox*53+oz*385+47),transform=new T.Object3D()
  const n=low?98:250
  const sets:PlantSet[]=[{matrices:[],tints:[],roots:[]},{matrices:[],tints:[],roots:[]}]
+ let rice=false
  for(let i=0;i<n;i++){
   const x=ox+r()*16,z=oz+r()*16
   const use=atlas.landuse(x,z)
+  if(use==='i'||use==='a'&&paddy(use,atlas.surface(x,z,-Infinity))){rice=true;continue}
   if(use==='yard'||use==='pitch'||use==='e'||use==='u'||use==='t'||use==='wetland'||atlas.road(x,z).edge<1.25||atlas.blocked(x,z)||atlas.water(x,z))continue
-  const h=atlas.surface(x,z),rice=paddy(use,h)
-  const height=rice?1.4+.25*r():.63+.18*Math.sin(x*.58+z*.35)+r()*.37
-  if(rice){
-   const u=x+z*.24,v=z-x*.24
-   if(Math.abs(u-43*(Math.floor(u/43)+.5))<1.2||Math.abs(v-68*(Math.floor(v/68)+.5))<1.2)continue
-   const row=Math.round(u*1.91)/1.91
-   transform.position.set(row-z*.24-ox,h-.33,z-oz)
-  }else transform.position.set(x-ox,h-.22,z-oz)
-  transform.rotation.set(0,r()*tau,0);transform.scale.set(rice?.6:1.25,height,rice?1:1.25);transform.updateMatrix()
-  const set=sets[rice?1:0]
-  set.matrices.push(transform.matrix.clone())
+  const height=.63+.18*Math.sin(x*.58+z*.35)+r()*.37
+  transform.position.set(x-ox,atlas.surface(x,z)-.22,z-oz)
+  transform.rotation.set(0,r()*tau,0);transform.scale.set(1.25,height,1.25);transform.updateMatrix()
+  sets[0].matrices.push(transform.matrix.clone())
   const light=.72+r()*.51
-  set.tints.push(new T.Color(light*(rice?1.51:.93),light*(rice?1.66:1.05),light*.87))
+  sets[0].tints.push(new T.Color(light*.93,light*1.05,light*.87))
  }
+ if(rice)riceHills(atlas,ox,oz,low,sets[1],transform)
  for(const [i,set] of sets.entries())if(set.matrices.length){
   // Include the entire vertex fade plus clump width and camera travel.
-  const mesh=plantBatch(plant(i?'rice':'grass',false,0),low?shortBlades:blades,set,(low?26:39)+4,0,n)
+  const mesh=plantBatch(plant(i?'rice':'grass',false,0),low?shortBlades:blades,set,(low?26:39)+4)
   mesh.receiveShadow=true
   g.add(mesh)
  }

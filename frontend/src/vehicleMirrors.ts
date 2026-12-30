@@ -31,6 +31,8 @@ function bezel(kind:Kind,w:number,h:number,depth:number,tint:T.ColorRepresentati
   const outward:Vec=[points[n+i][0]+points[n+j][0],points[n+i][1]+points[n+j][1],0]
   assembly.panel(central?'rubber':'paint',tint,[points[i],points[j],points[n+j],points[n+i]],outward)
   assembly.panel('rubber',0x232630,[points[n+i],points[n+j],points[n*2+j],points[n*2+i]],outward)
+  const lip=(i:number):Vec=>[silhouette[i][0]*w*.896,silhouette[i][1]*h*.85,0]
+  assembly.panel('rubber',0x232630,[points[2*n+i],points[2*n+j],lip(j),lip(i)],[0,0,1])
  }
  assembly.panel(central?'rubber':'paint',tint,points.slice(0,n),[0,0,-1])
  assembly.mount(unit,false)
@@ -54,7 +56,8 @@ function bezel(kind:Kind,w:number,h:number,depth:number,tint:T.ColorRepresentati
 
 export function placeMirror(where:T.Group,kind:Kind,position:Vec,w:number,h:number,depth:number,tint:T.ColorRepresentation,
  yaw=0,pitch=0){
- const mirror=bezel(kind,w,h,depth,tint)
+ // Double glass and housing in-plane together. Keep the mounting depth and UV crop.
+ const mirror=bezel(kind,w*2,h*2,depth,tint)
  mirror.position.set(...position);mirror.rotation.set(pitch,yaw,0,'YXZ')
  where.add(mirror)
 }

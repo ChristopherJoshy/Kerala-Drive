@@ -88,10 +88,10 @@ function sleeve(to:T.Group,side:number,skin:T.ColorRepresentation,color:T.ColorR
  return group
 }
 
-export function cockpitHands(where:T.Group,p:Vec,eye:Vec,s:Shape,variant:number){
+export function cockpitHands(where:T.Group,p:Vec,eye:Vec,s:Shape,variant:number,radio:T.Vector3){
  const group=new T.Group()
  group.name='cockpit_hands';group.visible=false
- group.userData={pivot:p,eye,radius:wheelRadius(s)}
+ group.userData={pivot:p,eye,radius:wheelRadius(s),radio:radio.toArray(),tuning:0}
  const skin=skinTones[variant%skinTones.length]
  const color=s.style==='rally'?0x653f47:s.style==='prototype'?0x474763:electricBody(s.style)?0x355e68:0x566680
  for(const side of [-1,1]){appendHand(group,side,skin);sleeve(group,side,skin,color)}
@@ -108,15 +108,22 @@ export function poseHands(group:T.Object3D,steer:number,shift?:ShiftGrip){
   // Once the driver goes beyond a quarter turn, the leading hand releases
   // and regrips higher on the rim. Stagger the trailing hand's release.
   const first=side===-Math.sign(turn)
-  const reset=T.MathUtils.clamp((Math.abs(turn)-(first?1.61:2.40))/.83,0,1)
+  const progress=Math.max(0,Math.abs(turn)-(first?1.61:2.40))
+  const cycles=Math.floor(progress/1.56)
+  const reset=T.MathUtils.clamp((progress-cycles*1.56)/.83,0,1)
    *(side===1&&shift?1-shift.blend:1)
-  const signed=turn-Math.sign(turn)*reset*reset*(3-2*reset)*1.56
+  const signed=turn-Math.sign(turn)*(cycles+reset*reset*(3-2*reset))*1.56
   const clear=Math.sin(reset*Math.PI)*.048
   mark.set(...rimPoint(radius,grip-signed))
-  goal.set(mark.x,-.029-clear,mark.z).applyAxisAngle(xAxis,tilt)
+  goal.set(mark.x,.026+clear,mark.z).applyAxisAngle(xAxis,tilt)
   goal.x+=pivot[0];goal.y+=pivot[1];goal.z+=pivot[2]
   hand.quaternion.setFromAxisAngle(axle,signed)
-  if(side<0&&shift){
+  if(side<0&&group.userData.tuning>0&&!shift?.blend){
+   const weight=group.userData.tuning
+   other.fromArray(group.userData.radio);other.z+=.065
+   goal.lerp(other,weight);goal.y+=Math.sin(weight*Math.PI)*.083
+   hand.quaternion.slerp(driveGrip,weight)
+  }else if(side<0&&shift){
    goal.lerp(shift.point,shift.blend)
    goal.y+=Math.sin(shift.blend*Math.PI)*.062
    hand.quaternion.slerp(shift.electric?driveGrip:gearGrip,shift.blend)

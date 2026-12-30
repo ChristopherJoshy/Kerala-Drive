@@ -1,4 +1,6 @@
-import {walkingPerson} from './people'
+import {oneShot,type Gesture} from './gestures'
+import {walkingPerson,walkPace} from './people'
+import type {CarryEvent} from './carry'
 import * as T from 'three/webgpu'
 import {type Scenery} from './scenery'
 import {type Driver} from './drive'
@@ -8,6 +10,7 @@ import {type Peer,MotionTrack,animatedWheels,snapshot} from './snapshot'
 import {worldClock} from './clock'
 import {gameURL} from './gameOrigin'
 import {driverName} from './driverName'
+import type {DistanceBoard} from './leaderboard'
 import {lifeCatalog,loadLifeDirectory,type LifeCommand,type LifePoint,type LifeProfile,type LifeRide,type WantedPlayer} from './life'
 
 export type Pin={id:string,name:string,x:number,z:number}
@@ -31,8 +34,12 @@ export class Network {
  online=0
  listeners=false
  onListeners?:(ids:string[])=>void
+ onLeaderboard?:(board:DistanceBoard)=>void
  life?:LifeProfile
- onLife?:(profile:LifeProfile,message?:string,spawn?:LifePoint,ride?:LifeRide)=>void
+ onLife?:(profile:LifeProfile,message?:string,spawn?:LifePoint,ride?:LifeRide,arrested?:boolean)=>void
+ onPop?:(id:string)=>void
+ onReturn?:(point?:LifePoint)=>void
+ private gestures=new Map<string,{kind:Gesture,at:number}>()
  private objects=new Map<string,{pos:Peer,obj:T.Group,tag:HTMLButtonElement,walker?:ReturnType<typeof walkingPerson>}>()
  private names=new Map<string,string>()
  private talking=new Map<string,number>()
@@ -67,14 +74,31 @@ export class Network {
  private pingAt=-Infinity
  private ping=0
  private self=''
+ get playerID(){return this.self}
+ actor(id:string){return this.objects.get(id)?.obj}
+ hiddenWalkers=new Set<string>()
+ lifting=new Set<string>()
+ onCarry?:(event?:CarryEvent)=>void
  private nextFleet=0
  constructor(private scene:T.Scene,private land:Scenery,private sound:Sound,private notify:(msg:string)=>void,public username:string,private traffic:Traffic,private driver:Driver){}
+ profileConflict=false
+ private guestKey=''
+ resolveProfile(guest:boolean){
+  if(!this.profileConflict)return
+  if(guest)sessionStorage.setItem(this.guestKey,'')
+  else sessionStorage.removeItem(this.guestKey)
+  this.profileConflict=false
+  this.send({type:'exit'})
+  this.ws?.close()
+ }
  connect(){
   const url=new URL(gameURL('/world'),location.origin)
   url.protocol=url.protocol==='https:'?'wss:':'ws:'
   const progressKey='kerala-progress:'+url.origin
-  let profileToken=''
-  try{profileToken=localStorage.getItem(progressKey)??''}catch{}
+  this.guestKey='guest:'+progressKey
+  const guest=sessionStorage.getItem(this.guestKey)
+  let profileToken=guest??''
+  if(guest===null)try{profileToken=localStorage.getItem(progressKey)??''}catch{}
   const ws=this.ws=new WebSocket(url)
   ws.binaryType='arraybuffer'
   ws.onopen=()=>this.send({type:'join',name:this.username,data:'motion-v2',token:sessionStorage.getItem('session')||'',life:true,profileToken})
@@ -88,6 +112,15 @@ export class Network {
     return
    }
    const m=JSON.parse(e.data)
+   if(m.type==='carry'){this.onCarry?.(m);return}
+   if(m.type==='gesture'&&!this.muted.has(m.id)){
+    this.gestures.set(m.id,{kind:m.action==='wave'?'wave':'grab',at:performance.now()})
+    if(m.action==='pop'){
+     this.onPop?.(m.target)
+     if(m.target!==this.self)this.gestures.set(m.target,{kind:'flinch',at:performance.now()})
+    }
+    return
+   }
    if(m.type==='clock'){
     if(m.seq===this.ping)worldClock.sync(m.stamp,this.pingAt,performance.now())
     return
@@ -111,13 +144,17 @@ export class Network {
     if(m.type==='listeners')this.onListeners?.(Object.keys(m.names))
     return
    }
+   if(m.type==='leaderboard'){
+    this.onLeaderboard?.(m)
+    return
+   }
    if(m.type==='map'){
     this.pins=m.players
     if(this.following&&!this.locate(this.following)){this.notify('Driver left the world');this.follow()}
     return
    }
    if(m.type==='life'){
-    this.receiveLife(m.profile,m.message,m.spawn,m.ride)
+    this.receiveLife(m.profile,m.message,m.spawn,m.ride,m.arrested)
     return
    }
    if(m.type==='life-wanted'){
@@ -126,16 +163,23 @@ export class Network {
    }
    if(m.type==='welcome'){
     this.self=m.id
+    this.onReturn?.(m.spawn??m.resume)
     this.pingClock()
     this.admitted=true;this.queued=0;sessionStorage.setItem('session',m.token)
+    if(localStorage.chaos==='on')this.send({type:'carry',action:'chaos',data:'on'})
     this.muted=new Set(Object.keys(m.muted??{}))
     if(m.lifeWorld&&m.profile){
-     if(m.profileToken)try{localStorage.setItem(progressKey,m.profileToken)}catch{}
+     this.profileConflict=false
+     if(m.profileToken)try{
+      if(guest!==null)sessionStorage.setItem(this.guestKey,m.profileToken)
+      else localStorage.setItem(progressKey,m.profileToken)
+     }catch{}
      loadLifeDirectory(m.lifeWorld)
      this.receiveLife(m.profile,undefined,m.spawn)
     }else{
      this.life=undefined
-     if(m.lifeError)this.notify(m.lifeError)
+     this.profileConflict=!!m.lifeError
+     if(m.lifeError)this.notify('Progress open elsewhere · Choose a profile in Jobs')
     }
    }
    if(m.type==='queue')this.queued=m.number
@@ -150,24 +194,35 @@ export class Network {
    if(m.type==='say')this.notify((m.name||this.name(m.id))+' · '+m.data)
   }
   ws.onclose=()=>{
+   this.onCarry?.()
    this.listeners=false;this.traffic.resetNetwork()
    this.admitted=false;this.online=0;this.peers=[];this.pins=[]
    this.names.clear();this.talking.clear()
-   this.motion.clear();this.current.clear();this.riders={}
+   this.gestures.clear();this.motion.clear();this.current.clear();this.riders={}
    setTimeout(()=>this.connect(),1800)
   }
  }
- private receiveLife(profile:Omit<LifeProfile,'catalog'>,message?:string,spawn?:LifePoint,ride?:LifeRide){
+ private receiveLife(profile:Omit<LifeProfile,'catalog'>,message?:string,spawn?:LifePoint,ride?:LifeRide,arrested?:boolean){
   this.life={...profile,catalog:lifeCatalog}
-  this.onLife?.(this.life,message,spawn,ride)
+  this.onLife?.(this.life,message,spawn,ride,arrested)
  }
  private receiveWanted(list:WantedPlayer[]){
   if(!this.life)return
   this.life={...this.life,wantedNearby:list}
   this.onLife?.(this.life)
  }
+ carryAction(action:string,target?:string,extra?:object){
+  if(!this.admitted)return false
+  if(action!=='release'&&(!this.ready||!this.move(this.driver,Math.round(worldClock.now()),this.lastRide)))return false
+  return this.send({type:'carry',action,target,...extra})
+ }
  lifeAction(command:LifeCommand){
-  return !!this.life&&this.admitted&&this.send({type:'life',...command})
+  if(!this.life||!this.admitted)return false
+  // The map pauses publishing, and exiting a car can happen between two
+  // movement samples. Send the current pose immediately before a job action.
+  if(this.ready&&command.action!=='hit-run'&&command.action!=='npc-arrest'&&
+     !this.move(this.driver,Math.round(worldClock.now()),this.lastRide))return false
+  return this.send({type:'life',...command})
  }
  private pingClock(){
   this.pingAt=performance.now()
@@ -175,6 +230,7 @@ export class Network {
  }
  private receivePlayers(peers:Peer[],online:number,stamp:number){
   this.peers=peers;this.online=online
+  for(const [id,m] of this.gestures)if(performance.now()-m.at>1600)this.gestures.delete(id)
   this.current.clear()
   for(const p of peers){
    this.current.set(p.id,p)
@@ -195,13 +251,22 @@ export class Network {
   else this.muted.delete(id)
   this.send({type:muted?'mute':'unmute',data:id})
  }
+ private relocated=false
+ private lastRide?:string
+ resetTravel(){this.relocated=true;this.lastRide=undefined}
+ private move(d:Driver,stamp:number,ride?:string){
+  const sent=this.send({type:'move',ride,stamp,x:d.x,z:d.z,y:d.y,a:d.a,model:d.mode==='auto'?'taxi':d.mode,
+   speed:d.mode==='walk'?Math.hypot(d.speed,d.side)*(d.speed<0?-1:1):d.speed,steer:d.steer,spin:d.spin,pitch:d.pitch,roll:d.roll,yaw:d.yaw,relocated:this.relocated||undefined})
+  if(sent)this.relocated=false
+  return sent
+ }
  publish(d:Driver,ride?:string){
   if(!this.ready||!this.admitted)return
   const now=performance.now(),stamp=Math.round(worldClock.now(now))
   if(this.following)this.requestPins()
   if(now-this.pingAt>(this.ping<4?500:5000))this.pingClock()
-  this.send({type:'move',ride,stamp,x:d.x,z:d.z,y:d.y,a:d.a,model:d.mode==='auto'?'taxi':d.mode,
-   speed:d.speed,steer:d.steer,spin:d.spin,pitch:d.pitch,roll:d.roll,yaw:d.yaw})
+  this.lastRide=ride
+  this.move(d,stamp,ride)
   if(this.traffic.shared&&now>=this.nextFleet){
    this.nextFleet=Math.max(now+65,this.nextFleet+100)
    this.send({...this.traffic.publish(this.self),stamp})
@@ -233,13 +298,20 @@ export class Network {
    }
    this.motion.get(p.id)!.sample(v.pos,at)
    if(v.walker){
+    const move=this.gestures.get(p.id)
+    if(!move)oneShot(v.walker,'wave',-1)
+    if(move&&!oneShot(v.walker,move.kind,(performance.now()-move.at)/1000))this.gestures.delete(p.id)
     v.walker.phase.value=v.pos.spin??0
-    v.walker.pace.value=Math.min(1,Math.abs(v.pos.speed??0)*.75)
+    v.walker.pace.value=walkPace(v.pos.speed??0)
+    v.walker.carry.value=this.lifting.has(p.id)?1:0
+    const {x,z,y}=v.pos,atlas=this.land.atlas
+    const level=distanceSq<10000&&y!==undefined?atlas.immersion(x,z,y):undefined
+    v.walker.swim.value=level!==undefined&&Math.abs(level-y!-1.56)<.35&&atlas.waterArea(x,z)?1:0
    }
    const ride=this.riders[p.id],car=ride&&this.traffic.cars.find(c=>c.uid===ride)
-   obj.visible=!car
+   obj.visible=!car&&!this.hiddenWalkers.has(p.id)
    if(car)obj.position.copy(car.vehicle.position)
-   else obj.position.set(v.pos.x-this.land.origin.x,(v.pos.y??0)+.04,v.pos.z-this.land.origin.z)
+   else obj.position.set(v.pos.x-this.land.origin.x,(v.pos.y??0)+(v.walker?-.013:.04),v.pos.z-this.land.origin.z)
    obj.rotation.set(v.pos.pitch??0,-v.pos.a,v.pos.roll??0,'YXZ')
    if(animatedWheels(p.model)&&distanceSq<60*60)wheels(obj,v.pos.steer??0,v.pos.spin??0)
   }

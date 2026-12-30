@@ -23,7 +23,7 @@ async function local(path){
   if((await (secondary?infill:source).read(bytes,0,size,offset)).bytesRead!==size)throw Error('Incomplete world pack')
   return new Response(gunzipSync(bytes))
  }
- const data=path.startsWith('/cover/')||path==='/elevation.bin'||path==='/hospitals.json'
+ const data=path.startsWith('/cover/')||path==='/relief.bin'||path==='/hospitals.json'
  try{return new Response(await readFile((data?base:'public')+path))}
  catch(e){if(e.code==='ENOENT'&&path.startsWith('/cover/'))return new Response(null,{status:404});throw e}
 }

@@ -23,18 +23,18 @@ test('native pixels survive slow frames at 30 FPS, and recover after sustained h
  assert.equal(quality.scale,1)
 })
 
-const original='../backend/data/elevation.bin'
+const original='../backend/data/relief.bin'
 test('streamed heights agree with the offline raster on both sides of tile seams',{skip:!existsSync(original)},async()=>{
- const read=async path=>new Response(await readFile(path==='/elevation.bin'?original:'public'+path))
+ const read=async path=>new Response(await readFile(path==='/relief.bin'?original:'public'+path))
  const full=new Atlas(read),local=new Atlas(read,true)
  for(const atlas of [full,local]){
-  const grid=await atlas.raster(atlas===full?'/elevation.bin':'/elevation/state.gz')
+  const grid=await atlas.raster(atlas===full?'/relief.bin':'/elevation/state.gz')
   atlas.left=grid[0]*256;atlas.top=grid[1]*256;atlas.width=grid[2];atlas.elevation=grid.subarray(4)
  }
- for(const [i,j] of [[3,8],[6,11],[7,12]]){
+ for(const [i,j] of [[6,16],[12,22],[14,24],[12,17],[8,6]]){
   const at=(u,v)=>{
-   const lat=Math.atan(Math.sinh(Math.PI*(1-(local.top+j*512+.5+v)/262144)))
-   const lon=(local.left+i*512+.5+u)*360/524288-180
+   const lat=Math.atan(Math.sinh(Math.PI*(1-(local.top+j*512+.5+v)/524288)))
+   const lon=(local.left+i*512+.5+u)*360/1048576-180
    return [(lon-76)*111330*Math.cos(lat),(10-lat*180/Math.PI)*110610]
   }
   await local.elevationsAround(...at(0,0),local.generation)

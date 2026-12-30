@@ -1,6 +1,6 @@
 export const audioChannels=[
  ['master','Master'],['effects','Effects'],['engine','Engine and tyres'],['ambience','Ambience'],
- ['radio','Radio'],['voice','Nearby players'],['chatter','NPC dialogue']
+ ['radio','Radio cues'],['voice','Nearby players'],['chatter','NPC dialogue']
 ] as const
 export type AudioChannel=(typeof audioChannels)[number][0]
 export type AudioLevels=Record<AudioChannel,number>
@@ -68,7 +68,7 @@ export class AudioMix {
   peak.oversample='2x'
   master.connect(limiter).connect(peak).connect(context.destination)
   for(const [channel] of audioChannels){
-   if(channel!=='master'&&channel!=='chatter')this.bus(channel).connect(master)
+   if(channel!=='master')this.bus(channel).connect(master)
   }
  }
  bus(channel:AudioChannel){

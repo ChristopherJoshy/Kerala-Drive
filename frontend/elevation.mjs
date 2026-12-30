@@ -2,10 +2,10 @@
 // and column to preserve bilinear interpolation across its eastern/south edge.
 import {readFile,mkdir,writeFile} from 'node:fs/promises'
 import {gzipSync} from 'node:zlib'
-const raw=await readFile('../backend/data/elevation.bin')
+const raw=await readFile('../backend/data/relief.bin')
 const grid=new Int16Array(raw.buffer,raw.byteOffset,raw.byteLength/2)
 const [left,top,w,h]=grid,data=grid.subarray(4),size=512
-if(data.length!==w*h)throw Error('Invalid elevation.bin')
+if(left<2048||data.length!==w*h)throw Error('Invalid zoom 12 relief.bin')
 for(let i=0;i<data.length;i+=w)for(let x=1;x<w;x++)data[i+x]+=data[i+x-1]
 await mkdir('public/elevation',{recursive:true})
 async function save(name,x,z,width,height,step){

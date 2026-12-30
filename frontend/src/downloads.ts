@@ -58,6 +58,9 @@ export function download(){
  }
 }
 type Waiting={priority:number,resolve:()=>void}
+// A temporary error from the local file server or map proxy can arrive
+// as an HTTP response. Fetch only rejects network failures by itself.
+class RetryableResponse extends Error{}
 let active=0,deferred=0
 const waiting:Waiting[]=[]
 function dispatch(){
@@ -70,16 +73,16 @@ function dispatch(){
   request.resolve()
  }
 }
-export async function loadAsset<T>(load:()=>Promise<T>,priority=0):Promise<T>{
+export async function loadAsset<T>(load:(attempt:number)=>Promise<T>,priority=0):Promise<T>{
  for(let attempt=0;;attempt++){
   await new Promise<void>(resolve=>{
    const position=waiting.findIndex(request=>request.priority>priority)
    waiting.splice(position<0?waiting.length:position,0,{priority,resolve})
    dispatch()
   })
-  try{return await load()}
+  try{return await load(attempt)}
   catch(error){
-   if(attempt>=2||!(error instanceof TypeError||error instanceof DOMException&&['NetworkError','TimeoutError'].includes(error.name)))throw error
+   if(attempt>=2||!(error instanceof RetryableResponse||error instanceof TypeError||error instanceof DOMException&&['NetworkError','TimeoutError'].includes(error.name)))throw error
   }finally{
    active--
    if(priority>=1000)deferred--
@@ -88,10 +91,16 @@ export async function loadAsset<T>(load:()=>Promise<T>,priority=0):Promise<T>{
   await new Promise(resolve=>setTimeout(resolve,120*3**attempt+Math.random()*90))
  }
 }
+const required=new Set(['/elevation/state.gz','/kerala.gz','/grades.gz','/horizon.gz','/hospitals.json'])
 export async function readMap(path:string,priority=0){
  const job=download()
- return loadAsset(async()=>{
-  const response=await fetch(gameURL(path),{signal:AbortSignal.timeout(12000),priority:priority>=1000?'low':'auto'})
+ return loadAsset(async attempt=>{
+  const response=await fetch(gameURL(path),{signal:AbortSignal.timeout(required.has(path)?30000:12000),
+   cache:attempt?'reload':'default',priority:priority>=1000?'low':'auto'})
+  if(response.status>=500||response.status===408||required.has(path)&&(!response.ok||!response.body)){
+   void response.body?.cancel()
+   throw new RetryableResponse('HTTP '+response.status)
+  }
   if(!response.ok||!response.body)return response
   const total=response.headers.get('Content-Encoding')?0:Number(response.headers.get('Content-Length'))
   let loaded=0
@@ -102,6 +111,15 @@ export async function readMap(path:string,priority=0){
    }
   }))
   const blob=await new Response(body).blob()
+  if(required.has(path)){
+   if(!loaded||total&&loaded!==total)throw new RetryableResponse('Incomplete download')
+   if(path.endsWith('.gz')){
+    const header=new Uint8Array(await blob.slice(0,2).arrayBuffer())
+    if(header[0]!==31||header[1]!==139)throw new RetryableResponse('Invalid map file')
+   }
+  }
   return new Response(blob,{headers:response.headers,status:response.status})
- },priority).finally(job.finish)
+ },priority).catch(error=>{
+  throw new Error(path.slice(1)+' · '+(error instanceof Error?error.message:'Download failed'),{cause:error})
+ }).finally(job.finish)
 }

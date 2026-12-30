@@ -69,14 +69,15 @@ export function glasshouse(a:Assembly,s:Shape,b:Body,far:boolean,body:Group,play
  }
  for(const side of [-1,1]){
   const A=light(-1,0,side),B=light(-1,1,side),C=light(1,1,side),D=light(1,0,side)
-  const pillar=van?.034:highClearance(style)?.031:.022
+  const pillar=van?.043:highClearance(style)?.04:.034
   trace([A,light(-1,.54,side),B],pillar,roofColor,'paint')
   if(closed){
    const sill=(t:number):Vec=>[side*(foot+Math.sin(Math.PI*t)*.014),tween(A[1],D[1],t),tween(f,r,t)]
    const top=(t:number):Vec=>[tween(B[0],C[0],t),tween(B[1],C[1],t)+.076*Math.sin(t*Math.PI),tween(p,q,t)]
    a.loft(glass,tint,[[A,B],[sill(.24),top(.15)],[sill(.54),top(.52)],[sill(.77),top(.80)],[D,C]],[side,0,0])
    trace([C,light(1,.57,side),D],pillar*(van?1.13:1.3),roofColor,'paint')
-   trace([sill(.54),top(.52)],pillar*.71,dark,'rubber')
+   trace([sill(.54),top(.52)],pillar*.94,dark,'rubber')
+   if(!van)a.panel('paint',roofColor,[C,D,sill(.911),top(.876)].map(([x,y,z])=>[x+side*.009,y,z]),[side,0,0])
    trace([A,sill(.44),sill(.75),D],van?.018:.012,dark,'rubber')
    if(van)trace([sill(.80),top(.84)],pillar*.68,dark,'rubber')
   }else{
@@ -96,11 +97,11 @@ export function glasshouse(a:Assembly,s:Shape,b:Body,far:boolean,body:Group,play
    const root=b.sidePoint(mirrorZ,.988,side)
    const mount:Vec=[root[0]-side*.026,root[1]-.029,mirrorZ+.016]
    a.add('rubber',dark,new SphereGeometry(1,9,5).scale(.036,.044,.058).translate(...mount))
-   const x=root[0]+side*.158,y=root[1]+.101
-   a.rod('rubber',dark,mount,[x-side*.043,y-.015,mirrorZ],.029,8,.018)
+   const x=root[0]+side*(player?.253:.158),y=root[1]+(player?.156:.101)
+   a.rod('rubber',dark,mount,[x-side*(player?.109:.043),y-.015,mirrorZ],.029,8,.018)
    const mirrorShape:Vec=[van||highClearance(style)?.202:.216,van||highClearance(style)?.112:.087,.091]
    if(player){
-    placeMirror(body,side<0?'mirror_left':'mirror_right',[x,y,mirrorZ+.065],...mirrorShape,color,side*-.124,-.04)
+    placeMirror(body,side<0?'mirror_left':'mirror_right',[x,y,mirrorZ+.065],...mirrorShape,color,side*-.26,-.04)
    }else{
     a.add('paint',color,new SphereGeometry(1,12,8).scale(.104,.053,.085).translate(x,y,mirrorZ))
     a.add('trim',0xb8c1cf,new SphereGeometry(1,12,8).scale(.081,.039,.012).translate(x,y+.004,mirrorZ+.073))

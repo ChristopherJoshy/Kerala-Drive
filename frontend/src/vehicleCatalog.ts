@@ -1,5 +1,18 @@
 export const vehicleScale=1.15
 
+// Indian-market proportions. Fictional trim, performance and colours.
+export const regional=[
+ {id:'mini',name:'Puzha Mini',kind:'City hatch',color:'#316bb5',power:'petrol',topSpeed:134,body:'commuter',width:1.49,length:3.53,height:1.53,base:2.38,description:'City hatch · 2.38 m wheelbase'},
+ {id:'banyan',name:'Banyan Tall',kind:'Tall hatch',color:'#bd5441',power:'petrol',topSpeed:149,body:'commuter',width:1.62,length:3.66,height:1.68,base:2.435,description:'Tall hatch · 2.435 m wheelbase'},
+ {id:'mango',name:'Mango Pop',kind:'Urban hatch',color:'#ffaf29',power:'petrol',topSpeed:154,body:'commuter',width:1.65,length:3.71,height:1.55,base:2.435,description:'Urban hatch · 2.435 m wheelbase'},
+ {id:'swiftlet',name:'Vega Sprint',kind:'Sport hatch',color:'#773885',power:'petrol',topSpeed:170,body:'commuter',width:1.735,length:3.86,height:1.52,base:2.45,description:'Sport hatch · 2.45 m wheelbase'},
+ {id:'malabar',name:'Malabar Cab',kind:'Compact saloon',color:'#f8efcb',power:'petrol',topSpeed:164,body:'taxi',width:1.735,length:3.995,height:1.525,base:2.45,description:'Compact saloon · 2.45 m wheelbase'},
+ {id:'vembanad',name:'Vembanad Seven',kind:'Family MPV',color:'#40777e',power:'petrol',topSpeed:166,body:'estate',width:1.735,length:4.395,height:1.69,base:2.74,description:'Family MPV · 2.74 m wheelbase'},
+ {id:'kovalam',name:'Kovalam Plus',kind:'Tour MPV',color:'#505d7a',power:'turbo',topSpeed:178,body:'estate',width:1.83,length:4.735,height:1.795,base:2.75,description:'Tour MPV · 2.75 m wheelbase'},
+ {id:'mala',name:'Mala 4x4',kind:'Short 4x4',color:'#ac8c63',power:'turbo',topSpeed:156,body:'trail',width:1.82,length:3.99,height:1.86,base:2.45,description:'Short 4x4 · 2.45 m wheelbase'},
+ {id:'pulse',name:'Nila Pulse',kind:'Electric crossover',color:'#289bb5',power:'electric',topSpeed:158,body:'electric',width:1.81,length:3.994,height:1.625,base:2.5,description:'Electric crossover · 2.5 m wheelbase'},
+ {id:'pearl',name:'Pearl Coast',kind:'Compact SUV',color:'#f0f2dd',power:'petrol',topSpeed:161,body:'commuter',width:1.79,length:3.995,height:1.685,base:2.5,description:'Compact SUV · 2.5 m wheelbase'}
+] as const
 export const playerCars=[
  {id:'sundown',name:'Sundown Sprint',kind:'Rally hatch',color:'#e23430',power:'petrol',topSpeed:184,description:'A wide-track hatch with round rally lamps, white stripes and a roof spoiler.'},
  {id:'lagoon',name:'Lagoon Club',kind:'Roadster',color:'#27b8bc',power:'petrol',topSpeed:203,description:'An open two-seater with cream upholstery and twin roll hoops.'},
@@ -16,7 +29,8 @@ export const playerCars=[
  {id:'periyar',name:'Periyar Ridge',kind:'Expedition pickup',color:'#bc6f3b',power:'turbo',topSpeed:173,description:'A double-cab pickup with a tubular bed cage and a roof-mounted trail light bar.'},
  {id:'anila',name:'Anila Palm',kind:'Targa spider',color:'#84aec3',power:'petrol',topSpeed:252,description:'An open-roof sports car with a brushed targa hoop, flying buttresses and twin deck vents.'},
  {id:'kadal',name:'Kadal Surge',kind:'Electric GT',color:'#3858a3',power:'electric',topSpeed:272,description:'A four-door electric GT with a split glass roof and narrow wraparound lights.'},
- {id:'nilgiri',name:'Nilgiri Apex',kind:'Track prototype',color:'#553b62',power:'turbo',topSpeed:322,description:'A low endurance prototype with a teardrop cockpit, dorsal fin and wide rear aerofoil.'}
+ {id:'nilgiri',name:'Nilgiri Apex',kind:'Track prototype',color:'#553b62',power:'turbo',topSpeed:322,description:'A low endurance prototype with a teardrop cockpit, dorsal fin and wide rear aerofoil.'},
+ ...regional
 ] as const
 
 export type PlayerCarId=(typeof playerCars)[number]['id']

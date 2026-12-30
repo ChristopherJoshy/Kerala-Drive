@@ -202,6 +202,16 @@
   {"id":"periyar","name":"Periyar Ridge","price":5800},
   {"id":"anila","name":"Anila Palm","price":8750},
   {"id":"kadal","name":"Kadal Surge","price":11500},
-  {"id":"nilgiri","name":"Nilgiri Apex","price":16400}
+  {"id":"nilgiri","name":"Nilgiri Apex","price":16400},
+  {"id":"mini","name":"Puzha Mini","price":890},
+  {"id":"banyan","name":"Banyan Tall","price":1360},
+  {"id":"mango","name":"Mango Pop","price":1490},
+  {"id":"swiftlet","name":"Vega Sprint","price":1990},
+  {"id":"malabar","name":"Malabar Cab","price":2250},
+  {"id":"vembanad","name":"Vembanad Seven","price":3475},
+  {"id":"kovalam","name":"Kovalam Plus","price":4950},
+  {"id":"mala","name":"Mala 4x4","price":5600},
+  {"id":"pulse","name":"Nila Pulse","price":4400},
+  {"id":"pearl","name":"Pearl Coast","price":3150}
  ]
 }

@@ -1,5 +1,9 @@
 # Kerala Drive
 
+Built by [Christopher Joshy](https://github.com/christopherjoshy) · SJCET
+
+[Contribution-only license](LICENSE) · You may work locally to prepare and test contributions. Independent use and hosting require written permission. Third-party materials retain their own licenses.
+
 This browser driving prototype uses Three.js, WebGPU or WebGL2, and a Go server. It streams real map data at 1:1 scale. The prepared base extract includes 2,604,226 mapped buildings and 667,386 road segments. Satellite detections supplement the building outlines. [Building and landscape sources](docs/architecture.md) explains coverage, estimates, photographed landmarks and how to refresh the offline data. Traffic and most facades are simulated.
 
 ## Run locally
@@ -20,9 +24,9 @@ Use WASD or arrows, Space for the handbrake, C for the camera, E to walk or ente
 
 Choose a display name on the first visit. A first-party cookie remembers it for one year. Change it under **Drive → Change username**. Names are public, can repeat and support Malayalam. The server uses separate session IDs for reconnection and mute controls. The full map shows online drivers across Kerala and lets you search by name. Nearby names also appear above vehicles and walkers and on the minimap.
 
-Select a driver’s nameplate or search for them on the map to track their live position. Press J for jobs and X for nearby actions. Deliver pizza or tea, fish on foot, pay a bus fare, drive a route or go on patrol. The map distinguishes gameplay stops from surveyed places. At dealerships you can spend earnings on a fleet of 16 cars. The server stores your balance, owned cars and current selection in `backend/data/player-progress.jsonl`. Your browser keeps the anonymous profile key in local storage for this server. Clearing site data loses access to that progress. A display name alone cannot restore it.
+Select a driver’s nameplate or search for them on the map to track their live position. Press J for jobs and X for nearby actions. Deliver pizza or tea, fish on foot, pay a bus fare, drive a route or go on patrol. The map distinguishes gameplay stops from surveyed places. At dealerships you can spend earnings on a fleet of 26 cars. The server stores your balance, owned cars and current selection in `backend/data/player-progress.jsonl`. Your browser keeps the anonymous profile key in local storage for this server. Clearing site data loses access to that progress. A display name alone cannot restore it.
 
-**Audio** lists drivers within 30 m. Voice fades with 3D distance. Text reaches 25 m. Green microphone icons mark current speech. There is no fixed speaker limit. Slow connections can drop voice frames to preserve movement updates. Press R to toggle the radio. Choose Ghat Road FM, Monsoon FM or Backwater FM in Audio. Adjust master volume, effects, engine and tyres, ambience, radio, nearby players and NPC dialogue separately from 0% to 200%. A limiter protects the mix. Device speech synthesis caps dialogue volume. **NPC voices** separately toggles nearby pedestrian dialogue and remembers the choice. Dialogue uses local device voices in Malayalam, Indian English or another English variant, in that order. It stays silent if none is available. Roads, weather, horns, elevation and walking or driving affect what you hear.
+**Audio** lists drivers within 30 m. Voice fades with 3D distance. Text reaches 25 m. Green microphone icons mark current speech. There is no fixed speaker limit. Slow connections can drop voice frames to preserve movement updates. Press R for the official Radio Mango link. The Audio tab can hide its join prompt. Adjust master volume, effects, engine and tyres, ambience, radio cues, nearby players and NPC dialogue separately from 0% to 200%. A limiter protects the mix. Device speech synthesis caps dialogue volume. **NPC voices** separately toggles nearby pedestrian dialogue and remembers the choice. Dialogue uses cached Malayalam clips with local Malayalam speech and caption fallbacks. Roads, weather, horns, elevation and walking or driving affect what you hear.
 
 The Go server manages shared traffic identities. One nearby client simulates each vehicle on mapped roads. Other clients interpolate its position. The server can transfer control when a driver leaves. It validates updates, retains recent contacts for delayed impacts and shares horns, bus liveries and passenger assignments. The motion-v2 protocol carries the age of each driver's pose. Clients estimate the server clock from round trips and use a short [snapshot interpolation](https://gafferongames.com/post/snapshot_interpolation/) buffer. Weather, celestial motion, pedestrians and animals also use shared time. Clients may show slightly different positions during motion or handover.
 
@@ -65,7 +69,11 @@ The game builds vehicles and interiors in code. Raw vehicle archives, the full o
 
 Run these commands from `frontend` with the prepared map data available. Use `npm run textures` to rebuild the compressed KTX2 textures when the source maps change.
 
-Run `npm run elevation` after changing `backend/data/elevation.bin`. Commit the overview and overlapping grids under `frontend/public/elevation` together. The browser loads the overview and nearby grids from the frontend. The offline bake still reads the complete raster. The [illustrated loading screen](docs/menu-art.md) shows completed files and bytes read for each tracked stage. Cache hits count as files and HTTP decompression can change byte counts. During drives, the game [splits collision indexing across frames](https://web.dev/articles/optimize-long-tasks) and swaps the complete replacement into use.
+From the repository root run `backend/.venv/Scripts/python backend/tools/relief.py` after preparing `backend/data/elevation.bin` with `height.py`. This mosaics the [Copernicus GLO-30 surface model](https://registry.opendata.aws/copernicus-dem/) onto a zoom 12 grid with roughly 37 m spacing. The outer buffer blends into the older Terrarium raster. Trees and buildings can affect these surface measurements. Road grades and bridge profiles remain estimates.
+
+Run `backend/.venv/Scripts/python backend/tools/grades.py` against that same `relief.bin` and the enriched road network. From `frontend` run `npm run elevation` to regenerate the overview and overlapping grids. Commit `public/elevation` and `public/grades.gz` together. Rebuild the travel map street previews with `node streets.mjs` when the road network changes. The offline bake reads the complete relief raster.
+
+The [illustrated loading screen](docs/menu-art.md) shows completed files and bytes read for each tracked stage. Cache hits count as files and HTTP decompression can change byte counts. During drives, the game [splits collision indexing across frames](https://web.dev/articles/optimize-long-tasks) and swaps the complete replacement into use.
 
 ```powershell
 npm run bake
@@ -89,7 +97,7 @@ Desktop Auto, Native and FSR 1 use 4× MSAA. The FSR 1 preset adds contrast-adap
 
 The renderer culls individual grass clumps and plants outside the camera or behind solid walls. Offscreen trees can still cast shadows. Distant street blocks omit subpixel trim using a shorter range of the same triangle index buffer. Close views and the sun shadow pass keep the complete geometry. The map worker packs normals to signed 16-bit components while preserving positions, heights, UVs and collision geometry. The game integrates sky lighting once for rough foliage and distant slopes. Near and distant traffic use procedural 3D models. Trees, crops, hedges and grass are instanced geometry. The game supplements mapped trees with estimates from height and vegetation data. Street furniture, planting beds, awnings and interiors are artistic interpretations.
 
-Vite removes unused exports during production builds. Radio audio loads on demand. The three mirrors use different parts of one rear view, updated independently of the main camera.
+Vite removes unused exports during production builds. Radio Mango opens on the official site. The game does not rebroadcast its audio. The three mirrors use different parts of one rear view, updated independently of the main camera.
 
 Physical surfaces require PBR textures, including lower detail models. See [the project rules](agents.md).
 

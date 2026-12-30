@@ -1,0 +1,14 @@
+#street{position:absolute;display:flex;gap:6px;right:var(--edge);bottom:var(--edge);align-items:center}
+#street button{min-width:43px;height:43px;border-radius:24px;font-size:20px;background:#10263cee;border:1px solid #aec7dd80;box-shadow:0 3px 9px #10243955}
+#street button:is(:hover,[aria-pressed=true]),#street button:first-child{background:#ffde54;color:#132139}
+#street button:first-child{font-size:13px;padding:0 15px;font-weight:800}
+#sight{position:absolute;left:50%;top:50%;width:10px;height:10px;border:2px solid white;border-radius:50%;box-shadow:0 1px 5px #111;transform:translate(-50%,-50%)}
+#sight.hit{border-color:#ff7ca2}
+#sceneCue{position:fixed;inset:0;z-index:18;display:grid;justify-items:center;align-items:start;padding-top:18vh;text-shadow:0 2px 8px #310c1e;font:italic 700 clamp(24px,3vw,46px) 'Barlow Condensed';text-transform:uppercase;background:linear-gradient(#07101caa,transparent 15%,transparent 84%,#07101c88);pointer-events:none}
+#sceneCue[data-kind=grab]{animation:grabPulse 1.4s ease-out forwards}
+#sceneCue[data-kind=burst]{background:radial-gradient(transparent 36%,#2a071adc)}
+body:has(#sceneCue:not([hidden]):not([data-kind=grab])) #hud{visibility:hidden}
+@keyframes grabPulse{0%{box-shadow:inset 0 0 20vh 5vh #fb143fc9}65%{opacity:1;box-shadow:inset 0 0 9vh #fb143f44}100%{opacity:0}}
+@media(prefers-reduced-motion:reduce){#sceneCue[data-kind=grab]{animation:none;border:5px solid #ee3256}}
+@media(pointer:coarse),(max-width:900px){#street{top:clamp(62px,16vh,100px);bottom:auto;right:10px}#street button{min-width:40px;height:40px;font-size:18px}}
+@media(orientation:portrait){#street{top:23vh}}

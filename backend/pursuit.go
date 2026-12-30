@@ -297,7 +297,7 @@ func (w *world) arrestByPoliceNPC(c *client, now time.Time) bool {
 	}
 	station := nearestPoliceStation(c)
 	c.sendLifeTo(station)
-	c.lifeReport(fmt.Sprintf("Police arrested you. You paid ₹%d and were taken to %s.", fine, station.Name), nil)
+	c.reportEvent(fmt.Sprintf("Arrested · −₹%d", fine), nil, true)
 	return true
 }
 
