@@ -91,21 +91,39 @@ export async function loadAsset<T>(load:(attempt:number)=>Promise<T>,priority=0)
   await new Promise(resolve=>setTimeout(resolve,120*3**attempt+Math.random()*90))
  }
 }
+// A large district dataset may take minutes on mobile. Time out silence,
+// not bytes that are still arriving. Abort the request to release its slot.
+export async function withIdleTimeout<T>(ms:number,read:(signal:AbortSignal,progress:()=>void)=>Promise<T>){
+ const controller=new AbortController()
+ let timer:ReturnType<typeof setTimeout>
+ const progress=()=>{
+  clearTimeout(timer)
+  timer=setTimeout(()=>controller.abort(new DOMException('Download stalled','TimeoutError')),ms)
+ }
+ progress()
+ try{return await read(controller.signal,progress)}
+ catch(e){throw controller.signal.aborted?controller.signal.reason:e}
+ finally{clearTimeout(timer!)}
+}
+
 const required=new Set(['/elevation/state.gz','/kerala.gz','/grades.gz','/horizon.gz','/hospitals.json'])
 export async function readMap(path:string,priority=0){
  const job=download()
- return loadAsset(async attempt=>{
-  const response=await fetch(gameURL(path),{signal:AbortSignal.timeout(required.has(path)?30000:12000),
+ const timeout=required.has(path)||/^\/[^/]+\.gz$/.test(path)?45000:12000
+ return loadAsset(attempt=>withIdleTimeout(timeout,async(signal,progress)=>{
+  const response=await fetch(gameURL(path),{signal,
    cache:attempt?'reload':'default',priority:priority>=1000?'low':'auto'})
   if(response.status>=500||response.status===408||required.has(path)&&(!response.ok||!response.body)){
    void response.body?.cancel()
    throw new RetryableResponse('HTTP '+response.status)
   }
   if(!response.ok||!response.body)return response
+  progress()
   const total=response.headers.get('Content-Encoding')?0:Number(response.headers.get('Content-Length'))
   let loaded=0
   const body=response.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
    transform(chunk,controller){
+    progress()
     loaded+=chunk.byteLength;job.progress({loaded,total})
     controller.enqueue(chunk)
    }
@@ -119,7 +137,7 @@ export async function readMap(path:string,priority=0){
    }
   }
   return new Response(blob,{headers:response.headers,status:response.status})
- },priority).catch(error=>{
+ }),priority).catch(error=>{
   throw new Error(path.slice(1)+' · '+(error instanceof Error?error.message:'Download failed'),{cause:error})
  }).finally(job.finish)
 }

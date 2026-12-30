@@ -1,6 +1,7 @@
 import {decodeChunk,packNormals} from './decodeChunk.ts'
 import type {Entry} from './chunkFormat.ts'
 import {gameURL} from './gameOrigin.ts'
+import {withIdleTimeout} from './downloads.ts'
 
 type Access={read:(b:Uint8Array)=>number,write:(b:Uint8Array)=>number,getSize:()=>number,close:()=>void}
 type SyncFile=FileSystemFileHandle&{createSyncAccessHandle:()=>Promise<Access>}
@@ -65,23 +66,28 @@ async function load(id:string,key:string,[offset,length,bytes]:Entry,token:numbe
  const end=offset+length-1
  const path='/kerala-'+id+'.pak'
  const url=import.meta.env.VITE_GAME_ORIGIN?gameURL('/baked'+path):path
- const r=await fetch(url,{headers:{Range:'bytes='+offset+'-'+end},signal:AbortSignal.timeout(6000)})
- if(r.status!==206||!r.headers.get('Content-Range')?.startsWith('bytes '+offset+'-'+end+'/')){
-  await r.body?.cancel()
-  throw Error('Range unavailable')
- }
- const data=new Uint8Array(length),reader=r.body!.getReader()
- let loaded=0,reported=0
- for(;;){
-  const {value,done}=await reader.read()
-  if(done)break
-  data.set(value,loaded);loaded+=value.length
-  if(loaded-reported>131072||loaded===length){
-   self.postMessage({token,loaded})
-   reported=loaded
+ const data=await withIdleTimeout(6000,async(signal,progress)=>{
+  const r=await fetch(url,{headers:{Range:'bytes='+offset+'-'+end},signal})
+  if(r.status!==206||!r.headers.get('Content-Range')?.startsWith('bytes '+offset+'-'+end+'/')){
+   await r.body?.cancel()
+   throw Error('Range unavailable')
   }
- }
- if(loaded!==length)throw Error('Truncated map range')
+  progress()
+  const data=new Uint8Array(length),reader=r.body!.getReader()
+  let loaded=0,reported=0
+  for(;;){
+   const {value,done}=await reader.read()
+   if(done)break
+   progress()
+   data.set(value,loaded);loaded+=value.length
+   if(loaded-reported>131072||loaded===length){
+    self.postMessage({token,loaded})
+    reported=loaded
+   }
+  }
+  if(loaded!==length)throw Error('Truncated map range')
+  return data
+ })
  const result=await decode(data)
  // Disk writes can stall while other tabs open the browser cache. Deliver
  // decoded geometry first and serialize these background writes.

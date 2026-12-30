@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Atlas} from '../src/map.ts'
 import {driveLead,streamCells,streamRank} from '../src/driveStreaming.ts'
-import {loadAsset} from '../src/downloads.ts'
+import {loadAsset,withIdleTimeout} from '../src/downloads.ts'
 
 test('the streaming region covers the player, retains nearby side streets and extends along travel',()=>{
  const player={x:847,z:-2775},lead=driveLead(player,Math.PI/2,110,0)
@@ -15,6 +15,31 @@ test('the streaming region covers the player, retains nearby side streets and ex
  assert.ok(forecast.some(({i})=>i===2))
  assert.equal(forecast[0].priority,-1)
  assert.ok(streamRank(player,lead,2048,-3072,1024)<streamRank(player,lead,-2048,-3072,1024))
+})
+
+test('slow downloads keep their slot while advancing but a stalled transfer aborts',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']})
+ let complete,signal
+ const slow=withIdleTimeout(12000,async(s,progress)=>{
+  signal=s
+  for(let n=0;n<10;n++){
+   t.mock.timers.tick(11000)
+   assert.equal(s.aborted,false)
+   progress()
+  }
+  return 'intact'
+ })
+ assert.equal(await slow,'intact')
+ t.mock.timers.tick(50000)
+ assert.equal(signal.aborted,false)
+ const stalled=withIdleTimeout(12000,(s,progress)=>new Promise((resolve,reject)=>{
+  complete=progress
+  s.onabort=()=>reject(new TypeError('Failed to fetch'))
+ }))
+ t.mock.timers.tick(8000)
+ complete()
+ t.mock.timers.tick(12001)
+ await assert.rejects(stalled,{name:'TimeoutError'})
 })
 
 test('background downloads preserve reserved capacity for a road request',async()=>{
