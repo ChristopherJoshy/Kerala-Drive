@@ -39,6 +39,52 @@ func (c *client) travelStep(m message, now time.Time) float64 {
 	return distance
 }
 
+// Pedestrians are simulated locally. Accept a contact only on a continuous
+// driving step, inside the swept vehicle, never a client-provided total.
+type pedestrianHit struct {
+	Seed *uint32 `json:"seed"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Z    float64 `json:"z"`
+	at   time.Time
+}
+
+func (c *client) checkRoadHits(m message, now time.Time) {
+	s := c.life
+	if s == nil || len(m.RoadHits) > len(c.lastPedestrian) || now.Sub(c.moved) > 500*time.Millisecond ||
+		now.Before(s.poseUnstable) || c.riding != "" || m.Ride != "" || s.Ticket != nil || s.ride != nil ||
+		c.carry != nil && c.carry.target == c || max(math.Abs(c.Speed), math.Abs(m.Speed)) < 9 {
+		return
+	}
+	if m.Model != s.Vehicle && !(m.Model == "bus" && s.Mission != nil && s.Mission.Kind == "bus") {
+		return
+	}
+	dx, dz := m.X-c.X, m.Z-c.Z
+	sin, cos := math.Sincos(m.A)
+	for _, p := range m.RoadHits {
+		if p.Seed == nil {
+			continue
+		}
+		slot := *p.Seed % uint32(len(c.lastPedestrian))
+		last := c.lastPedestrian[slot]
+		// Two slots are dogs. Fallen people occupy a slot for seven
+		// seconds and the same person cannot respawn for thirty.
+		age := now.Sub(last.at)
+		if slot == 1 || slot == 10 || age < 7*time.Second || age < 30*time.Second && last.Seed != nil && *last.Seed == *p.Seed {
+			continue
+		}
+		x, z := p.X-c.X, p.Z-c.Z
+		t := min(1, max(0, (x*dx+z*dz)/(dx*dx+dz*dz)))
+		x, z = x-t*dx, z-t*dz
+		if math.Abs(p.Y-c.Y-t*(m.Y-c.Y)) > 1.3 || math.Abs(x*cos+z*sin) > 1.6 || math.Abs(x*sin-z*cos) > 3.6 {
+			continue
+		}
+		p.at = now
+		c.lastPedestrian[slot] = p
+		s.RoadKills++
+	}
+}
+
 // The existing world lock serializes changes. Once a profile is dirty,
 // the next wallet save, disconnect or batched checkpoint commits it.
 func (w *world) addTravel(c *client, distance float64) {
@@ -47,7 +93,7 @@ func (w *world) addTravel(c *client, distance float64) {
 		return
 	}
 	before := s.accounts[id]
-	if distance == 0 && (before.Metres == 0 || before.Name == c.Name) {
+	if distance == 0 && (before.Name == c.Name || before.Metres == 0 && before.records == (records{})) {
 		return
 	}
 	after := before
@@ -56,6 +102,7 @@ func (w *world) addTravel(c *client, distance float64) {
 	}
 	after.Name = c.Name
 	after.Metres += distance
+	after.records = c.life.records
 	s.updateRank(id, before, after)
 	s.accounts[id], s.pending[id] = after, after
 }
@@ -71,29 +118,29 @@ func (s *progressJournal) flushDistance() {
 // updates and own-rank queries, even across a large group of equal scores.
 // Independent portions of a profile digest give a stable tie order and
 // heap priority without storing any credentials in the public score rows.
-type distanceNode struct {
+type rankNode struct {
 	id          [32]byte
-	metres      int64
+	score       int64
 	name        string
 	size        int
-	left, right *distanceNode
+	left, right *rankNode
 }
 
-func (n *distanceNode) count() int {
+func (n *rankNode) count() int {
 	if n == nil {
 		return 0
 	}
 	return n.size
 }
-func (n *distanceNode) recount() *distanceNode {
+func (n *rankNode) recount() *rankNode {
 	n.size = 1 + n.left.count() + n.right.count()
 	return n
 }
-func (n *distanceNode) before(o *distanceNode) bool {
-	return n.metres > o.metres || n.metres == o.metres && bytes.Compare(n.id[8:], o.id[8:]) < 0
+func (n *rankNode) before(o *rankNode) bool {
+	return n.score > o.score || n.score == o.score && bytes.Compare(n.id[8:], o.id[8:]) < 0
 }
 
-func mergeRanks(a, b *distanceNode) *distanceNode {
+func mergeRanks(a, b *rankNode) *rankNode {
 	if a == nil {
 		return b
 	}
@@ -107,7 +154,7 @@ func mergeRanks(a, b *distanceNode) *distanceNode {
 	b.left = mergeRanks(a, b.left)
 	return b.recount()
 }
-func (n *distanceNode) split(key *distanceNode) (*distanceNode, *distanceNode) {
+func (n *rankNode) split(key *rankNode) (*rankNode, *rankNode) {
 	if n == nil {
 		return nil, nil
 	}
@@ -120,7 +167,7 @@ func (n *distanceNode) split(key *distanceNode) (*distanceNode, *distanceNode) {
 	n.left = right
 	return left, n.recount()
 }
-func (n *distanceNode) remove(key *distanceNode) *distanceNode {
+func (n *rankNode) remove(key *rankNode) *rankNode {
 	if n == nil {
 		return nil
 	}
@@ -134,24 +181,45 @@ func (n *distanceNode) remove(key *distanceNode) *distanceNode {
 	}
 	return n.recount()
 }
+
+type records struct {
+	Caught    int64 `json:"caught,omitempty"`
+	Arrests   int64 `json:"arrests,omitempty"`
+	RoadKills int64 `json:"roadKills,omitempty"`
+}
+
+func (r records) valid() bool {
+	return min(r.Caught, r.Arrests, r.RoadKills) >= 0 && max(r.Caught, r.Arrests, r.RoadKills) < 1<<53
+}
+
 func (s *progressJournal) updateRank(token string, before, after lifeProgress) {
-	old, score := int64(before.Metres), int64(after.Metres)
-	if score == 0 || old == score && before.Name == after.Name {
+	if int64(before.Metres) == int64(after.Metres) && before.records == after.records && before.Name == after.Name {
 		return
 	}
-	item := &distanceNode{id: sha256.Sum256([]byte(token)), name: after.Name, metres: old, size: 1}
-	if old > 0 {
-		s.ranks = s.ranks.remove(item)
+	update := func(root **rankNode, old, score int64) {
+		if old == score && (score == 0 || before.Name == after.Name) {
+			return
+		}
+		item := &rankNode{id: sha256.Sum256([]byte(token)), name: after.Name, score: old, size: 1}
+		if old > 0 {
+			*root = (*root).remove(item)
+		}
+		if score > 0 {
+			item.score = score
+			a, b := (*root).split(item)
+			*root = mergeRanks(mergeRanks(a, item), b)
+		}
 	}
-	item.metres = score
-	a, b := s.ranks.split(item)
-	s.ranks = mergeRanks(mergeRanks(a, item), b)
+	update(&s.ranks, int64(before.Metres), int64(after.Metres))
+	update(&s.caught, before.Caught, after.Caught)
+	update(&s.arrests, before.Arrests, after.Arrests)
+	update(&s.roadKills, before.RoadKills, after.RoadKills)
 }
-func (n *distanceNode) rank(score int64) int {
+func (n *rankNode) rank(score int64) int {
 	// Competition ranking. A tie at #2 leaves the next driver at #4.
 	rank := 1
 	for n != nil {
-		if n.metres > score {
+		if n.score > score {
 			rank += 1 + n.left.count()
 			n = n.right
 		} else {
@@ -161,46 +229,67 @@ func (n *distanceNode) rank(score int64) int {
 	return rank
 }
 
-type distanceRow struct {
+type rankRow struct {
 	Rank   int    `json:"rank"`
 	Name   string `json:"name"`
+	Score  int64  `json:"score"`
 	Metres int64  `json:"metres"`
 	You    bool   `json:"you,omitempty"`
 }
+type ranking struct {
+	Top  []rankRow `json:"top"`
+	Self *rankRow  `json:"self,omitempty"`
+}
 type distanceBoard struct {
-	Type string        `json:"type"`
-	Top  []distanceRow `json:"top"`
-	Self *distanceRow  `json:"self,omitempty"`
+	Type      string  `json:"type"`
+	ranking           // Keep distance at the top level for existing clients.
+	Caught    ranking `json:"caught"`
+	Arrests   ranking `json:"arrests"`
+	RoadKills ranking `json:"roadKills"`
 }
 
 func (w *world) leaderboard(c *client) distanceBoard {
-	board := distanceBoard{Type: "leaderboard", Top: make([]distanceRow, 0, 10)}
+	board := distanceBoard{Type: "leaderboard"}
 	s := w.progress
 	if s == nil {
-		return board
+		s = &progressJournal{}
 	}
 	me := sha256.Sum256([]byte(c.profileToken))
-	if c.profileToken != "" {
-		score := int64(s.accounts[c.profileToken].Metres)
-		board.Self = &distanceRow{s.ranks.rank(score), c.Name, score, true}
+	profile := s.accounts[c.profileToken]
+	table := func(root *rankNode, score int64) ranking {
+		rows := ranking{Top: make([]rankRow, 0, 10)}
+		if c.profileToken != "" && w.progress != nil {
+			rows.Self = &rankRow{Rank: root.rank(score), Name: c.Name, Score: score, You: true}
+		}
+		var visit func(*rankNode)
+		visit = func(n *rankNode) {
+			if n == nil || len(rows.Top) >= cap(rows.Top) {
+				return
+			}
+			visit(n.left)
+			i := len(rows.Top)
+			if i >= cap(rows.Top) {
+				return
+			}
+			rank := i + 1
+			if i > 0 && rows.Top[i-1].Score == n.score {
+				rank = rows.Top[i-1].Rank
+			}
+			rows.Top = append(rows.Top, rankRow{Rank: rank, Name: n.name, Score: n.score, You: n.id == me})
+			visit(n.right)
+		}
+		visit(root)
+		return rows
 	}
-	var visit func(*distanceNode)
-	visit = func(n *distanceNode) {
-		if n == nil || len(board.Top) >= cap(board.Top) {
-			return
-		}
-		visit(n.left)
-		i := len(board.Top)
-		if i >= cap(board.Top) {
-			return
-		}
-		rank := i + 1
-		if i > 0 && board.Top[i-1].Metres == n.metres {
-			rank = board.Top[i-1].Rank
-		}
-		board.Top = append(board.Top, distanceRow{rank, n.name, n.metres, n.id == me})
-		visit(n.right)
+	board.ranking = table(s.ranks, int64(profile.Metres))
+	if board.Self != nil {
+		board.Self.Metres = board.Self.Score
 	}
-	visit(s.ranks)
+	for i := range board.Top {
+		board.Top[i].Metres = board.Top[i].Score
+	}
+	board.Caught = table(s.caught, profile.Caught)
+	board.Arrests = table(s.arrests, profile.Arrests)
+	board.RoadKills = table(s.roadKills, profile.RoadKills)
 	return board
 }

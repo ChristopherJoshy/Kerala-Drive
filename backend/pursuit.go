@@ -289,6 +289,7 @@ func (w *world) arrestByPoliceNPC(c *client, now time.Time) bool {
 	before := *s
 	fine := min(s.Balance, 300)
 	s.Balance -= fine
+	s.Caught++
 	s.finishPursuit(now, 5*time.Minute)
 	if !w.saveLife(lifeChange{c, before}) {
 		detaining.stoppedNear = now

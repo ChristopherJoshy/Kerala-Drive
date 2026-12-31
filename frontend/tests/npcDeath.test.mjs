@@ -5,6 +5,28 @@ import {pose} from '../src/gestures.ts'
 import {Pedestrians} from '../src/people.ts'
 import {Scene} from 'three/webgpu'
 
+test('only fatal vehicle hits on people report a new leaderboard event',()=>{
+ const people=new Pedestrians(new Scene(),{
+  atlas:{district:()=>undefined,water:()=>false},blocked:()=>false,origin:{x:0,z:0}
+ })
+ const events=[]
+ people.onRoadKill=(...args)=>events.push(args)
+ const car={x:0,y:0,z:0,a:0,speed:8.99}
+ for(const seed of [1,2,3,4]){
+  people.vendor(seed,0,0,-2)
+  people.crowd[seed].body.visible=true
+ }
+ people.crowd[3].world.y=3
+ people.crowd[4].world.y=3
+ people.impact(car,.016)
+ assert.deepEqual(events,[])
+ car.speed=9
+ people.crowd[3].world.y=0
+ people.impact(car,.016)
+ people.impact(car,.016)
+ assert.deepEqual(events,[[3,0,0,-2]])
+})
+
 test('fatal pose settles into a still articulated posture',()=>{
  const actor=walkingPerson(2)
  pose(actor,'death',.15)

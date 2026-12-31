@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import time
+from collections import Counter
 
 from playwright.sync_api import sync_playwright
 
@@ -12,8 +13,11 @@ parser.add_argument("url", nargs="?", default="http://127.0.0.1:8081/")
 parser.add_argument("--discrete", action="store_true", help="Request the high performance GPU for this test process")
 parser.add_argument("--uncapped", action="store_true", help="Request unlimited Chromium rendering for a throughput test")
 parser.add_argument("--desktop", action="store_true", help="Compare desktop modes at 1920x1080")
+parser.add_argument("--native", action="store_true", help="Compare fixed-resolution Native drives without Auto scaling")
 parser.add_argument("--mobile-sim", action="store_true", help="Simulate a 3x density phone with 4x CPU throttling on the host GPU")
 parser.add_argument("--sunset", action="store_true", help="Check both renderers near sunset")
+parser.add_argument("--profile", action="store_true", help="Collect Chromium CPU samples and scene counts during the drive")
+parser.add_argument("--baseline", help="Run each drive on a previous build URL first, using the same browser and settings")
 args = parser.parse_args()
 url = args.url
 output = Path("backend/data")
@@ -31,7 +35,7 @@ def clock(wet):
     raise RuntimeError("Weather sample unavailable")
 
 
-def sample(browser, renderer, mode, width, height, wet):
+def sample(browser, url, renderer, mode, width, height, wet):
     mobile = width == 844
     page = browser.new_page(viewport={"width": width, "height": height},
                             has_touch=mobile, is_mobile=mobile, device_scale_factor=3 if args.mobile_sim else 1)
@@ -84,6 +88,7 @@ def sample(browser, renderer, mode, width, height, wet):
             const target=renderer.getRenderTarget()
             if(target?.texture?.name==='output'){
                 window.driveRenderer=renderer
+                window.driveScene=scene
                 if(sceneSizes.at(-1)?.[0]!==target.width)sceneSizes.push([target.width,target.height])
             }
         }
@@ -105,20 +110,59 @@ def sample(browser, renderer, mode, width, height, wet):
         return ['WebGPU',[a.vendor,a.architecture,a.description].join(' ').trim()]
     }""")
     # Desktop runs include a warm-up long enough for two Auto adjustments.
-    page.wait_for_timeout(5800 if args.desktop else 1200)
+    page.wait_for_timeout(5800 if args.desktop or args.native else 1200)
     page.evaluate("sceneSizes=sceneSizes.slice(-1)")
+    if args.profile:
+        session = page.context.new_cdp_session(page)
+        session.send("Profiler.enable")
+        session.send("Profiler.setSamplingInterval", {"interval": 300})
+        session.send("Profiler.start")
     page.keyboard.down("w")
-    timings, elapsed, size, sizes = page.evaluate("""async duration=>{
+    timings, elapsed, size, sizes, calls, triangles = page.evaluate("""async duration=>{
         const tick=()=>new Promise(requestAnimationFrame)
         const canvas=document.querySelector('#world')
         let last=await tick(), start=last, a=[], wall=performance.now()
-        while(last-start<duration){const t=await tick();a.push(t-last);last=t}
+        let calls=0,triangles=0
+        while(last-start<duration){
+            const t=await tick()
+            a.push(t-last);last=t
+            const info=driveRenderer.info.render
+            calls+=info.drawCalls;triangles+=info.triangles
+        }
         // Drain queued GPU work once, outside the individual frame timings.
         if(window.driveGPU)await driveGPU.queue.onSubmittedWorkDone()
         else canvas.getContext('webgl2').finish()
-        return [a,performance.now()-wall,[canvas.width,canvas.height],sceneSizes]
-    }""", 5000 if args.desktop else 2400)
+        return [a,performance.now()-wall,[canvas.width,canvas.height],sceneSizes,calls/a.length,triangles/a.length]
+    }""", 5000 if args.desktop or args.native else 2400)
     page.keyboard.up("w")
+    if args.profile:
+        profile = session.send("Profiler.stop")["profile"]
+        names = {n["id"]: n["callFrame"]["functionName"] for n in profile["nodes"]}
+        parents = {c: n["id"] for n in profile["nodes"] for c in n.get("children", [])}
+        paths = Counter()
+        inclusive = Counter()
+        for node, us in zip(profile["samples"], profile["timeDeltas"]):
+            stack = []
+            while node:
+                if names[node]:
+                    stack.append(names[node])
+                node = parents.get(node)
+            paths[" ".join(stack[:5])] += us
+            for name in set(stack):
+                inclusive[name] += us
+        def hot(samples):
+            return [(key, round(us / len(timings) / 1000, 2)) for key, us in samples.most_common(18)]
+        print("CPU ms/frame", hot(inclusive), "stacks", hot(paths), flush=True)
+        print(page.evaluate("""()=>{
+            const scene=window.driveScene, report={objects:0,visible:0,trees:0,blocks:0}
+            scene.traverse(o=>{
+                report.objects++
+                if(o.userData.source)report.trees++
+                if(o.parent?.userData.walls)report.blocks++
+            })
+            scene.traverseVisible(()=>report.visible++)
+            return report
+        }"""), flush=True)
     speed = int(page.locator("#speed").inner_text())
     tag='sunset' if args.sunset else 'perf'
     suffix = '-rain' if wet else ''
@@ -127,7 +171,8 @@ def sample(browser, renderer, mode, width, height, wet):
                               heapBytes:performance.memory?.usedJSHeapSize})""")
     page.locator("#menu").click()
     condition = page.locator("#yourPlace").inner_text()
-    print(json.dumps(dict(gpu=gpu, mode=mode, viewport=[width, height], canvas=size, scene=sizes, rain=wet,
+    print(json.dumps(dict(baseline=url==args.baseline, gpu=gpu, mode=mode, viewport=[width, height], canvas=size,
+                          scene=sizes, rain=wet, calls=round(calls,1), triangles=round(triangles),
                           weather=condition, throttled=args.mobile_sim, **memory,
                           uncapped=args.uncapped, drained_fps=round(1000*len(timings)/elapsed, 1),
                           road=page.locator("#road").inner_text(), kmh=speed,
@@ -147,11 +192,16 @@ with sync_playwright() as pw:
                ("webgl", "Auto", 1280, 720, True),
                ("webgl", "Fast", 844, 390, False)]
     if args.desktop:
-        configs = [("webgpu", mode, 1920, 1080, wet) for mode in ("Auto", "Fast") for wet in (False, True)]
+        modes = ("Native",) if args.native else ("Auto", "Fast")
+        configs = [("webgpu", mode, 1920, 1080, wet) for mode in modes for wet in (False, True)]
     if args.sunset:
         configs = [(renderer, "Auto", 1280, 720, False) for renderer in ("webgpu", "webgl")]
     if args.mobile_sim:
         configs = [("webgl", "Auto", 844, 390, wet) for wet in (False, True)]
     for config in configs:
-        sample(browser, *config)
+        if args.native:
+            config = (config[0], "Native", *config[2:])
+        if args.baseline:
+            sample(browser, args.baseline, *config)
+        sample(browser, url, *config)
     browser.close()

@@ -205,6 +205,7 @@ type lifeEvent struct {
 
 type lifeState struct {
 	lifeProfile
+	records
 	sale                *tradeOffer
 	lastOffer, lastDent time.Time
 	enforcementWanted   bool
@@ -613,6 +614,8 @@ func lifeArrest(officer, suspect *client, now time.Time) lifeArrestResult {
 	station := nearestPoliceStation(suspect)
 	fine := min(s.Balance, 300)
 	s.Balance -= fine
+	s.Caught++
+	officer.life.Arrests++
 	s.finishPursuit(now, 5*time.Minute)
 	officer.life.Balance += fine
 	return lifeArrestResult{suspect, station, fine, fmt.Sprintf("Arrest recorded. You received ₹%d.", fine)}

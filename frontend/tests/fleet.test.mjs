@@ -1,16 +1,33 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {Box3,Vector3} from 'three/webgpu'
+import {Box3,BoxGeometry,Group,Vector3} from 'three/webgpu'
+import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {playerCars,selectedCar,vehicleScale} from '../src/vehicleCatalog.ts'
 import {createPlayerVehicle,createTrafficVehicle,trafficVariant} from '../src/trafficModels.ts'
 import {pedestrianContact} from '../src/pedestrianContact.ts'
 import {model,playerModel,wheels,removeModel} from '../src/vehicles.ts'
 import {person,walkerScale} from '../src/people.ts'
-import {alignShade,flashPolice} from '../src/vehicleSurfaces.ts'
+import {alignShade,Assembly,flashPolice} from '../src/vehicleSurfaces.ts'
 import {wheelContact,traction} from '../src/surface.ts'
 import {Driver} from '../src/drive.ts'
 import {walkRoute} from '../src/pedestrianRoutes.ts'
 import {animatedWheels,snapshot} from '../src/snapshot.ts'
+
+test('indexed bodywork retains every face, normal and UV seam on flat and rounded panels',()=>{
+ const a=new Assembly(),body=new Group()
+ const size=[.6,.24,.12],pos=[.28,.72,-1.8]
+ const references=[new BoxGeometry(...size).toNonIndexed(),new RoundedBoxGeometry(...size,1,.04)]
+ for(const r of [0,.04])a.box('paint',0xc73a2e,pos,size,r,.3)
+ a.mount(body)
+ const g=body.children[0].geometry
+ assert.ok(g.attributes.position.count<g.index.count*.5)
+ const expanded=g.toNonIndexed()
+ for(const ref of references)ref.rotateX(.3).translate(...pos)
+ for(const channel of ['position','normal','uv']){
+  assert.deepEqual(Array.from(expanded.attributes[channel].array),
+   references.flatMap(ref=>Array.from(ref.attributes[channel].array)))
+ }
+})
 
 test('all player cars steer under power and stay controllable while braking from 100 km/h',()=>{
  const ground={surface:()=>0}

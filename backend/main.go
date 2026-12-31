@@ -67,6 +67,7 @@ type client struct {
 	known                          map[string]string
 	lastMap                        time.Time
 	lastRanks                      time.Time
+	lastPedestrian                 [14]pedestrianHit
 	resume                         *lifePoint
 	lastGesture, lastPrank         time.Time
 	travelCredit                   float64
@@ -373,25 +374,26 @@ func (w *world) frame(now time.Time) {
 }
 
 type message struct {
-	Price        int           `json:"price"`
-	Revision     uint64        `json:"revision"`
-	Damage       [4]uint8      `json:"damage"`
-	Stamp        int64         `json:"stamp"`
-	Traffic      []trafficPose `json:"traffic"`
-	Retired      []string      `json:"retired"`
-	Seq          uint32        `json:"seq"`
-	Ride         string        `json:"ride"`
-	Type         string        `json:"type"`
-	Name         string        `json:"name"`
-	Token        string        `json:"token"`
-	Data         string        `json:"data"`
-	Life         bool          `json:"life"`
-	Action       string        `json:"action"`
-	Site         string        `json:"site"`
-	Target       string        `json:"target"`
-	Operator     string        `json:"operator"`
-	ProfileToken string        `json:"profileToken"`
-	Relocated    bool          `json:"relocated"`
+	RoadHits     []pedestrianHit `json:"roadHits"`
+	Price        int             `json:"price"`
+	Revision     uint64          `json:"revision"`
+	Damage       [4]uint8        `json:"damage"`
+	Stamp        int64           `json:"stamp"`
+	Traffic      []trafficPose   `json:"traffic"`
+	Retired      []string        `json:"retired"`
+	Seq          uint32          `json:"seq"`
+	Ride         string          `json:"ride"`
+	Type         string          `json:"type"`
+	Name         string          `json:"name"`
+	Token        string          `json:"token"`
+	Data         string          `json:"data"`
+	Life         bool            `json:"life"`
+	Action       string          `json:"action"`
+	Site         string          `json:"site"`
+	Target       string          `json:"target"`
+	Operator     string          `json:"operator"`
+	ProfileToken string          `json:"profileToken"`
+	Relocated    bool            `json:"relocated"`
 	State
 }
 
@@ -485,7 +487,11 @@ func (w *world) receive(c *client, m message) {
 			w.endCarry(c, "release", now)
 		}
 		if c.profileToken != "" && !now.Before(c.travelAfter) {
-			w.addTravel(c, c.travelStep(m, now))
+			distance := c.travelStep(m, now)
+			if distance > 0 && len(m.RoadHits) > 0 {
+				c.checkRoadHits(m, now)
+			}
+			w.addTravel(c, distance)
 		}
 		w.updateVoicePosition(c, m.X, m.Z)
 		c.noteParking(m)

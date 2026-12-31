@@ -133,3 +133,101 @@ func TestTravelDisconnectHoldAndServerRestart(t *testing.T) {
 		t.Fatal(b)
 	}
 }
+
+func TestArrestRanksCommitWithFineAndSurviveRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles")
+	w, now := distanceWorld(t, path), time.Now()
+	officer, suspect := lifeDriver(t, w, now), lifeDriver(t, w, now)
+	station := lifeSites["alappuzha-police"]
+	positionLife(officer, station, "walk", now)
+	positionLife(suspect, station, "sundown", now)
+	officer.life.Police = true
+	suspect.life.Balance = 0
+	suspect.lifeWanted(now)
+	w.progress.broken = true
+	runLife(w, officer, now, "arrest", "", suspect.ID, "")
+	if !suspect.life.Wanted || officer.life.Arrests != 0 || suspect.life.Caught != 0 || w.progress.caught.count() != 0 || w.progress.arrests.count() != 0 {
+		t.Fatal("failed transaction counted an arrest")
+	}
+	w.progress.broken = false
+	runLife(w, officer, now.Add(time.Second), "arrest", "", suspect.ID, "")
+	runLife(w, officer, now.Add(2*time.Second), "arrest", "", suspect.ID, "")
+	w.receive(officer, message{Type: "rename", Name: "Arun"})
+	w.leave(officer, now.Add(3*time.Second), true)
+	if err := w.progress.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w = distanceWorld(t, path)
+	back := w.join(new(websocket.Conn), "", "Arun", now, true, officer.profileToken)
+	board := w.leaderboard(back)
+	if len(board.Top) != 0 || len(board.Caught.Top) != 1 || board.Caught.Top[0].Score != 1 || board.Caught.Top[0].You || board.Arrests.Self.Score != 1 || len(board.Arrests.Top) != 1 || board.Arrests.Top[0].Name != "Arun" || !board.Arrests.Top[0].You || back.life.Arrests != 1 {
+		t.Fatalf("bad arrest totals after restart: %+v", board)
+	}
+}
+
+func TestRoadKillsRequirePlausibleDrivingAndUniquePeople(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles")
+	w, now := distanceWorld(t, path), time.Now()
+	c := lifeDriver(t, w, now)
+	hit := func(seed uint32, x, y, z float64) pedestrianHit { return pedestrianHit{Seed: &seed, X: x, Y: y, Z: z} }
+	step := func(speed float64, teleport bool, ride string, hits ...pedestrianHit) {
+		c.ready = true
+		c.State = State{Model: "sundown", Speed: speed}
+		c.moved = time.Now().Add(-100 * time.Millisecond)
+		w.receive(c, message{Type: "move", Relocated: teleport, Ride: ride, State: State{Z: -.7, Speed: speed, Model: "sundown"}, RoadHits: hits})
+	}
+	a, b := hit(2, 0, 0, -2), hit(3, 0, 0, -2)
+	step(8, false, "", a)
+	step(12, true, "", a)
+	step(12, false, "ride", a)
+	step(12, false, "", hit(5, 0, 5, -2), hit(6, 30, 0, -2), hit(1, 0, 0, -2), hit(10, 0, 0, -2), pedestrianHit{})
+	if c.life.RoadKills != 0 {
+		t.Fatal("awarded invalid hits")
+	}
+	c.life.Pursuits = false
+	step(12, false, "", a, a, b)
+	step(12, false, "", a, b)
+	w.receive(c, message{Type: "leaderboard"})
+	body := <-c.out
+	var board distanceBoard
+	if err := json.Unmarshal(body, &board); err != nil {
+		t.Fatal(err)
+	}
+	if board.RoadKills.Self.Score != 2 || len(board.RoadKills.Top) != 1 || !board.RoadKills.Top[0].You ||
+		strings.Contains(string(body), c.profileToken) || strings.Contains(string(body), "seed") {
+		t.Fatalf("bad road kills board %s", body)
+	}
+	before := *c.life
+	c.life.Balance++
+	if !w.saveLife(lifeChange{c, before}) {
+		t.Fatal("wallet save")
+	}
+	if err := w.progress.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w = distanceWorld(t, path)
+	back := w.join(new(websocket.Conn), "", "Maya", now, true, c.profileToken)
+	if b := w.leaderboard(back); b.RoadKills.Self.Score != 2 || b.RoadKills.Top[0].Name != "Maya" || back.life.RoadKills != 2 {
+		t.Fatal("lost kills after wallet update or rejoin")
+	}
+}
+
+func TestIncidentTiesAndOwnRankOutsideTopTen(t *testing.T) {
+	w := distanceWorld(t, filepath.Join(t.TempDir(), "profiles"))
+	me := lifeDriver(t, w, time.Now())
+	for i := 0; i < 13; i++ {
+		c := lifeDriver(t, w, time.Now())
+		before := *c.life
+		n := int64(i/2 + 1)
+		c.life.records = records{Caught: n, Arrests: n, RoadKills: n}
+		if !w.saveLife(lifeChange{c, before}) {
+			t.Fatal("save")
+		}
+	}
+	b := w.leaderboard(me)
+	for _, board := range []ranking{b.Arrests, b.Caught, b.RoadKills} {
+		if len(board.Top) != 10 || board.Self.Rank != 14 || board.Top[1].Rank != 2 || board.Top[2].Rank != 2 || board.Top[3].Rank != 4 {
+			t.Fatalf("wrong order or tie rank %+v", board)
+		}
+	}
+}

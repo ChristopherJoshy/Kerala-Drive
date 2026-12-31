@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -58,7 +59,7 @@ func TestPursuitChecksLeavingTheScene(t *testing.T) {
 }
 
 func TestNPCPursuitArrestChecksSamplesAndStops(t *testing.T) {
-	w, now := makeWorld(), time.Now()
+	w, now := distanceWorld(t, filepath.Join(t.TempDir(), "profiles")), time.Now()
 	c := lifeDriver(t, w, now)
 	station := lifeSites["kottayam-police"]
 	positionLife(c, station, "sundown", now)
@@ -84,6 +85,9 @@ func TestNPCPursuitArrestChecksSamplesAndStops(t *testing.T) {
 	}
 	if c.life.Wanted || c.life.spawn == nil || c.life.Balance != lifeStartingBalance-300 {
 		t.Fatal("arrest did not occur after a valid stopped encounter")
+	}
+	if b := w.leaderboard(c); b.Caught.Self.Score != 1 || len(b.Arrests.Top) != 0 {
+		t.Fatal("NPC detention must count once for the suspect alone")
 	}
 }
 

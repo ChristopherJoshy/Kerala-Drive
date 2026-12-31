@@ -41,6 +41,46 @@ test('batches compacted compatible plants across tiles and rebases their transfo
   assert.equal(batch.instanceMatrix.version, version)
 })
 
+test('only changed plant spans upload and pending edits survive a second sweep', () => {
+  const geometry = new T.BoxGeometry(), material = new T.MeshStandardMaterial()
+  const groups = [new T.Group(), new T.Group(), new T.Group()]
+  const plants = groups.map((group, i) => source(group, geometry, material, i))
+  const root = new T.Group(), batches = new Map()
+  batchGroves(groups, root, batches)
+  const {instanceMatrix, instanceColor} = root.children[0]
+  instanceMatrix.clearUpdateRanges()
+  instanceColor.clearUpdateRanges()
+
+  plants[1].setMatrixAt(0, new T.Matrix4().makeTranslation(7, 8, 9))
+  plants[1].setColorAt(0, new T.Color(0xff0000))
+  plants[1].instanceMatrix.needsUpdate = true
+  plants[1].instanceColor.needsUpdate = true
+  batchGroves(groups, root, batches)
+  assert.deepEqual(instanceMatrix.updateRanges, [{start:16, count:16}])
+  assert.deepEqual(instanceColor.updateRanges, [{start:3, count:3}])
+  assert.deepEqual(Array.from(instanceColor.array.slice(3, 6)), [1, 0, 0])
+  groups[2].position.set(-60, 10, -20)
+  batchGroves(groups, root, batches)
+  assert.deepEqual(instanceMatrix.updateRanges, [{start:16, count:32}])
+  assert.deepEqual(Array.from(instanceMatrix.array.slice(28, 31)), [7, 8, 9])
+  assert.deepEqual(Array.from(instanceMatrix.array.slice(44, 47)), [-58, 10, -20])
+  instanceMatrix.clearUpdateRanges()
+  instanceColor.clearUpdateRanges()
+  batchGroves(groups, root, batches)
+  assert.deepEqual(instanceMatrix.updateRanges, [])
+  assert.deepEqual(instanceColor.updateRanges, [])
+
+  // When a whole tile disappears the following span moves down. Re-entry
+  // must restore the original order even when no source version changed.
+  groups[0].visible = false
+  batchGroves(groups, root, batches)
+  assert.equal(instanceMatrix.array[12], 7)
+  groups[0].visible = true
+  batchGroves(groups, root, batches)
+  assert.equal(instanceMatrix.array[12], 0)
+  assert.equal(instanceMatrix.array[28], 7)
+})
+
 test('does not batch shadow casters and clears batches with no surviving instances', () => {
   const geometry = new T.BoxGeometry(1, 1, 1), material = new T.MeshStandardMaterial()
   const group = new T.Group(), root = new T.Group(), batches = new Map()

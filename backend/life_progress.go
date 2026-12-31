@@ -15,6 +15,7 @@ import (
 )
 
 type lifeProgress struct {
+	records
 	Return  *lifePoint    `json:"return,omitempty"`
 	Market  marketAccount `json:"market"`
 	Balance int           `json:"balance"`
@@ -29,17 +30,17 @@ func (s lifeState) progressProfile() lifeProgress {
 	if s.ride != nil && !s.boardUntil.IsZero() {
 		balance += s.ride.Fare
 	}
-	return lifeProgress{Balance: balance, Owned: s.Owned, Vehicle: s.Vehicle, Market: s.Market}
+	return lifeProgress{Balance: balance, Owned: s.Owned, Vehicle: s.Vehicle, Market: s.Market, records: s.records}
 }
 
 type progressJournal struct {
-	file      *os.File
-	offset    int64
-	accounts  map[string]lifeProgress
-	ranks     *distanceNode
-	pending   map[string]lifeProgress
-	nextFlush time.Time
-	broken    bool
+	file                              *os.File
+	offset                            int64
+	accounts                          map[string]lifeProgress
+	ranks, caught, arrests, roadKills *rankNode
+	pending                           map[string]lifeProgress
+	nextFlush                         time.Time
+	broken                            bool
 }
 
 func validProfileToken(value string) bool {
@@ -99,7 +100,8 @@ func (s *progressJournal) replay() error {
 			if p := value.Return; p != nil && (p.X < -160000 || p.X > 180000 || p.Z < -345000 || p.Z > 230000) {
 				return fmt.Errorf("invalid return point at byte %d", s.offset)
 			}
-			if !validProfileToken(token) || value.Balance < 0 || value.Metres < 0 || value.Metres > 1<<53 || value.Metres > 0 && !validName(value.Name) || !slices.Contains(value.Owned, value.Vehicle) ||
+			if !validProfileToken(token) || value.Balance < 0 || value.Metres < 0 || value.Metres > 1<<53 || !value.records.valid() ||
+				(value.Metres > 0 || value.records != (records{})) && !validName(value.Name) || !slices.Contains(value.Owned, value.Vehicle) ||
 				!slices.Contains(value.Owned, "sundown") || len(value.Owned) > len(lifeCars) || !value.Market.valid(value.Owned) {
 				return fmt.Errorf("invalid progress data at byte %d", s.offset)
 			}
@@ -143,6 +145,7 @@ func (s *progressJournal) save(entry map[string]lifeProgress) error {
 	s.offset += int64(len(line))
 	for token, value := range entry {
 		value.Owned = slices.Clone(value.Owned)
+		s.updateRank(token, s.accounts[token], value)
 		s.accounts[token] = value
 		delete(s.pending, token)
 	}
@@ -165,14 +168,14 @@ func (w *world) saveLife(changes ...lifeChange) bool {
 			continue
 		}
 		before, after := change.before.progressProfile(), c.life.progressProfile()
-		if before.Market.Revision == after.Market.Revision && before.Balance == after.Balance && before.Vehicle == after.Vehicle && slices.Equal(before.Owned, after.Owned) {
+		if before.records == after.records && before.Market.Revision == after.Market.Revision && before.Balance == after.Balance && before.Vehicle == after.Vehicle && slices.Equal(before.Owned, after.Owned) {
 			continue
 		}
 		if updates == nil {
 			updates = make(map[string]lifeProgress)
 		}
 		current := w.progress.accounts[c.profileToken]
-		after.Metres, after.Name, after.Return = current.Metres, current.Name, current.Return
+		after.Metres, after.Name, after.Return = current.Metres, c.Name, current.Return
 		updates[c.profileToken] = after
 	}
 	if err := w.progress.save(updates); err != nil {
@@ -202,5 +205,6 @@ func (w *world) openLifeProfile(c *client, token string) {
 		c.life.Owned = slices.Clone(saved.Owned)
 		c.life.Vehicle = saved.Vehicle
 		c.life.Market = saved.Market
+		c.life.records = saved.records
 	}
 }

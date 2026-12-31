@@ -43,11 +43,36 @@ export function flashPolice(milliseconds:number){
  sirenBlue.emissiveIntensity=pulse>.50&&pulse<.88&&(pulse-.50)%.19<.095?10:.06
 }
 
+// Three expands the box grid into independent corners while rounding it.
+// For a one-segment bevel the 3x3 face topology stays the same at every
+// size. Restore its index without welding UV seams or rounding attributes.
+const faceGrid=new T.BoxGeometry(1,1,1,3,3,3)
+const cornerIndex=faceGrid.index!
+const corners=new Uint16Array(faceGrid.attributes.position.count)
+for(let i=0;i<cornerIndex.count;i++)corners[cornerIndex.getX(i)]=i
+function roundedBox(size:Vec,r:number){
+ const g=new RoundedBoxGeometry(...size,1,r)
+ for(const name of ['position','normal','uv']){
+  const from=g.getAttribute(name) as T.BufferAttribute,width=from.itemSize
+  const to=new T.BufferAttribute(new Float32Array(corners.length*width),width)
+  for(let i=0;i<corners.length;i++)to.copyAt(i,from,corners[i])
+  g.setAttribute(name,to)
+ }
+ g.setIndex(cornerIndex)
+ return g
+}
+
 export class Assembly{
  private bins=new Map<Finish,T.BufferGeometry[]>()
- add(material:Finish,color:T.ColorRepresentation,geometry:T.BufferGeometry){
-  const g=geometry.index?geometry.toNonIndexed():geometry
-  if(g!==geometry)geometry.dispose()
+ add(material:Finish,color:T.ColorRepresentation,g:T.BufferGeometry){
+  // The merger requires a consistent layout. Keep existing indices on
+  // lofts, wheels and tubes. Only flat-shaded panels need a linear index.
+  if(!g.index){
+   const n=g.attributes.position.count
+   const index=n>65535?new Uint32Array(n):new Uint16Array(n)
+   for(let i=0;i<n;i++)index[i]=i
+   g.setIndex(new T.BufferAttribute(index,1))
+  }
   const tint=new T.Color(color),col=new Float32Array(g.attributes.position.count*3)
   for(let i=0;i<g.attributes.position.count;i++)tint.toArray(col,i*3)
   g.setAttribute('color',new T.BufferAttribute(col,3))
@@ -56,7 +81,7 @@ export class Assembly{
   else this.bins.set(material,[g])
  }
  box(material:Finish,color:T.ColorRepresentation,p:Vec,size:Vec,r=0,tilt=0){
-  const g=r?new RoundedBoxGeometry(...size,1,r):new T.BoxGeometry(...size)
+  const g=r?roundedBox(size,r):new T.BoxGeometry(...size)
   if(tilt)g.rotateX(tilt)
   this.add(material,color,g.translate(...p))
  }

@@ -371,6 +371,7 @@ export class Pedestrians{
  private reserved=new Set<number>()
  private deadUntil=new Map<number,number>()
  onHit?:()=>void
+ onRoadKill?:(seed:number,x:number,y:number,z:number)=>void
  onBlood?:(point:{x:number,y:number,z:number})=>void
  private district?:ReturnType<typeof localLife>
  get local(){return this.district}
@@ -546,7 +547,11 @@ export class Pedestrians{
    p.gesture=fatal?'death':'fall';p.age=0;p.watch=0;p.punch=0
    p.fall={x,z,y,angle:p.body.rotation.y,age:0,side:hit.side,slideX:canSlide?hit.x:0,slideZ:canSlide?hit.z:0,fatal}
    this.onBlood?.({x,y,z})
-   if(fatal){p.health=0;this.deadUntil.set(p.seed,Date.now()+30000)}
+   if(fatal){
+    p.health=0
+    this.deadUntil.set(p.seed,Date.now()+30000)
+    this.onRoadKill?.(p.seed,x,y,z)
+   }
    strongest=Math.max(strongest,hit.speed)
   }
   return strongest

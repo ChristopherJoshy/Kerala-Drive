@@ -12,7 +12,7 @@ import {type Peer,MotionTrack,animatedWheels,snapshot} from './snapshot'
 import {worldClock} from './clock'
 import {gameURL} from './gameOrigin'
 import {driverName} from './driverName'
-import type {DistanceBoard} from './leaderboard'
+import type {Leaderboard} from './leaderboard'
 import {lifeCatalog,loadLifeDirectory,type LifeCommand,type LifePoint,type LifeProfile,type LifeRide,type WantedPlayer} from './life'
 
 export type CombatEvent={action:'fire'|'hurt'|'punch',id?:string,target?:string,health?:number,start?:[number,number,number],end?:[number,number,number]}
@@ -37,7 +37,7 @@ export class Network {
  online=0
  listeners=false
  onListeners?:(ids:string[])=>void
- onLeaderboard?:(board:DistanceBoard)=>void
+ onLeaderboard?:(board:Leaderboard)=>void
  life?:LifeProfile
  onLife?:(profile:LifeProfile,message?:string,spawn?:LifePoint,ride?:LifeRide,arrested?:boolean)=>void
  onSpirit?:(event?:SpiritEvent)=>void
@@ -218,6 +218,7 @@ export class Network {
    if(m.type==='say')this.notify((m.name||this.name(m.id))+' · '+m.data)
   }
   ws.onclose=()=>{
+   this.roadHits=undefined
    this.onCarry?.();this.onSpirit?.()
    this.listeners=false;this.traffic.resetNetwork()
    this.admitted=false;this.online=0;this.peers=[];this.pins=[]
@@ -277,11 +278,15 @@ export class Network {
  }
  private relocated=false
  private lastRide?:string
- resetTravel(){this.relocated=true;this.lastRide=undefined}
+ private roadHits?:{seed:number,x:number,y:number,z:number}[]
+ roadHit(seed:number,x:number,y:number,z:number){
+  if(this.ready&&this.admitted&&!this.relocated)(this.roadHits??=[]).push({seed,x,y,z})
+ }
+ resetTravel(){this.relocated=true;this.lastRide=undefined;this.roadHits=undefined}
  private move(d:Driver,stamp:number,ride?:string){
-  const sent=this.send({type:'move',ride,stamp,x:d.x,z:d.z,y:d.y,a:d.a,model:d.mode==='auto'?'taxi':d.mode,
+  const sent=this.send({type:'move',ride,stamp,roadHits:this.roadHits,x:d.x,z:d.z,y:d.y,a:d.a,model:d.mode==='auto'?'taxi':d.mode,
    speed:d.mode==='walk'?Math.hypot(d.speed,d.side)*(d.speed<0?-1:1):d.speed,steer:d.steer,spin:d.spin,pitch:d.pitch,roll:d.roll,yaw:d.yaw,relocated:this.relocated||undefined})
-  if(sent)this.relocated=false
+  if(sent){this.relocated=false;this.roadHits=undefined}
   return sent
  }
  publish(d:Driver,ride?:string){

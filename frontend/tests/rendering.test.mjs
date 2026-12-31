@@ -8,7 +8,7 @@ import {readFile,readdir} from 'node:fs/promises'
 import {finishes,textureVehicle} from '../src/materials.ts'
 import {grove,meadow,trimGrove,woods} from '../src/grove.ts'
 import {finish} from '../encode.mjs'
-import {dispose,splitBlocks,onlySoil,streetDetail,terrainRing} from '../src/districtGeometry.ts'
+import {dispose,splitBlocks,onlySoil,streetDetail,surfacePatches} from '../src/districtGeometry.ts'
 import {wallFaces,WallCuller} from '../src/visibility.ts'
 import {packNormals} from '../src/decodeChunk.ts'
 import {prepareSky} from '../src/lighting.ts'
@@ -16,13 +16,14 @@ import {driverName} from '../src/driverName.ts'
 import {buildTerrain} from '../src/worldGeometry.ts'
 import {bands,supportRoadBanks} from '../src/terrain.ts'
 import {Atlas} from '../src/map.ts'
+import {LandscapeBatch} from '../src/landscapeBatch.ts'
 
 test('terrain culling retains every potentially visible triangle after a shift, including rim skirts',()=>{
  const terrain={height:()=>80,surface:()=>80,coverCode:()=>10,waterSurface:()=>undefined,
   road:()=>({edge:65}),landuse:()=>'',blocked:()=>false}
  const g=finish(buildTerrain(terrain,0,0,{step:4,size:256,radius:320})).parts.get('terrain')
  const index=g.index,original=index.array.slice(),p=g.attributes.position
- const clip=terrainRing(g,256,320)
+ const clip=surfacePatches(g,256,320)
  for(const [x,z] of [[-210,30],[480,-12],[95,140],[70,510],[-210,30]]){
   clip(x,z)
   if(x<0)assert.ok(g.drawRange.count<original.length*.65)
@@ -36,6 +37,82 @@ test('terrain culling retains every potentially visible triangle after a shift, 
   clip(x,z)
   assert.equal(index.version,version)
  }
+})
+
+test('patches preserve crossing faces, shifted terrain, mirror-only faces and unsubmitted edits',()=>{
+ const g=new T.BufferGeometry()
+ const p=[],parent=[]
+ for(const x of [-25,18,38,59]){
+  p.push(x,10,0,x,10,2,x+10,10,1)
+  for(let j=0;j<3;j++)parent.push(0,0,0,j===1?12:0)
+ }
+ g.setAttribute('position',new T.Float32BufferAttribute(p,3))
+ g.setAttribute('parentGrid',new T.Float32BufferAttribute(parent,4))
+ g.setIndex([9,10,11,3,4,5,6,7,8,0,1,2])
+ const select=surfacePatches(g,64,Infinity,6)
+ const shown=()=>Array.from(g.index.array.slice(0,g.drawRange.count))
+ const main=new T.Box3(new T.Vector3(26,20,0),new T.Vector3(27,24,2))
+ const mirror=new T.Box3(new T.Vector3(68,3,0),new T.Vector3(72,5,2))
+ assert.equal(select(0,0,b=>main.intersectsBox(b)||mirror.intersectsBox(b)),true)
+ assert.deepEqual(shown(),[3,4,5,9,10,11])
+ select(0,0,b=>b.max.x>16)
+ assert.deepEqual(shown(),[3,4,5,6,7,8,9,10,11])
+ assert.deepEqual(g.index.updateRanges,[{start:0,count:9}])
+ g.index.clearUpdateRanges()
+ select(0,0,b=>b.max.x>16&&b.min.x!==38)
+ assert.deepEqual(g.index.updateRanges,[{start:3,count:3}])
+ assert.deepEqual(shown(),[3,4,5,9,10,11])
+ assert.equal(select(0,0,()=>false),false)
+ assert.deepEqual(shown(),[])
+ select(0,0)
+ assert.deepEqual(shown(),Array.from({length:12},(_,i)=>i))
+})
+
+test('landscape slots preserve mapped heights and seams across camera turns and floating origin shifts',()=>{
+ const scene=new T.Scene(),mat=new T.MeshStandardMaterial()
+ const tiles=Array.from({length:10},(_,i)=>{
+  const g=new T.BufferGeometry(),parent=new T.Group()
+  Object.assign(parent.userData,{x:114688+1024*i,z:-9216})
+  g.setAttribute('position',new T.Float32BufferAttribute([0,1500+i,0,0,1499,16,16,1502,0],3))
+  g.setAttribute('normal',new T.InterleavedBufferAttribute(new T.InterleavedBuffer(new Int16Array([0,32767,0,0,0,32767,0,0,0,32767,0,0]),4),3,0,true))
+  for(const [key,n] of [['crop',4],['parentGrid',4],['color',3],['uv',2]])g.setAttribute(key,new T.Float32BufferAttribute(new Float32Array(3*n).fill(i+.25),n))
+  g.setIndex([0,1,2]);g.setDrawRange(0,3)
+  const m=new T.Mesh(g,mat);m.renderOrder=4;parent.add(m)
+  return m
+ })
+ const group=new LandscapeBatch(tiles[0],scene),g=group.mesh.geometry
+ const origin={x:115102.5,z:-9700.25}
+ const check=ids=>{
+  for(const i of ids){tiles[i].visible=true;group.add(tiles[i])}
+  group.flush(origin)
+  assert.equal(group.mesh.visible,!!ids.length)
+  if(!ids.length)return
+  const combined=ids.filter(i=>!tiles[i].visible)
+  assert.equal(g.drawRange.count,3*combined.length)
+  for(const [k,i] of combined.entries()){
+   const m=tiles[i],a=g.attributes
+   for(let corner=0;corner<3;corner++){
+    const v=g.index.getX(3*k+corner),src=m.geometry.index.getX(corner)
+    assert.equal(a.position.getX(v)+group.mesh.position.x,m.parent.userData.x-origin.x+m.geometry.attributes.position.getX(src))
+    assert.equal(a.position.getZ(v)+group.mesh.position.z,m.parent.userData.z-origin.z+m.geometry.attributes.position.getZ(src))
+    assert.equal(a.position.getY(v),m.geometry.attributes.position.getY(src))
+    assert.equal(a.normal.getY(v),1)
+    assert.equal(a.parentGrid.getW(v),i+.25)
+    assert.equal(a.uv.getX(v),i+.25)
+   }
+  }
+ }
+ check([0,1,2])
+ const versions=()=>[g.index.version,g.attributes.position.data.version]
+ const before=versions()
+ origin.x+=875
+ check([0,1,2]);assert.deepEqual(versions(),before)
+ check([0,2]);check([0,1,2]);check([]);check([2,0])
+ tiles[2].geometry.index.array.set([2,1,0]);tiles[2].geometry.index.needsUpdate=true
+ check([2,0])
+ origin.z-=48000
+ check([0,1,2,3,4,5,6,7,8,9])
+ assert.ok(tiles[8].visible&&tiles[9].visible)
 })
 
 test('graded hillside roads keep their banks as the mesh changes resolution, without filling bridges or streams',()=>{

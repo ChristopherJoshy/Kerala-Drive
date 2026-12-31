@@ -1,47 +1,81 @@
 import * as T from 'three/webgpu'
 
-// The shader clips concentric terrain rings. Avoid submitting triangles
-// from whole patches outside that circle. Preserve every boundary triangle,
-// including the vertical skirts, and keep one draw call per tile.
-export function terrainRing(g:T.BufferGeometry,size:number,radius:number){
+// Keep one draw per surface. Partition just the index buffer, then submit
+// only patches inside the ring and at least one active camera. A triangle
+// crossing a cell boundary belongs to one cell but expands its full bounds.
+export function surfacePatches(g:T.BufferGeometry,size:number,radius=Infinity,sink=0){
  const index=g.index!,p=g.getAttribute('position'),src=index.array as Uint16Array|Uint32Array
+ const parent=g.getAttribute('parentGrid')
  const step=size/8,bins=new Uint32Array(65),owner=new Uint8Array(src.length/3)
- const cell=(v:number)=>Math.min(7,Math.floor(v/step))
+ const cell=(v:number)=>Math.max(0,Math.min(7,Math.floor(v/step)))
+ const boxes=Array.from({length:64},()=>new T.Box3())
+ const point=new T.Vector3()
+ // Shared grid corners occur in up to six faces. Only expand a patch
+ // once per corner, rechecking it when a neighbouring patch references it.
+ const lastBox=new Uint8Array(p.count)
  for(let i=0;i<src.length;i+=3){
-  const a=src[i],b=src[i+1],c=src[i+2]
-  const x=Math.min(p.getX(a),p.getX(b),p.getX(c)),z=Math.min(p.getZ(a),p.getZ(b),p.getZ(c))
-  const k=8*cell(x)+cell(z)
+  const k=8*cell(p.getX(src[i]))+cell(p.getZ(src[i]))
   owner[i/3]=k;bins[k]+=3
+  const box=boxes[k]
+  for(let j=i;j<i+3;j++){
+   const v=src[j]
+   if(lastBox[v]===k+1)continue
+   lastBox[v]=k+1
+   point.fromBufferAttribute(p,v)
+   box.expandByPoint(point)
+   if(parent){
+    point.y+=parent.getW(v)
+    box.expandByPoint(point)
+   }
+  }
  }
  let count=0
- for(let i=0;i<65;i++){const n=bins[i];bins[i]=count;count+=n}
- const sorted=src.slice()
+ const patches:number[]=[]
+ for(let i=0;i<64;i++){
+  const n=bins[i]
+  bins[i]=count;count+=n
+  if(n){patches.push(i);boxes[i].min.y-=sink}
+ }
+ const sorted=new (src instanceof Uint32Array?Uint32Array:Uint16Array)(src.length)
  for(let i=0;i<src.length;i+=3){
   const k=owner[i/3]
   sorted[bins[k]++]=src[i];sorted[bins[k]++]=src[i+1];sorted[bins[k]++]=src[i+2]
  }
  const keep=new Uint8Array(64)
- // The streaming sweep runs every eight metres. Keep another cell for
- // triangles which touch the upper edge and for the interpolated camera.
- const reach=(radius*.98+12+size/32)**2
- return (x:number,z:number)=>{
-  let changed=false
-  for(let i=0;i<64;i++){
-   const dx=Math.max(0,Math.abs(x-((i>>3)+.5)*step)-step*.5)
-   const dz=Math.max(0,Math.abs(z-((i&7)+.5)*step)-step*.5)
-   const visible=Number(dx*dx+dz*dz<reach)
-   if(keep[i]!==visible){keep[i]=visible;changed=true}
-  }
-  if(!changed)return
+ // Allow for travel between sweeps and the interpolated driving pose.
+ const reach=(radius*.98+12)**2
+ // Keep the default usage. Three uploads DynamicDrawUsage on every
+ // submission even when the selected patches and version are unchanged.
+ return (x:number,z:number,visible?:(box:T.Box3)=>boolean)=>{
+  let dirty=false
   let used=0
-  for(let i=0;i<64;i++){
-   if(!keep[i])continue
+  let firstWrite=-1
+  for(const i of patches){
+   const box=boxes[i]
+   const dx=Math.max(0,box.min.x-x,x-box.max.x)
+   const dz=Math.max(0,box.min.z-z,z-box.max.z)
+   const draw=Number(dx*dx+dz*dz<reach&&(!visible||visible(box)))
+   if(keep[i]!==draw){keep[i]=draw;dirty=true}
+   if(!draw)continue
    const first=i?bins[i-1]:0
-   src.set(sorted.subarray(first,bins[i]),used)
+   if(dirty){
+    if(firstWrite===-1)firstWrite=used
+    src.set(sorted.subarray(first,bins[i]),used)
+   }
    used+=bins[i]-first
   }
   g.setDrawRange(0,used)
-  index.needsUpdate=true
+  if(firstWrite!==-1){
+   // A hidden mesh may still have an unsubmitted edit from an earlier
+   // selection. Include that prefix before replacing its pending range.
+   if(index.updateRanges.length){
+    firstWrite=Math.min(firstWrite,index.updateRanges[0].start)
+    index.clearUpdateRanges()
+   }
+   index.addUpdateRange(firstWrite,used-firstWrite)
+   index.needsUpdate=true
+  }
+  return used>0
  }
 }
 

@@ -9,8 +9,9 @@ import {streetBoards,StreetSigns} from './wayfinding'
 import {Roadblock} from './roadblock'
 import {dressFronts} from './frontage'
 import {paintShops} from './shopArt'
-import {dispose,splitBlocks,onlySoil,streetDetail,terrainRing} from './districtGeometry'
+import {dispose,splitBlocks,onlySoil,streetDetail,surfacePatches} from './districtGeometry'
 import {WallCuller,wallFaces} from './visibility'
+import {LandscapeBatch} from './landscapeBatch'
 import {finishes} from './materials'
 import {vehicleLights} from './vehicles'
 import * as T from 'three/webgpu'
@@ -589,7 +590,11 @@ export class Scenery{
     mesh.receiveShadow=kind!=='hillside'&&!kind.startsWith('lamp')
     if(band){
      mesh.renderOrder=Math.log2(band.step)
-     group.userData.clipTerrain=terrainRing(block,band.size,band.radius)
+     // The coarser grid can sink by at most .42 times its child radius.
+     mesh.userData.clip=surfacePatches(block,band.size,band.radius,band.step===4?0:band.radius*.105)
+    }else if(!mesh.castShadow&&!block.userData.detailEnds&&(block.index?.count??0)>=6000&&
+      (kind==='gravel'||kind==='asphalt'||kind==='marking'||kind==='glazing')){
+     mesh.userData.clip=surfacePatches(block,1024)
     }
     group.add(mesh)
    }
@@ -617,7 +622,7 @@ export class Scenery{
    for(const g of family.values())dispose(g)
    family.clear()
   }
-  for(const byMaterial of this.groveBatches.values())for(const byVariant of byMaterial.values())for(const batch of byVariant.values())batch.mesh.dispose()
+  for(const byMaterial of this.groveBatches.values())for(const byVariant of byMaterial.values())for(const batch of byVariant.values())batch.mesh?.dispose()
   this.groveBatches.clear();this.groveBatchRoot.clear()
  }
  private pendingRoad?:{key:string,work:Generator<void,T.Group>}
@@ -634,6 +639,8 @@ export class Scenery{
  private lastPlane=Infinity
  private clip=new T.Matrix4()
  private lastEye=new T.Vector3(Infinity,0,0)
+ private lastPatchX=Infinity
+ private lastPatchZ=Infinity
  private lastRotation=new T.Quaternion()
  private lastFov=0
  private lastAspect=0
@@ -647,6 +654,19 @@ export class Scenery{
  private mirrorRotation=new T.Quaternion()
  private bounds=new T.Sphere()
  private streetBox=new T.Box3()
+ private landscape=new Map<number,LandscapeBatch>()
+ private patchOffset=new T.Vector3()
+ private patchVisible=(local:T.Box3)=>{
+  const box=this.streetBox.copy(local).translate(this.patchOffset)
+  // Include the largest possible eye translation and rotation before
+  // the cached camera selection expires, also for the reflected view.
+  const {min,max}=box,eye=this.lastEye
+  const dx=Math.max(Math.abs(min.x-eye.x),Math.abs(max.x-eye.x))
+  const dy=Math.max(Math.abs(min.y-eye.y),Math.abs(max.y-eye.y))
+  const dz=Math.max(Math.abs(min.z-eye.z),Math.abs(max.z-eye.z))
+  box.expandByScalar(6+Math.sqrt(dx*dx+dy*dy+dz*dz)*(this.mirrorActive?.055:.035))
+  return this.frustum.intersectsBox(box)||this.mirrorActive&&this.reflectedView.intersectsBox(box)||!!this.rear?.intersectsBox(box)
+ }
  // Reuse the camera and reflected frusta for moving meshes. Keep near
  // shadow casters and allow for motion between padded view updates.
  visible(x:number,y:number,z:number,radius:number){
@@ -702,12 +722,14 @@ export class Scenery{
    this.capturedPlane=height;this.capturedNormal.copy(n)
    this.mirrorTime=time;this.mirrorEye.copy(camera.position);this.mirrorRotation.copy(camera.quaternion)
   }
-  if(this.lastEye.distanceToSquared(camera.position)<(this.walls.active?.12:4)&&
+  if((x-this.lastPatchX)**2+(z-this.lastPatchZ)**2<64&&
+     this.lastEye.distanceToSquared(camera.position)<(this.walls.active?.12:4)&&
      Math.abs(this.lastRotation.dot(camera.quaternion))>.99996&&
      Math.abs(camera.fov-this.lastFov)<.45&&camera.aspect===this.lastAspect&&
      this.mirrorActive===mirror&&(!mirror||this.lastMirrorNormal.dot(n)>.99996&&Math.abs(this.lastMirrorNormal.dot(surface.position)-this.lastPlane)<1))return
   this.lastMirrorNormal.copy(n);this.lastPlane=height
   this.lastEye.copy(camera.position)
+  this.lastPatchX=x;this.lastPatchZ=z
   this.lastRotation.copy(camera.quaternion)
   this.lastFov=camera.fov;this.lastAspect=camera.aspect;this.mirrorActive=mirror
   this.clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
@@ -726,11 +748,32 @@ export class Scenery{
     plane.constant+=height*k
    }
   }
+  for(const family of [this.chunks,this.woodland])for(const group of family.values()){
+   if(!group.visible)continue
+   this.patchOffset.copy(group.position)
+   for(const mesh of group.children)if(mesh instanceof T.Mesh&&mesh.userData.clip){
+    mesh.visible=mesh.userData.clip(x-group.userData.x,z-group.userData.z,this.patchVisible)
+    if(mesh.visible&&(mesh.material===this.hillside||mesh.geometry.hasAttribute('density'))){
+     let batch=this.landscape.get(mesh.renderOrder)
+     if(!batch){
+      batch=new LandscapeBatch(mesh,this.scene)
+      this.landscape.set(mesh.renderOrder,batch)
+     }
+     batch.add(mesh)
+    }
+   }
+  }
+  for(const batch of this.landscape.values())batch.flush(this.origin)
   // Three tests a sphere for each street block. Long, flat batches can
   // intersect that sphere even when every vertex is behind the camera.
   // Reuse the tight boxes from splitBlocks. Keep the entire shadow volume
   // and allow for motion and rotation until the next visibility update.
   for(const group of this.tiles.values())for(const mesh of group.children){
+   if(mesh.userData.clip){
+    this.patchOffset.copy(group.position)
+    mesh.visible=mesh.userData.clip(0,0,this.patchVisible)
+    continue
+   }
    if(!(mesh instanceof T.Mesh)||!mesh.geometry.boundingBox||!mesh.geometry.boundingSphere)continue
    const box=this.streetBox.copy(mesh.geometry.boundingBox).translate(group.position)
    const distance=box.distanceToPoint(camera.position)
@@ -808,8 +851,9 @@ export class Scenery{
    for(const [k,g] of this.chunks){
     const {size,radius}=g.userData.band
     const distance=tileDistance(x,z,g.userData.x,g.userData.z,size)
-    g.visible=distance<radius*.98+12
-    if(g.visible)g.userData.clipTerrain(x-g.userData.x,z-g.userData.z)
+    const visible=distance<radius*.98+12
+    if(visible&&!g.visible)this.lastEye.x=Infinity
+    g.visible=visible
     if(distance>Math.min(14000,radius)+size*.6+140){
      dispose(g);this.chunks.delete(k)
     }
@@ -856,8 +900,8 @@ export class Scenery{
      const g=next.value,band=g.userData.band
      if(band){
       g.visible=tileDistance(x,z,g.userData.x,g.userData.z,band.size)<band.radius*.98+12
-      if(g.visible)g.userData.clipTerrain(x-g.userData.x,z-g.userData.z)
      }
+     this.lastEye.x=Infinity
      const old=target.get(pending.key)
      if(old)dispose(old)
      target.set(pending.key,g)
@@ -889,7 +933,7 @@ export class Scenery{
     if(!key.startsWith(kind))continue
     const range=tileDistance(x,z,g.userData.x,g.userData.z,size)
     if(kind==='grass'||kind==='woods'){
-     if(kind==='grass'&&!g.visible&&range<visible)this.lastEye.x=Infinity
+     if(!g.visible&&range<visible)this.lastEye.x=Infinity
      g.visible=range<visible
     }
     if(kind==='woods')for(const mesh of g.children)
@@ -911,6 +955,11 @@ export class Scenery{
    const old=tiles.get(key)
    if(old)dispose(old)
    block.userData.low=low
+   if(tiles===this.woodland)for(const mesh of block.children){
+    if(mesh instanceof T.Mesh&&mesh.geometry.hasAttribute('density')&&(mesh.geometry.index?.count??0)>=1800){
+     mesh.userData.clip=surfacePatches(mesh.geometry,512,Infinity,31)
+    }
+   }
    if(tiles===this.vegetation){this.windfall.attach(block,bx,bz,performance.now()*.001);this.lastEye.x=Infinity}
    this.position(block,bx,bz);tiles.set(key,block)
   }

@@ -126,6 +126,7 @@ carry.onAction=action=>{
  else sound.action(action)
 }
 pedestrians.onHit=()=>traffic.onConfrontation('hit')
+pedestrians.onRoadKill=(seed,x,y,z)=>net.roadHit(seed,x,y,z)
 let destination:(Point&{name:string})|undefined
 let lastTravel=0,trip:PassengerTrip|undefined,arrivalSent=0
 const jobs=new Activities(net,d,show,mapMenu,()=>{
@@ -502,7 +503,7 @@ function menu(){
  <div class="drive-tools">
  ${menuTile('walk','walkicon',parked?ride?'Leave ride':'Enter car':'Walk','E')}
  ${menuTile('talk','voiceGlyph','Ask for a lift','B')}
- ${menuTile('leaderboard','atlas','Distance ranks')}
+ ${menuTile('leaderboard','trophy','Leaderboards')}
  ${menuTile('recover','restore','Recover','F')}
  </div></section>
  <section><h2>Garage</h2><div class="grid">${playerCars.filter(c=>net.life?.owned.includes(c.id)).map(({id,name})=>`<button data-car="${id}" aria-pressed="${id===owned}">${name}</button>`).join('')}</div>
