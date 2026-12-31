@@ -19,19 +19,25 @@ export function shoreCrossing(map:Atlas,x:number,z:number,y:number){
 export const flightTime=.68
 export function launch(p:Position&{a:number},blocked:(x:number,z:number,r:number,y:number)=>boolean,ground:(x:number,z:number)=>number,distance=4.32){
  distance=Math.min(8,Math.max(1.5,distance))
- const dx=Math.sin(p.a),dz=-Math.cos(p.a)
- let end={x:p.x,y:ground(p.x,p.z),z:p.z}
+ // Snapshot launch coordinates. The carrier can move before landing.
+ const {x:sx,y:sy,z:sz,a}=p,dx=Math.sin(a),dz=-Math.cos(a)
+ let end={x:sx,z:sz,y:ground(sx,sz)}
  const count=Math.ceil(distance/.24)
  for(let i=1;i<=count;i++){
-  const x=p.x+i*distance/count*dx,z=p.z+i*distance/count*dz,y=ground(x,z)
-  if(blocked(x,z,.31,p.y+1)||y>p.y+1.1||p.y-y>4)break
+  const u=i/count,x=sx+distance*u*dx,z=sz+distance*u*dz,y=ground(x,z)
+  const clearance=sy+1.39+u*(1-u)*4.905*flightTime**2
+  if(!Number.isFinite(y)||blocked(x,z,.31,clearance)||y>clearance)break
   end={x,y,z}
  }
- return (seconds:number)=>{
-  const u=Math.min(1,Math.max(0,seconds/flightTime))
-  return {x:p.x+(end.x-p.x)*u,z:p.z+(end.z-p.z)*u,
-   y:(p.y+1.39)*(1-u)+end.y*u+4.905*flightTime**2*u*(1-u),a:p.a}
+ // More airtime on downhill throws, without shortening the aimed distance.
+ const drop=Math.max(0,sy-end.y)
+ const duration=Math.sqrt(flightTime**2+drop/4.905)
+ const sample=(seconds:number)=>{
+  const u=Math.min(1,Math.max(0,seconds/duration))
+  return {x:sx+(end.x-sx)*u,z:sz+(end.z-sz)*u,
+   y:(sy+1.39)*(1-u)+end.y*u+4.905*duration**2*u*(1-u),a}
  }
+ return Object.assign(sample,{duration,drop})
 }
 
 export function pedestrianContact(car:MovingVehicle,pedestrian:Position,dt:number){

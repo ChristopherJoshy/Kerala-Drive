@@ -106,7 +106,7 @@ export class View{
  async loadWorld(atlas:Atlas){
   await this.renderer.init()
   await Promise.all([prepareMaps(this.renderer,this.low,this.budget.adaptive),this.init()])
-  this.land=new Scenery(this.scene,atlas)
+  this.land=new Scenery(this.scene,atlas,this.constrained)
   this.land.setupLayers(this.camera)
   return this.land
  }
@@ -451,21 +451,31 @@ export class View{
   this.sun.position.copy(anchor).add(light)
   // The shadow map already lives in world space. Reuse it between small
   // lighting steps, refreshing immediately as the vehicle moves.
-  const interval=adaptive?this.pressured?1/18:1/26:1/60
+  const interval=adaptive?this.pressured?1/15:1/26:1/60
   // A planar reflection already submits a second scene. Stagger scheduled
   // sun updates by at most one short frame. Motion still invalidates both.
   const elapsed=time-this.lastShadow
-  const stagger=adaptive&&this.land.renderingReflection&&elapsed<interval+.016
-  if((elapsed>=interval&&!stagger)||pos.distanceToSquared(this.shadowCenter)>(adaptive?2.25:.64)){
+  const stagger=adaptive&&this.land.renderingReflection&&elapsed<interval+(this.pressured?.064:.018)
+  if((elapsed>=interval&&!stagger)||pos.distanceToSquared(this.shadowCenter)>(adaptive?this.pressured?6.25:2.25:.64)){
    this.sun.shadow.needsUpdate=true
    this.lastShadow=time;this.shadowCenter.copy(pos)
   }
  }
  render(){
   const extraPass=this.land.renderingReflection||this.sun.shadow.needsUpdate
-  if(this.pipeline)this.pipeline.render()
-  else this.renderer.render(this.scene,this.camera)
-  this.land.finishPrimaryView()
+  // Reflections and shadow passes share the primary scene transforms.
+  const auto=this.scene.matrixWorldAutoUpdate
+  if(extraPass&&auto){
+   this.scene.updateMatrixWorld()
+   this.scene.matrixWorldAutoUpdate=false
+  }
+  try{
+   if(this.pipeline)this.pipeline.render()
+   else this.renderer.render(this.scene,this.camera)
+  }finally{
+   this.scene.matrixWorldAutoUpdate=auto
+   this.land.finishPrimaryView()
+  }
   return extraPass
  }
 }

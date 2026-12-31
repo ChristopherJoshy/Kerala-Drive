@@ -4,7 +4,7 @@ import {Atlas,bridgeDeck,station,deckHeight,valiyazheekkal} from '../src/map.ts'
 import {Barriers,contact,strike,driftAfterImpact} from '../src/contact.ts'
 import {Driver} from '../src/drive.ts'
 import {atmosphere,daylight,daySeconds,lunarDays,rayleighDepth} from '../src/daylight.ts'
-import {paddy,parentGrid,terrainSample,tileDistance} from '../src/terrain.ts'
+import {bands,coveredRadius,paddy,parentGrid,terrainSample,tileDistance} from '../src/terrain.ts'
 import {standingWater,traction,period} from '../src/surface.ts'
 import {gameURL} from '../src/gameOrigin.ts'
 import {Resolution} from '../src/resolution.ts'
@@ -21,6 +21,19 @@ test('native pixels survive slow frames at 30 FPS, and recover after sustained h
  assert.equal(quality.scale,.6)
  for(let i=0;i<16;i++)quality.measure(42)
  assert.equal(quality.scale,1)
+})
+
+test('parent ground survives an absent terrain tile and returns to full range on arrival',()=>{
+ for(const band of bands.slice(0,3)){
+  const {step,size,radius}=band,tiles=new Map()
+  for(let i=-4;i<=3;i++)for(let j=-4;j<=3;j++)tiles.set(step+'_'+i+'_'+j,true)
+  assert.equal(coveredRadius(12,-32,band,tiles),radius)
+  tiles.delete(step+'_-1_0')
+  assert.equal(coveredRadius(12,-32,band,tiles),Math.hypot(12,32))
+  assert.equal(coveredRadius(-1,1,band,tiles),0)
+  tiles.set(step+'_-1_0',true)
+  assert.equal(coveredRadius(-1,1,band,tiles),radius)
+ }
 })
 
 const original='../backend/data/relief.bin'

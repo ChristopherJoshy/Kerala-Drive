@@ -2,13 +2,21 @@ package main
 
 import "time"
 
+var emoteActions = map[string]struct{}{
+	"wave": {}, "row": {}, "whistle": {}, "drum": {}, "point": {},
+	"pour": {}, "shade": {}, "serve": {}, "clap": {}, "catch": {},
+	"kick": {}, "taste": {}, "salute": {}, "stretch": {}, "jump": {},
+	"cheer": {}, "dance": {}, "bow": {}, "heart": {}, "victory": {},
+}
+
 // Cosmetic gestures only. Pick positions and recipients on the server.
 // Pranks are opt-in for both players and cannot change a wallet or a pose.
 func (w *world) gesture(c *client, m message, now time.Time) {
 	if !c.lifePoseFresh(now) || c.Model != "walk" || c.carry != nil || now.Sub(c.lastGesture) < 1200*time.Millisecond {
 		return
 	}
-	if m.Action != "wave" && m.Action != "pop" && m.Action != "take" {
+	_, emote := emoteActions[m.Action]
+	if !emote && m.Action != "pop" && m.Action != "take" {
 		return
 	}
 	c.lastGesture = now

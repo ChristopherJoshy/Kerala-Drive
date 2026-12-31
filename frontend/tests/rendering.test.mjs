@@ -14,6 +14,8 @@ import {packNormals} from '../src/decodeChunk.ts'
 import {prepareSky} from '../src/lighting.ts'
 import {driverName} from '../src/driverName.ts'
 import {buildTerrain} from '../src/worldGeometry.ts'
+import {bands,supportRoadBanks} from '../src/terrain.ts'
+import {Atlas} from '../src/map.ts'
 
 test('terrain culling retains every potentially visible triangle after a shift, including rim skirts',()=>{
  const terrain={height:()=>80,surface:()=>80,coverCode:()=>10,waterSurface:()=>undefined,
@@ -33,6 +35,32 @@ test('terrain culling retains every potentially visible triangle after a shift, 
   const version=index.version
   clip(x,z)
   assert.equal(index.version,version)
+ }
+})
+
+test('graded hillside roads keep their banks as the mesh changes resolution, without filling bridges or streams',()=>{
+ const atlas=new Atlas()
+ atlas.height=()=>1500
+ atlas.coverCode=()=>10
+ atlas.roadHeight=()=>1520
+ const road=['r',8,0,'Hillside',12,[0,32,160,32]]
+ atlas.index(road)
+ for(const band of bands.slice(0,2)){
+  const g=finish(buildTerrain(atlas,0,0,band)).parts.values().next().value
+  const {position:p,parentGrid:parent}=g.attributes
+  const stride=band.size/band.step+1,index=(x,z)=>x/band.step*stride+z/band.step
+  const h=(x,z)=>p.getY(index(x,z))+(band.step===4?parent.getW(index(x,z)):0)
+  const before=h(64,32),far=h(64,64)
+  const apply=()=>finish(supportRoadBanks(atlas,g,0,0,band))
+  road[2]=4;apply();assert.equal(h(64,32),before)
+  road[2]=0;atlas.waterSurface=()=>1498;apply();assert.equal(h(64,32),before)
+  delete atlas.waterSurface
+  apply()
+  assert.ok(Math.abs(h(64,32)-1519.02)<.01)
+  assert.equal(h(64,64),far)
+  if(band.step===4)assert.ok(Math.abs(h(64,40)-(far+1519.02)*.5)<.01)
+  else assert.ok(Math.abs(p.getY(index(64,32))+parent.getW(index(64,32))-before)<.01)
+  assert.ok(p.array.every(Number.isFinite)&&parent.array.every(Number.isFinite))
  }
 })
 

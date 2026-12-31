@@ -4,7 +4,7 @@ export const audioChannels=[
 ] as const
 export type AudioChannel=(typeof audioChannels)[number][0]
 export type AudioLevels=Record<AudioChannel,number>
-const defaults:AudioLevels={master:115,effects:125,engine:145,ambience:135,music:65,voice:125,chatter:135}
+const defaults:AudioLevels={master:105,effects:105,engine:115,ambience:110,music:65,voice:145,chatter:125}
 const storageKey='kerala-audio-mix'
 export function audioLevel(value:unknown,fallback:number){
  return typeof value==='number'&&Number.isFinite(value)?Math.round(Math.min(200,Math.max(0,value))):fallback
@@ -56,13 +56,17 @@ export class AudioMix {
   this.context=context
   const master=this.bus('master')
   const limiter=context.createDynamicsCompressor()
-  limiter.threshold.value=-5
-  limiter.knee.value=6
-  limiter.ratio.value=16
-  limiter.attack.value=.003
-  limiter.release.value=.16
+ limiter.threshold.value=-11
+ limiter.knee.value=18
+ limiter.ratio.value=8
+ limiter.attack.value=.005
+ limiter.release.value=.24
   const peak=context.createWaveShaper()
-  peak.curve=Float32Array.from({length:4097},(_,index)=>Math.max(-.98,Math.min(.98,index/2048-1)))
+ peak.curve=Float32Array.from({length:4097},(_,index)=>{
+  const x=index/2048-1,level=Math.abs(x)
+  const limited=level<=.68?level:.68+.3*(1-Math.exp(-(level-.68)/.3))
+  return Math.sign(x)*limited
+ })
   peak.oversample='2x'
   master.connect(limiter).connect(peak).connect(context.destination)
   for(const [channel] of audioChannels){

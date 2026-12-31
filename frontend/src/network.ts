@@ -1,3 +1,5 @@
+import {isEmote} from './emotes'
+import type {SpiritEvent} from './haunting'
 import {oneShot,type Gesture} from './gestures'
 import {walkingPerson,walkPace} from './people'
 import type {CarryEvent} from './carry'
@@ -13,7 +15,7 @@ import {driverName} from './driverName'
 import type {DistanceBoard} from './leaderboard'
 import {lifeCatalog,loadLifeDirectory,type LifeCommand,type LifePoint,type LifeProfile,type LifeRide,type WantedPlayer} from './life'
 
-export type CombatEvent={action:'fire'|'hurt',id?:string,target?:string,health?:number,start?:[number,number,number],end?:[number,number,number]}
+export type CombatEvent={action:'fire'|'hurt'|'punch',id?:string,target?:string,health?:number,start?:[number,number,number],end?:[number,number,number]}
 export type Pin={id:string,name:string,x:number,z:number}
 function nameplate(id:string){
  const tag=document.createElement('button')
@@ -38,6 +40,11 @@ export class Network {
  onLeaderboard?:(board:DistanceBoard)=>void
  life?:LifeProfile
  onLife?:(profile:LifeProfile,message?:string,spawn?:LifePoint,ride?:LifeRide,arrested?:boolean)=>void
+ onSpirit?:(event?:SpiritEvent)=>void
+ punch(reach:number){
+  if(this.ready&&this.admitted&&this.move(this.driver,Math.round(worldClock.now()),this.lastRide))
+   this.send({type:'combat',action:'punch',speed:reach})
+ }
  onCombat?:(event:CombatEvent)=>void
  shoot(end:T.Vector3){
   if(!this.ready||!this.admitted||!this.move(this.driver,Math.round(worldClock.now()),this.lastRide))return
@@ -82,7 +89,7 @@ export class Network {
  private self=''
  get playerID(){return this.self}
  actor(id:string){return this.objects.get(id)?.obj}
- hiddenWalkers=new Set<string>()
+ hiddenWalkers=new Map<string,T.Group>()
  lifting=new Set<string>()
  onCarry?:(event?:CarryEvent)=>void
  private nextFleet=0
@@ -118,9 +125,10 @@ export class Network {
     return
    }
    const m=JSON.parse(e.data)
+   if(m.type==='spirit'){this.onSpirit?.(m);return}
    if(m.type==='combat'){
     if(!this.muted.has(m.id)){
-     if(m.id)this.gestures.set(m.id,{kind:'shoot',at:performance.now()})
+     if(m.id)this.gestures.set(m.id,{kind:m.action==='punch'?'punch':'shoot',at:performance.now()})
      if(m.target)this.gestures.set(m.target,{kind:'flinch',at:performance.now()})
      this.onCombat?.(m)
     }
@@ -128,7 +136,7 @@ export class Network {
    }
    if(m.type==='carry'){this.onCarry?.(m);return}
    if(m.type==='gesture'&&!this.muted.has(m.id)){
-    this.gestures.set(m.id,{kind:m.action==='wave'?'wave':'grab',at:performance.now()})
+    this.gestures.set(m.id,{kind:isEmote(m.action)?m.action:'grab',at:performance.now()})
     if(m.action==='pop'){
      this.onPop?.(m.target)
      if(m.target!==this.self)this.gestures.set(m.target,{kind:'flinch',at:performance.now()})
@@ -180,9 +188,9 @@ export class Network {
     this.onReturn?.(m.spawn??m.resume)
     this.pingClock()
     this.admitted=true;this.queued=0;sessionStorage.setItem('session',m.token)
-    this.send({type:'combat',action:'duels',data:localStorage.duels==='on'?'on':'off'})
+    this.send({type:'combat',action:'duels',data:localStorage.duels!=='off'?'on':'off'})
     if(typeof m.health==='number')this.onCombat?.({action:'hurt',target:this.self,health:m.health})
-    if(localStorage.chaos==='on')this.send({type:'carry',action:'chaos',data:'on'})
+    if(localStorage.chaos!=='off')this.send({type:'carry',action:'chaos',data:'on'})
     this.muted=new Set(Object.keys(m.muted??{}))
     if(m.lifeWorld&&m.profile){
      this.profileConflict=false
@@ -210,7 +218,7 @@ export class Network {
    if(m.type==='say')this.notify((m.name||this.name(m.id))+' · '+m.data)
   }
   ws.onclose=()=>{
-   this.onCarry?.()
+   this.onCarry?.();this.onSpirit?.()
    this.listeners=false;this.traffic.resetNetwork()
    this.admitted=false;this.online=0;this.peers=[];this.pins=[]
    this.names.clear();this.talking.clear()
@@ -337,22 +345,23 @@ export class Network {
   // Project into CSS pixels so dynamic resolution cannot blur the lettering.
   this.reservations.length=0
   for(const [id,{pos,obj,tag}] of this.objects){
-   if(!obj.visible&&(!this.riders[id]||!this.land.visible(obj.position.x,obj.position.y+1,obj.position.z,7))){tag.hidden=true;continue}
-   const p=this.projected.copy(obj.position)
+   const carried=this.hiddenWalkers.get(id)
+   if(!carried?.visible&&!obj.visible&&(!this.riders[id]||!this.land.visible(obj.position.x,obj.position.y+1,obj.position.z,7))){tag.hidden=true;continue}
+   const p=this.projected.copy(carried?.position??obj.position)
    const metres=Math.round(Math.hypot(pos.x-this.driver.x,pos.z-this.driver.z,(pos.y??this.driver.y)-this.driver.y))
-   p.y+=pos.model==='walk'?2.46:(obj.userData.height??(pos.model==='bus'?3.72:2.32))+.51
+   p.y+=carried?(carried.children[0]?.rotation.z?1.08:2.2):pos.model==='walk'?2.46:(obj.userData.height??(pos.model==='bus'?3.72:2.32))+.51
    p.project(camera)
-   const visible=p.z>=0&&p.z<1&&Math.abs(p.x)<1&&Math.abs(p.y)<1
+   const visible=p.z>=0&&p.z<1&&Math.abs(p.x)<1.02&&p.y> -1&&p.y<(metres<9?2:1.1)
    if(tag.hidden===visible)tag.hidden=!visible
    if(!visible)continue
    const label=tag.querySelector('span')!,name=this.name(id)
    const sub=tag.lastElementChild!,distance=metres+' m'
    if(sub.textContent!==distance)sub.textContent=distance
    tag.classList.toggle('tracking',this.following===id)
-   const x=Math.round((1+p.x)*innerWidth/2)
-   let y=Math.round((1-p.y)*innerHeight/2)
-   for(let row=0;row<4&&this.reservations.some(r=>Math.abs(r.x-x)<155&&Math.abs(r.y-y)<29);row++)y-=30
-   if(y<32){tag.hidden=true;continue}
+   const x=Math.max(78,Math.min(innerWidth-78,Math.round((1+p.x)*innerWidth/2)))
+   let y=Math.max(36,Math.round((1-p.y)*innerHeight/2))
+   const step=y<156?30:-30
+   for(let row=0;row<5&&this.reservations.some(r=>Math.abs(r.x-x)<155&&Math.abs(r.y-y)<29);row++)y+=step
    this.reservations.push({x,y})
    if(label.textContent!==name)label.textContent=name
    tag.classList.toggle('speaking',this.speaking(id))

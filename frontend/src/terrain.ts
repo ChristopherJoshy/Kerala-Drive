@@ -1,4 +1,4 @@
-import {Color} from 'three/webgpu'
+import {Color,type BufferGeometry} from 'three/webgpu'
 import {Atlas,clamp} from './map.ts'
 
 // Fixed world grids, each four times coarser than the previous one. The
@@ -11,6 +11,18 @@ export const bands=[
 ]
 export function tileDistance(x:number,z:number,ox:number,oz:number,size:number){
  return Math.hypot(x-clamp(x,ox,ox+size),z-clamp(z,oz,oz+size))
+}
+// Only lower a parent mesh where its finer grid actually exists. This
+// includes the corners of diagonal tiles and negative world coordinates.
+export function coveredRadius(x:number,z:number,band:typeof bands[number],tiles:ReadonlyMap<string,unknown>){
+ const {size,step,radius}=band
+ let covered=radius
+ for(let i=Math.floor((x-radius)/size);i<=Math.floor((x+radius)/size);i++)
+  for(let j=Math.floor((z-radius)/size);j<=Math.floor((z+radius)/size);j++){
+   if(tiles.has(step+'_'+i+'_'+j))continue
+   covered=Math.min(covered,tileDistance(x,z,i*size,j*size,size))
+  }
+ return covered
 }
 export function paddy(use:string,height:number){
  return use==='i'||use==='a'&&height<35
@@ -74,6 +86,50 @@ export function parentGrid(map:Atlas,step:number){
   return {y:l.y*left+r.y*right+m.y*mid,tint}
  }
 }
+// The 16 m grid normally samples the raw DEM. At distance that exposes the
+// vertical back of graded ghat roads. Keep a bank under dry, at-grade lanes.
+// Run this at handoff for old packed terrain and locally generated terrain.
+// Both sides of the LOD transition must use the same triangular interpolation.
+export function* supportRoadBanks(map:Atlas,g:BufferGeometry,ox:number,oz:number,band:typeof bands[number]){
+ const {step,size}=band
+ if(step>16)return
+ const n=size/16,stride=n+1,delta=new Float32Array(stride*stride)
+ let changed=false
+ for(let i=0;i<=n;i++){
+  if(i%8===7)yield
+  for(let j=0;j<=n;j++){
+   const x=ox+i*16,z=oz+j*16,{s,edge}=map.road(x,z)
+   if(!s||edge>=8||s.road[2]&12)continue
+   const gap=map.roadHeight(s,x,z)-map.height(x,z)
+   if(gap<=.7||map.waterSurface(x,z,16)!==undefined||map.coverCode(x,z)===80)continue
+   const t=clamp((8-edge)/7,0,1)
+   delta[i*stride+j]=(gap-.7)*t*t*(3-2*t)
+   changed=true
+  }
+ }
+ if(!changed)return
+ const p=g.getAttribute('position'),parent=g.getAttribute('parentGrid')
+ // Also update duplicated rim vertices and meshes reordered by Meshopt.
+ for(let k=0;k<p.count;k++){
+  const x=clamp(Math.round(p.getX(k)/step)*step/16,0,n),z=clamp(Math.round(p.getZ(k)/step)*step/16,0,n)
+  if(step===16){
+   const rise=delta[x*stride+z]
+   p.setY(k,p.getY(k)+rise)
+   parent.setW(k,parent.getW(k)-rise)
+  }else{
+   const i=Math.min(n-1,Math.floor(x)),j=Math.min(n-1,Math.floor(z))
+   const u=x-i,v=z-j,b=i*stride+j
+   const rise=delta[b]*(1-Math.max(u,v))+delta[b+stride+1]*Math.min(u,v)+delta[b+(u>v?stride:1)]*Math.abs(u-v)
+   parent.setW(k,parent.getW(k)+rise)
+  }
+ }
+ if(step===16){
+  // The packed sphere predates the lift. Normals follow the new surface.
+  g.boundingSphere=null;g.boundingBox=null
+  g.deleteAttribute('normal');g.computeVertexNormals()
+ }
+}
+
 export function terrainSample(map:Atlas,x:number,z:number,step:number){
  if(step>4)return {...landscape(map,x,z,step),crop:0,paved:0,sand:0}
  const {s,edge}=map.road(x,z),bridge=s&&s.road[2]&4

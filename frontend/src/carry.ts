@@ -7,10 +7,10 @@ import type {Scenery} from './scenery.ts'
 import type {Network} from './network.ts'
 import {dist} from './map.ts'
 import {remoteModel,removeModel,setPose} from './vehicles.ts'
-import {flightTime,launch} from './pedestrianContact.ts'
+import {launch} from './pedestrianContact.ts'
 
 type Pose={x:number,y:number,z:number,a:number}
-export type CarryEvent=Pose&{id:string,target:string,distance?:number,grabbed?:boolean,knot?:number,action:'seat'|'rideInvite'|'hold'|'tie'|'throw'|'release'|'invite'|'error',name?:string,message?:string,parked?:Pose&{model?:string}}
+export type CarryEvent=Pose&{id:string,target:string,distance?:number,seat?:number,ritual?:boolean,anchor?:Pose,grabbed?:boolean,knot?:number,action:'seat'|'rideInvite'|'hold'|'tie'|'throw'|'release'|'invite'|'liftInvite'|'error',name?:string,message?:string,parked?:Pose&{model?:string}}
 type Actor={motion?:ReturnType<typeof walkingPerson>|ReturnType<typeof streetDog>,dog:boolean,event:CarryEvent,rig:T.Group,body:T.Mesh,belts:T.Group,vehicle?:T.Group,npc?:ReturnType<Pedestrians['takeNearby']>,flight?:ReturnType<typeof launch>,at:number}
 const strap=new T.MeshStandardMaterial({color:0xff952d,roughness:.78,...finishes.fabric})
 const loop=new T.TubeGeometry(new T.CatmullRomCurve3([
@@ -22,7 +22,7 @@ export class Carry{
  onLanded?:()=>void
  onAction?:(action:'grab'|'rope'|'throw'|'land')=>void
  private links=new Map<string,Actor>()
- private invite?:{ride:boolean,id:string,name:string,until:number}
+ private invite?:{ride:boolean,lift:boolean,id:string,name:string,until:number}
  private self?:Actor
  private bar=document.createElement('div')
  private last=''
@@ -69,10 +69,10 @@ export class Carry{
  private aim(){
   if(!this.charging||!this.lifting)return
   const {x,z}=this.land.origin
-  const arc=launch(this.driver,this.land.blocked,this.floor,this.distance())
+  const arc=this.trajectory(this.driver,this.distance())
   const points=this.guide.geometry.getAttribute('position')
   for(let i=0;i<25;i++){
-   const v=arc(i*flightTime/24)
+   const v=arc(i*arc.duration/24)
    points.setXYZ(i,v.x-x,v.y+.09,v.z-z)
    if(i===24){
     this.marker.position.set(v.x-x,v.y+.09,v.z-z)
@@ -96,6 +96,11 @@ export class Carry{
   document.getElementById('hud')!.append(this.bar,this.readout)
   net.onCarry=e=>e?this.receive(e):this.clear()
  }
+ private key(e:CarryEvent){return e.seat?e.id+':'+e.target:e.id}
+ private hasRiders(){
+  for(const a of this.links.values())if(a.event.id===this.me&&a.event.seat)return true
+  return false
+ }
  private get me(){return this.net.playerID}
  get restrained(){return !!this.self?.event.grabbed&&this.riding&&!this.self.flight}
  get active(){return !!this.self}
@@ -109,7 +114,7 @@ export class Carry{
    if(actor.dog)actor.body.geometry.dispose()
   }
   if(actor.vehicle)removeModel(actor.vehicle)
-  this.links.delete(actor.event.id)
+  this.links.delete(this.key(actor.event))
   if(!actor.npc){
    this.net.hiddenWalkers.delete(actor.event.target)
    const walker=this.net.actor(actor.event.target)
@@ -120,8 +125,14 @@ export class Carry{
   if(this.self===actor){this.self=undefined;this.cancelThrow()}
  }
  private floor=(x:number,z:number)=>this.land.atlas.surface(x,z,this.driver.y)
+ private trajectory(from:Pose,range?:number){
+  const map=this.land.atlas
+  // A shoulder-height throw clears roadside rails. Buildings and other
+  // solid obstacles still stop it. All viewers use the thrower's elevation.
+  return launch(from,this.land.crossingBank,(x,z)=>map.immersion(x,z,from.y)??map.surface(x,z,from.y),range)
+ }
  private release(actor:Actor){
-  const e=actor.event,p=e.parked??e
+  const e=actor.event,p=e.anchor??e.parked??e
   if(actor.npc||e.target===this.me){
    const offset=actor.belts.visible||!actor.motion?2.22:1.1
    let x=p.x+Math.cos(p.a)*offset,z=p.z+Math.sin(p.a)*offset
@@ -141,6 +152,7 @@ export class Carry{
    if(this.self.event.id===this.me&&!this.self.event.parked)Object.assign(this.self.event,{x:this.driver.x,y:this.driver.y,z:this.driver.z,a:this.driver.a})
    this.release(this.self)
   }
+  if(this.hasRiders())this.send('release')
   this.invite=undefined
   this.buttons()
  }
@@ -151,24 +163,26 @@ export class Carry{
  }
  private receive(e:CarryEvent){
   if(e.action==='error'){this.notify(e.message??'Unavailable');return}
-  if(e.action==='invite'||e.action==='rideInvite'){
+  if(e.action==='invite'||e.action==='rideInvite'||e.action==='liftInvite'){
    if(this.active||this.driver.mode!=='walk'||this.driver.swimming){this.send('release',e.target);return}
-   this.invite={ride:e.action==='rideInvite',id:e.target,name:e.name??'Driver',until:performance.now()+12000}
+   this.invite={ride:e.action==='rideInvite',lift:e.action==='liftInvite',id:e.target,name:e.name??'Driver',until:performance.now()+12000}
    this.buttons()
    return
   }
-  let actor=this.links.get(e.id)
+  const key=this.key(e)
+  let actor=this.links.get(key)
   if(e.action==='release'||e.action==='throw'){
    if(!actor||actor.event.target!==e.target)return
    this.net.lifting.delete(e.id)
    if(actor===this.self)this.cancelThrow()
    if(e.action==='release'){
     actor.event={...e,parked:actor.event.parked}
-    this.release(actor)
+    if(e.ritual&&actor.npc){actor.npc.dismiss();this.remove(actor)}
+    else this.release(actor)
    }else{
     if(dist(e,this.driver)<14)this.onAction?.('throw')
     actor.event=e;actor.at=performance.now()
-    actor.flight=launch(e,this.land.blocked,this.floor,e.distance)
+    actor.flight=this.trajectory(e,e.distance)
    }
    this.buttons()
    return
@@ -191,7 +205,7 @@ export class Carry{
     belts.add(band)
    }
    rig.add(body,belts);this.scene.add(rig)
-   actor={event:e,rig,body,belts,motion,npc,dog,at:performance.now()};this.links.set(e.id,actor)
+   actor={event:e,rig,body,belts,motion,npc,dog,at:performance.now()};this.links.set(key,actor)
   }
   actor.event=e;actor.belts.visible=e.action==='tie'
   if(this.self===actor&&!this.lifting)this.cancelThrow()
@@ -204,11 +218,26 @@ export class Carry{
     this.scene.add(actor.vehicle)
    }
   }
-  if(e.id===this.me||e.target===this.me){this.self=actor;this.invite=undefined}
+  if(e.id===this.me&&!e.seat||e.target===this.me){this.self=actor;this.invite=undefined}
   if(e.action==='hold')this.net.lifting.add(e.id)
   else this.net.lifting.delete(e.id)
-  if(!actor.npc)this.net.hiddenWalkers.add(e.target)
+  if(!actor.npc)this.net.hiddenWalkers.set(e.target,actor.rig)
   this.buttons()
+ }
+ // Search the direction the player is facing first. Use collision geometry
+ // rather than a list of named props, so walls, trunks and posts all work.
+ private anchor(){
+  const d=this.driver
+  for(const offset of [0,.29,-.29,.61,-.61,1,-1,1.5,-1.5,2,-2,2.6,-2.6,Math.PI]){
+   const dx=Math.sin(d.a+offset),dz=-Math.cos(d.a+offset)
+   for(let r=.46;r<2.8;r+=.24){
+    const x=d.x+dx*r,z=d.z+dz*r
+    if(!this.land.blocked(x,z,.24,d.y))continue
+    const at=Math.max(.2,r-.24),X=d.x+dx*at,Z=d.z+dz*at,y=this.floor(X,Z)
+    if(Math.abs(y-d.y)<1.45)return {x:X,y,z:Z}
+    break
+   }
+  }
  }
  private nearby(){
   const d=this.driver
@@ -226,6 +255,15 @@ export class Carry{
     }
     return
    }
+   if(code==='KeyO'&&this.lifting){
+    const anchor=this.anchor()
+    if(anchor)this.net.carryAction('tie',undefined,{...anchor,data:'anchor'})
+    else this.notify('Face a nearby post, tree or wall')
+    return
+   }
+   if(code==='KeyX'&&actor.npc&&!actor.dog&&actor.event.action==='tie'){
+    this.send('ritual');return
+   }
    const a=code==='KeyU'?'release':code==='KeyT'?'tie':''
    if(!a||a!=='release'&&(!this.lifting||d.mode!=='walk'))return
    if(a==='tie'&&(!this.parked()||dist(this.parked()!,d)>5)){this.notify('Stand within 5 m of your parked car');return}
@@ -236,9 +274,10 @@ export class Carry{
    if(code==='KeyU'||code==='KeyG'){
     this.send(code==='KeyG'&&d.mode==='walk'&&!d.swimming?'accept':'release',this.invite.id);this.invite=undefined
    }
-  }else if(code==='KeyG'&&!d.swimming){
+  }else if(code==='KeyU'&&this.hasRiders())this.send('release')
+  else if(code==='KeyG'&&!d.swimming||code==='KeyB'&&d.mode==='walk'){
    const other=this.nearby()
-   if(other){this.send(d.mode==='walk'?'ask':'offer',other.id);return}
+   if(other){this.send(d.mode==='walk'?code==='KeyB'?'request':'ask':'offer',other.id);return}
    if(d.mode!=='walk')return
    const npc=this.people.nearestPerson(d.x,d.y,d.z,true)
    if(!npc||npc.distance>2.5){this.notify('Walk closer to someone');return}
@@ -254,7 +293,10 @@ export class Carry{
    if(!a.flight){
     if(this.lifting){
      options.push(['Y','Hold to throw'])
-     if(car&&dist(car,d)<=5)options.push(['T','Tie · ₹100'])
+     if(car&&dist(car,d)<=5)options.push(['T','Roof · ₹100'])
+     options.push(['O','Tie here · ₹100'])
+    }else if(a.event.action==='tie'&&a.npc&&!a.dog&&d.mode==='walk'){
+     options.push(['X','Dark magic'])
     }
     if(this.restrained){
      if(a.event.action==='tie'){
@@ -264,15 +306,19 @@ export class Carry{
     }else options.push(['U',this.riding?a.event.action==='seat'?'Leave ride':'Get free':'Release'])
    }
   }else if(this.invite){
-   options.push(['G',this.invite.name+(this.invite.ride?' · Accept ride':' · Allow carry, throw & tie')],['U','Decline'])
+   options.push(['G',this.invite.name+(this.invite.ride?' · Accept ride':this.invite.lift?' · Lift them':' · Allow carry')],['U','Decline'])
   }else if(this.me&&!d.swimming&&(d.mode==='walk'||Math.abs(d.speed)<1)){
    const peer=this.nearby()
-   if(peer)options.push(['G',(d.mode!=='walk'?'Offer ride · ':localStorage.chaos==='on'?'Grab / ask ':'Ask ')+this.net.name(peer.id)])
+   if(peer){
+    options.push(['G',(d.mode==='walk'?'Carry ':'Offer ride · ')+this.net.name(peer.id)])
+    if(d.mode==='walk')options.push(['B','Carry me'])
+   }
    else if(d.mode==='walk'){
     const npc=this.people.nearestPerson(d.x,d.y,d.z,true)
     if(npc&&npc.distance<=2.5)options.push(['G',npc.dog?'Pick up dog':'Carry'])
    }
   }
+  if(!a&&this.hasRiders())options.push(['U','Let riders out'])
   // Keep the captured button mounted if walking past the car changes the tie option.
   if(this.aiming&&this.lifting)return
   const id=JSON.stringify(options)
@@ -312,7 +358,7 @@ export class Carry{
   if(!actor||!this.riding)return false
   const e=actor.event
   const car=this.net.actor(e.id)
-  const p=actor.flight?.((performance.now()-actor.at)/1000)??e.parked??(car?.visible?
+  const p=actor.flight?.((performance.now()-actor.at)/1000)??e.anchor??e.parked??(car?.visible?
    {x:car.position.x+this.land.origin.x,y:car.position.y,z:car.position.z+this.land.origin.z}:
    this.net.peers.find(c=>c.id===e.id)??e)
   const d=this.driver
@@ -335,7 +381,7 @@ export class Carry{
    if(actor.flight){
     rig.visible=true
     const elapsed=(performance.now()-actor.at)/1000,q=actor.flight(elapsed)
-    const u=Math.min(1,elapsed/flightTime)
+    const u=Math.min(1,elapsed/actor.flight.duration)
     rig.position.set(q.x-origin.x,q.y,q.z-origin.z)
     rig.rotation.set(0,-q.a,0)
     body.rotation.set(-Math.sin(u*Math.PI)*.72,0,-Math.PI*.5*(1-u))
@@ -344,10 +390,20 @@ export class Carry{
     body.position.z-=.43*(1-u)
     if(u>=1){
      if(dist(q,d)<14)this.onAction?.('land')
-     if(npc)npc.restore(q.x,q.y,q.z,local)
+     if(npc)npc.restore(q.x,q.y,q.z,local,actor.flight.drop)
      if(e.target===this.me){d.place(q.x,q.z,q.a);d.y=q.y}
      this.remove(actor)
     }
+    continue
+   }
+   if(e.anchor){
+    const p=e.anchor
+    rig.visible=true;rig.position.set(p.x-origin.x,p.y,p.z-origin.z)
+    rig.rotation.set(0,-p.a,0)
+    body.rotation.set(.06,0,0);body.position.set(0,0,0)
+    actor.belts.rotation.x=Math.PI/2
+    actor.belts.position.set(0,actor.dog?.32:1.03,.12)
+    actor.belts.scale.set(.56,1.7,.75)
     continue
    }
    if(actor.vehicle&&e.parked)setPose(actor.vehicle,e.parked,this.land)
@@ -364,7 +420,7 @@ export class Carry{
    }
    if(e.action==='seat'){
     const eye=car?.userData.eye??[.41,1.23,.3]
-    body.position.set(-eye[0],Math.max(.018,eye[1]-1.01),eye[2]+.035)
+    body.position.set(e.seat===3?eye[0]:-eye[0],Math.max(.018,eye[1]-1.01),eye[2]+(e.seat===1?.035:.82))
     continue
    }
    const top=tied?(car?.userData.height??1.62)+.21:1.43+Math.sin(t*9)*.034

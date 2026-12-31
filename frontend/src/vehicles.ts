@@ -17,6 +17,7 @@ import {rimLock} from './steering.ts'
 import {animateShifter} from './vehicleGearshift.ts'
 import {steerTraffic,closingTraffic,settleTraffic,type Chassis} from './trafficMotion.ts'
 import {TrafficDriver,type Reaction,type FootPose,type Confrontation} from './trafficDriver.ts'
+import {sightDistance} from './shotEffects.ts'
 
 const templates=new Map<string,T.Group>()
 export function animatePoliceLights(){flashPolice(worldClock.now())}
@@ -160,7 +161,8 @@ export type TrafficPose={id:string,kind:string,owner:string,x:number,y:number,z:
 export type NPC=TrafficBody&{vehicle:T.Group,id:Mode,label:string,track:Road,at:number,dir:number,wait:number,distance:number,cruise?:number,initialized?:boolean,lastStop?:number,turn?:Exit,hornDelay?:number,blocked?:number,uid?:string,sent?:number,horn?:number,remote?:{motion:MotionTrack,pos:Peer},
  trip?:TrafficTrip,goal?:Point,planAfter?:number,tripCount?:number,bias?:number,passUntil?:number,
  steer?:number,lean?:number,nod?:number,spin?:number,previousSpeed?:number,previousYaw?:number,
- reaction?:Reaction,pursuing?:string,until?:number,driver?:TrafficDriver,foot?:FootPose,retryExit?:number}
+ reaction?:Reaction,pursuing?:string,until?:number,driver?:TrafficDriver,foot?:FootPose,retryExit?:number,
+ driverHealth?:number,driverDead?:boolean}
 export class Traffic {
  cars:NPC[]=[]
  distant=new DistantTraffic()
@@ -170,6 +172,44 @@ export class Traffic {
  shared=false
  private retired=new Set<string>()
  onConfrontation:(kind:Confrontation)=>void=()=>{}
+ private driverAt(origin:T.Vector3,dir:T.Vector3,distance:number){
+  let best=distance,hit:NPC|undefined,foot=false
+  for(const c of this.cars){
+   if(c.remote||c.driverDead)continue
+   if(c.driver){
+    if(c.driver.dead)continue
+    const [x,y,z]=c.driver.pose
+    const d=sightDistance(origin,dir,x,y,z,1.8,.48)
+    if(d<best){best=d;hit=c;foot=true}
+    continue
+   }
+   if(Math.abs(origin.x-c.x)>best+8||Math.abs(origin.z-c.z)>best+8)continue
+   const seat=c.vehicle.getObjectByName('occupant')
+   if(!seat||!seat.visible)continue
+   const at=seat.getWorldPosition(new T.Vector3())
+   const d=sightDistance(origin,dir,at.x+(this.land.origin?.x??0),at.y,at.z+(this.land.origin?.z??0),1.7,.48)
+   if(d<best){best=d;hit=c;foot=false}
+  }
+  return hit?{hit,distance:best,foot}:undefined
+ }
+ sight(origin:T.Vector3,dir:T.Vector3,distance:number){
+  return this.driverAt(origin,dir,distance)?.distance
+ }
+ tag(origin:T.Vector3,dir:T.Vector3,distance:number){
+  const target=this.driverAt(origin,dir,distance)
+  if(!target)return
+  const c=target.hit
+  c.driverHealth=Math.max(0,(c.driverHealth??100)-34)
+  if(!c.driverHealth){
+   c.driverDead=true;c.wait=24;c.reaction='cooldown';c.pursuing=undefined;c.until=0
+   if(c.driver)c.driver.die()
+   else{
+    const seat=c.vehicle.getObjectByName('occupant')
+    if(seat){seat.rotation.set(1.15,0,.16,'YXZ');seat.visible=true}
+   }
+  }
+  return {distance:target.distance,health:c.driverHealth}
+ }
  publish(self:string){
   const seq=++this.seq
   const traffic=[]
@@ -251,6 +291,9 @@ export class Traffic {
    c.reaction=p.reaction;c.pursuing=p.pursuing;c.until=p.until
    if(p.owner===self){
     if(c.remote){
+     c.driverHealth=undefined;c.driverDead=false
+     const seat=c.vehicle.getObjectByName('occupant')
+     if(seat){seat.rotation.set(0,0,0);seat.visible=true}
      const route=this.locate(p)
      if(!route)continue
      Object.assign(c,route,{turn:undefined,trip:undefined,planAfter:undefined,x:p.x,y:p.y,z:p.z,a:p.a,velocity:p.v,wait:p.wait??0,remote:undefined})
@@ -276,6 +319,9 @@ export class Traffic {
   for(const c of this.cars){
    c.uid=undefined;c.sent=undefined;c.remote=undefined
    c.driver?.dispose();c.driver=c.foot=c.reaction=c.pursuing=undefined
+   c.driverHealth=undefined;c.driverDead=false
+   const seat=c.vehicle.getObjectByName('occupant')
+   if(seat){seat.rotation.set(0,0,0);seat.visible=true}
   }
  }
  private scene:T.Scene
@@ -286,7 +332,11 @@ export class Traffic {
  }
  private acquire(id:string,variant:number,publicBus=false,destination=''){
   const vehicle=this.parked.get(id+variant)?.pop()??model(id,variant,publicBus,destination)
-  if(vehicle)vehicle.visible=true
+  if(vehicle){
+   vehicle.visible=true
+   const seat=vehicle.getObjectByName('occupant')
+   if(seat){seat.rotation.set(0,0,0);seat.visible=true}
+  }
   return vehicle
  }
  get shaderSamples(){
@@ -388,8 +438,16 @@ export class Traffic {
     c.driver?.draw(this.land,dt,c.foot)
     continue
    }
+   if(c.driverDead){
+    c.wait=24
+    c.velocity=Math.max(0,c.velocity-8*dt)
+    c.x+=Math.sin(c.a)*c.velocity*dt;c.z-=Math.cos(c.a)*c.velocity*dt
+    this.ground(c,dt,playerRange);c.driver?.draw(this.land,dt)
+    if(playerRange>95){if(c.uid)this.retired.add(c.uid);this.remove(c)}
+    continue
+   }
    const chase=!!c.pursuing&&at<(c.until??0)&&!ride&&playerRange<165
-   if(chase&&c.reaction==='fight'&&p.mode==='walk'&&!c.driver&&at>=(c.retryExit??0)){
+   if(chase&&c.reaction==='fight'&&p.mode==='walk'&&!c.driver&&!c.driverDead&&at>=(c.retryExit??0)){
     c.retryExit=at+2100
     const door=TrafficDriver.exit(this.land,c)
     if(door)c.driver=new TrafficDriver(this.scene,c,[door.x,door.y,door.z,c.a,0,0])
@@ -567,6 +625,9 @@ export class Traffic {
  }
  remove(c:NPC){
   c.driver?.dispose()
+  const seat=c.vehicle.getObjectByName('occupant')
+  if(seat){seat.rotation.set(0,0,0);seat.visible=true}
+  c.driverHealth=undefined;c.driverDead=false
   // Bus liveries include a route-specific destination, so only pool
   // generic vehicles. The group owns no per-trip simulation state.
   const key=c.id+c.vehicle.userData.variant

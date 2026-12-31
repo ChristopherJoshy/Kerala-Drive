@@ -17,10 +17,10 @@ import * as T from 'three/webgpu'
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js'
 import {Atlas,cell,signalPhase} from './map'
 
-import {viewer,reach,setPlantRange,plantWetness,grove,trimGrove,random,woods,meadow} from './grove'
+import {viewer,reach,setPlantRange,plantWetness,grove,trimGrove,batchGroves,type GroveBatches,random,woods,meadow} from './grove'
 import {roughSky} from './lighting'
 import {depressions,fieldSize,period} from './surface'
-import {bands,ricePlot,tileDistance} from './terrain'
+import {bands,coveredRadius,ricePlot,supportRoadBanks,tileDistance} from './terrain'
 import {screenUV,cameraPosition,normalWorld,vec2,positionLocal,modelPosition,varying,fwidth,uv,texture as sample,normalView,positionWorld,vec3,vec4,cameraViewMatrix,sin,uniform,reflector,smoothstep,mix,attribute,float,normalMap,fract,abs,output} from 'three/tsl'
 import {worldClock} from './clock'
 import {download,loadTexture} from './downloads'
@@ -108,7 +108,8 @@ fieldMap.generateMipmaps=true;fieldMap.magFilter=T.LinearFilter;fieldMap.minFilt
 const worldXZ=positionWorld.xz.add(waterOrigin)
 const basins=sample(fieldMap,worldXZ.div(period).add(.5/fieldSize)).r
 const pooling=smoothstep(.91,1.03,basins.add(runoff.mul(.41))).mul(runoff.mul(3).min(1))
-function soil(distant=false,rural=false){
+const coverage=uniform(new T.Vector3())
+function soil(distant=false,rural=false,compact=false){
  // Scale-independent granular detail over the coloured WorldCover mesh.
  const noise=new Uint8Array(256*256),rng=random(392)
  for(let i=0;i<noise.length;i++)noise[i]=Math.floor(rng()*255)
@@ -118,13 +119,19 @@ function soil(distant=false,rural=false){
  const m=new T.MeshStandardNodeMaterial({roughness:1})
  const parent=attribute('parentGrid','vec4'),data=attribute('crop','vec4')
  const distance=positionLocal.xz.add(modelPosition.xz).sub(viewer.xz).length()
- const range=distance.div(data.y)
- const blend=smoothstep(.64,.94,range)
- // Recess each coarser layer under the closer one until the two grids
- // converge on the same heights, tints and UVs in the overlap.
- const recess=smoothstep(.15,.24,range).oneMinus().mul(data.y).mul(.13).mul(smoothstep(320,1280,data.y))
+ // Fade to the next available grid before a late tile, even if the car
+ // outruns streaming. A fixed recess used to open a 166 m void below
+ // missing 4 m tiles, with even larger drops in the hills beyond.
+ const radius=distant?data.y.lessThan(2048).select(coverage.y,
+  data.y.lessThan(8192).select(coverage.z,data.y)):coverage.x
+ const blend=smoothstep(.64,.94,distance.div(radius.max(1)))
+ const child=data.y.lessThan(2048).select(coverage.x,
+  data.y.lessThan(8192).select(coverage.y,coverage.z))
+ // End displacement one parent diagonal before the child mask ends.
+ const inner=child.mul(.98).sub(data.y.mul(.018)).max(0)
+ const recess=distant?smoothstep(.60,1,distance.div(inner.max(1))).oneMinus().mul(inner).mul(.42):float(0)
  m.positionNode=positionLocal.add(vec3(0,parent.w.mul(blend).sub(recess),0))
- m.maskNode=positionWorld.xz.sub(viewer.xz).length().lessThan(data.y.mul(.98))
+ m.maskNode=positionWorld.xz.sub(viewer.xz).length().lessThan(radius.mul(.98))
  const grain=sample(map,uv().mul(.41)).r
  const clump=sample(map,uv().mul(.037)).r
  const soilTint=sample(map,uv().mul(.0043)).r
@@ -159,10 +166,12 @@ function soil(distant=false,rural=false){
  const earthArm=sample(materialMap('brown_mud_02_arm'),earthUV)
  const earthTint=base.mul(earth.g.mul(2.3).add(.81))
  // Uniform rural tiles never blend pavement or sand. Keep those six
- // texture reads out of their compiled shader entirely.
- const reliefMap=rural?earthNormal:mix(mix(earthNormal,
+ // texture reads out of their compiled shader entirely. On mobile, share
+ // the scanned relief across mixed ground and keep each biome's albedo.
+ // This leaves room for lights and shadows on 16-sampler devices.
+ const reliefMap=rural||compact?earthNormal:mix(mix(earthNormal,
   sample(materialMap('concrete_pavement_02_nor_gl'),pavingUV),town),sample(materialMap('red_sand_nor_gl'),sandUV),sand)
- const arm=rural?earthArm:mix(mix(earthArm,
+ const arm=rural||compact?earthArm:mix(mix(earthArm,
   sample(materialMap('concrete_pavement_02_arm'),pavingUV),town),sample(materialMap('red_sand_arm'),sandUV),sand)
  const ground=rural?earthTint:mix(mix(earthTint,urban,town),sample(beach,sandUV).rgb.mul(1.74).add(.08),sand)
  const field=smoothstep(.22,.78,data.x).mul(varying(blend).oneMinus()).mul(flat)
@@ -306,7 +315,7 @@ function signTexture(){
 }
 export class Scenery{
  archive=new Archive()
- terrain=soil()
+ terrain:ReturnType<typeof soil>
  rural=soil(false,true)
  hillside=soil(true)
  // KTX2 textures are already available. The source loader receives no
@@ -321,6 +330,8 @@ export class Scenery{
  private roadProjection=uniform(new T.Matrix4())
  private reflected=uniform(0)
  vegetation=new Map<string,T.Group>()
+ private groveBatchRoot=new T.Group()
+ private groveBatches:GroveBatches=new Map()
  private windfall=new Windfall()
  private boards=new StreetSigns()
  roadblock=new Roadblock()
@@ -356,7 +367,9 @@ export class Scenery{
  chunks=new Map<string,T.Group>()
  tiles=new Map<string,T.Group>()
  origin={x:0,z:0}
- constructor(public scene:T.Scene,public atlas:Atlas){
+ constructor(public scene:T.Scene,public atlas:Atlas,compact=false){
+  this.terrain=soil(false,false,compact)
+  scene.add(this.groveBatchRoot)
   this.signs.emissiveMap=this.signs.map
   // Neutralise the warm concrete scan for painted walls. The vertex
   // colours carry the local paint while the maps retain aggregate detail.
@@ -550,7 +563,7 @@ export class Scenery{
  }
  private *mesh(key:string,ox:number,oz:number,work:Generator<void,Chunk>,band?:typeof bands[number]){
   const baked=this.archive.take(key)
-  const missingStreets=!baked&&band?.step===4&&!this.atlas.streetsReady(ox,oz,band.size)
+  const missingStreets=band&&band.step<=16&&!this.atlas.streetsReady(ox,oz,band.size)
   const chunk=baked??(yield* work)
   const group=new T.Group()
   if(band){
@@ -564,6 +577,7 @@ export class Scenery{
    yield* dressFronts(this.atlas,key,ox,oz,chunk,this.maintenance)
   }
   for(const [kind,geometry] of chunk.parts){
+   if(band)yield* supportRoadBanks(this.atlas,geometry,ox,oz,band)
    if(!band&&(kind==='detail'||kind==='plaster'))yield* wallFaces(geometry,group.userData.walls)
    const material=kind==='terrain'&&onlySoil(geometry)?this.rural:kind==='water'?this.water.sea:kind.startsWith('lamp')?
     this.lamps[+kind[4]][+kind[5]]:this[kind as Exclude<Surface,`lamp${number}${number}`|'water'>]
@@ -603,6 +617,8 @@ export class Scenery{
    for(const g of family.values())dispose(g)
    family.clear()
   }
+  for(const byMaterial of this.groveBatches.values())for(const byVariant of byMaterial.values())for(const batch of byVariant.values())batch.mesh.dispose()
+  this.groveBatches.clear();this.groveBatchRoot.clear()
  }
  private pendingRoad?:{key:string,work:Generator<void,T.Group>}
  private pendingTerrain?:{key:string,work:Generator<void,T.Group>}
@@ -625,6 +641,8 @@ export class Scenery{
  private refreshMirror?:typeof this.reflection
  private lastMirror?:typeof this.reflection
  private mirrorTime=-1
+ private capturedNormal=new T.Vector3()
+ private capturedPlane=Infinity
  private mirrorEye=new T.Vector3()
  private mirrorRotation=new T.Quaternion()
  private bounds=new T.Sphere()
@@ -668,22 +686,26 @@ export class Scenery{
   // intervening frames, but invalidate on a turn, plane change or travel.
   const active=this.reflected.value>0?this.reflection:this.water.mirror
   const road=active===this.reflection
-  const interval=road?(pressured?1/11:1/30):(pressured?1/15:1/24)
-  const travel=road?(pressured?2.4:.88):(pressured?.65:.37)
+  const interval=road?(pressured?.126:1/30):(pressured?1/13:1/24)
+  const travel=road?(pressured?3.1:.96):(pressured?.65:.37)
   const reuse=adaptive&&mirror&&active===this.lastMirror&&active.reflector.hasOutput&&time-this.mirrorTime<interval&&
    this.mirrorEye.distanceToSquared(camera.position)<travel*travel&&
    Math.abs(this.mirrorRotation.dot(camera.quaternion))>(road?.99984:pressured?.999986:.999996)&&
-   this.lastMirrorNormal.dot(n)>.99996&&Math.abs(height-this.lastPlane)<.18
+   // Compare the new point against the plane actually captured. Comparing
+   // two plane constants amplifies tiny grade changes far from the origin.
+   this.capturedNormal.dot(n)>(pressured?.9996:.99994)&&
+   Math.abs(this.capturedNormal.dot(surface.position)-this.capturedPlane)<(pressured?.21:.12)
   this.refreshMirror=mirror&&!reuse?active:undefined
   this.lastMirror=mirror?active:undefined
   if(!reuse){
    if(mirror&&road)this.roadProjection.value.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse)
+   this.capturedPlane=height;this.capturedNormal.copy(n)
    this.mirrorTime=time;this.mirrorEye.copy(camera.position);this.mirrorRotation.copy(camera.quaternion)
   }
   if(this.lastEye.distanceToSquared(camera.position)<(this.walls.active?.12:4)&&
      Math.abs(this.lastRotation.dot(camera.quaternion))>.99996&&
      Math.abs(camera.fov-this.lastFov)<.45&&camera.aspect===this.lastAspect&&
-     this.mirrorActive===mirror&&(!mirror||this.lastMirrorNormal.dot(n)>.99996&&Math.abs(height-this.lastPlane)<1))return
+     this.mirrorActive===mirror&&(!mirror||this.lastMirrorNormal.dot(n)>.99996&&Math.abs(this.lastMirrorNormal.dot(surface.position)-this.lastPlane)<1))return
   this.lastMirrorNormal.copy(n);this.lastPlane=height
   this.lastEye.copy(camera.position)
   this.lastRotation.copy(camera.quaternion)
@@ -720,6 +742,9 @@ export class Scenery{
   // Grass is excluded from the reflection cameras. Cull individual
   // clumps near the boundary instead of drawing an entire 16 m tile.
   for(const group of this.grasses.values())if(group.visible)trimGrove(group,x,z,this.frustum,undefined,this.walls)
+  // Compact both families before hiding their sources. A later trim would
+  // re-enable those meshes and draw the grass twice, one frame apart.
+  batchGroves([...this.vegetation.values(),...this.grasses.values()],this.groveBatchRoot,this.groveBatches)
  }
  setupLayers(camera:T.PerspectiveCamera){
   // Individual grass blades project to less than a pixel in the reduced
@@ -735,7 +760,7 @@ export class Scenery{
  reset(x:number,z:number){
   this.roadblock.clear()
   this.settled=undefined
-  this.mirrorTime=-1
+  this.mirrorTime=-1;this.lastMirror=undefined
   this.pendingRoad=this.pendingTerrain=undefined
   this.maintenance={x:Infinity,z:Infinity}
   this.clearPlants()
@@ -753,6 +778,7 @@ export class Scenery{
      // Wait until the arrival tiles leave the ready queue before fetching
      // the wider driving ring, which can otherwise displace those tiles.
      void this.archive.prepare(x,z,this.tiles,this.chunks)
+     this.updateCoverage(x,z)
      return
     }
    }
@@ -761,6 +787,12 @@ export class Scenery{
  }
  update(x:number,z:number,low:boolean,lead:StreamPoint){
   this.advance(x,z,low,true,lead,performance.now()+1.55)
+  if(!this.settled||this.coverageDirty)this.updateCoverage(x,z)
+ }
+ private coverageDirty=true
+ private updateCoverage(x:number,z:number){
+  for(let i=0;i<3;i++)coverage.value.setComponent(i,coveredRadius(x,z,bands[i],this.chunks))
+  this.coverageDirty=false
  }
  private advance(x:number,z:number,low:boolean,driving:boolean,lead:StreamPoint,end:number){
   // Once the preload rings are complete, a sub-metre move cannot expose
@@ -769,6 +801,7 @@ export class Scenery{
   if(prev&&prev.low===low&&prev.revision===this.atlas.streamRevision&&
    (x-prev.x)**2+(z-prev.z)**2<1&&(lead.x-prev.lead.x)**2+(lead.z-prev.lead.z)**2<16)return false
   this.settled=undefined
+  this.coverageDirty=true
   if(Math.abs(x-this.origin.x)>800||Math.abs(z-this.origin.z)>800)this.shift(x,z)
   if(!driving||(x-this.maintenance.x)**2+(z-this.maintenance.z)**2>=64){
    this.maintenance={x,z}
@@ -863,6 +896,7 @@ export class Scenery{
      if(mesh instanceof T.InstancedMesh)mesh.visible=range<reach.value*3.5+9
     if(range>limit+size*.31){
      dispose(g);tiles.delete(key)
+     if(tiles===this.vegetation)this.lastEye.x=Infinity
     }
    }
    if(this.growing&&tiles!==this.grasses)continue
@@ -877,7 +911,7 @@ export class Scenery{
    const old=tiles.get(key)
    if(old)dispose(old)
    block.userData.low=low
-   if(tiles===this.vegetation)this.windfall.attach(block,bx,bz,performance.now()*.001)
+   if(tiles===this.vegetation){this.windfall.attach(block,bx,bz,performance.now()*.001);this.lastEye.x=Infinity}
    this.position(block,bx,bz);tiles.set(key,block)
   }
   const plantEnd=driving?Math.max(performance.now()+.25,end+.38):end

@@ -793,6 +793,82 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
 
 
 const bounds=new T.Sphere()
+export type GroveBatch={mesh:T.InstancedMesh,capacity:number,signature:number}
+export type GroveBatches=Map<T.BufferGeometry,Map<T.Material,Map<number,GroveBatch>>>
+/** Combine already compacted tile instances that share identical geometry and material. */
+export function batchGroves(groups:Iterable<T.Group>,root:T.Group,batches:GroveBatches){
+ const seen=new Set<GroveBatch>(),sources=new Map<T.BufferGeometry,Map<T.Material,Map<number,{items:{group:T.Group,mesh:T.InstancedMesh}[],count:number}>>>()
+ for(const group of groups){
+  for(const source of group.children){
+   if(!(source instanceof T.InstancedMesh)||!source.userData.source||source.userData.shadowOnly||source.castShadow||Array.isArray(source.material))continue
+   if(!group.visible){source.visible=false;continue}
+   let materials=sources.get(source.geometry)
+   if(!materials){materials=new Map();sources.set(source.geometry,materials)}
+   let variants=materials.get(source.material)
+   if(!variants){variants=new Map();materials.set(source.material,variants)}
+   const variant=source.renderOrder*65536+source.layers.mask*2+(source.receiveShadow?1:0)
+   let collection=variants.get(variant)
+   if(!collection){collection={items:[],count:0};variants.set(variant,collection)}
+   if(source.count){collection.items.push({group,mesh:source});collection.count+=source.count}
+   source.visible=false
+  }
+ }
+ const combined=new T.Matrix4(),color=new T.Color()
+ for(const [geometry,materials] of sources)for(const [material,variants] of materials)for(const [variant,collection] of variants){
+  const {count,items}=collection
+  if(!count)continue
+  let byMaterial=batches.get(geometry)
+  if(!byMaterial){byMaterial=new Map();batches.set(geometry,byMaterial)}
+  let byVariant=byMaterial.get(material)
+  if(!byVariant){byVariant=new Map();byMaterial.set(material,byVariant)}
+  let batch=byVariant.get(variant)
+  const source=items[0].mesh
+  if(!batch||batch.capacity<count){
+   const capacity=Math.max(16,2**Math.ceil(Math.log2(count)))
+   if(batch){root.remove(batch.mesh);batch.mesh.dispose()}
+   const mesh=new T.InstancedMesh(geometry,material,capacity)
+   mesh.renderOrder=source.renderOrder
+   mesh.layers.mask=source.layers.mask
+   mesh.receiveShadow=source.receiveShadow
+   mesh.frustumCulled=false
+   root.add(mesh)
+   batch={mesh,capacity,signature:0};byVariant.set(variant,batch)
+  }
+  seen.add(batch)
+  batch.mesh.visible=true
+  // Hash stable ids and integerized transforms without allocating a signature string.
+  let signature=2166136261
+  const mix=(value:number)=>{signature=Math.imul(signature^(value|0),16777619)}
+  mix(items.length)
+  mix(batch.mesh.id)
+  for(const {group,mesh} of items){
+   mix(group.id);mix(mesh.id);mix(Math.round(group.position.x*1000));mix(Math.round(group.position.y*1000));mix(Math.round(group.position.z*1000))
+   mix(mesh.count);mix(mesh.instanceMatrix.version);mix(mesh.instanceColor?.version??-1)
+  }
+  if(batch.signature===signature)continue
+  let hasColors=false
+  let slot=0
+  for(const {group,mesh} of items){
+   const colors=mesh.instanceColor?.array
+   hasColors ||= !!colors
+   for(let i=0;i<mesh.count;i++,slot++){
+    combined.fromArray(mesh.instanceMatrix.array,i*16)
+    combined.elements[12]+=group.position.x;combined.elements[13]+=group.position.y;combined.elements[14]+=group.position.z
+    batch.mesh.setMatrixAt(slot,combined)
+    if(colors){color.fromArray(colors,i*3);batch.mesh.setColorAt(slot,color)}
+   }
+   // Source meshes are hidden after compaction, so discard their pending ranges.
+   mesh.instanceMatrix.clearUpdateRanges()
+   mesh.instanceColor?.clearUpdateRanges()
+  }
+  batch.mesh.count=count
+  batch.mesh.instanceMatrix.needsUpdate=true
+  if(hasColors&&batch.mesh.instanceColor)batch.mesh.instanceColor.needsUpdate=true
+  batch.signature=signature
+ }
+ for(const byMaterial of batches.values())for(const byVariant of byMaterial.values())for(const batch of byVariant.values())if(!seen.has(batch)){batch.mesh.visible=false;batch.mesh.count=0;batch.signature=0}
+}
+
 export function trimGrove(g:T.Group,x:number,z:number,view?:T.Frustum,mirror?:T.Frustum,walls?:import('./visibility.ts').WallCuller,rear?:T.Frustum){
  const ox=x-g.userData.x,oz=z-g.userData.z
  for(const mesh of g.children){

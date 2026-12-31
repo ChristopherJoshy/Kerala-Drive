@@ -30,7 +30,13 @@ export class WorldClock{
  }
  observe(arrival:number,stamp:number){
   const error=Math.abs(arrival-stamp-this.rtt*.5)
-  if(error<400)this.jitter+=.1*(error-this.jitter)
+  if(error<400){
+   // Burst delays need to expand the playout window promptly. Let it contract
+   // more slowly so alternating fast and slow packets do not move the window
+   // back and forth from frame to frame.
+   const target=Math.min(180,error),rate=target>this.jitter ? .2 : .035
+   this.jitter+=rate*(target-this.jitter)
+  }
  }
  renderTime(t=performance.now()){
   const target=Math.min(220,75+this.rtt*.72+this.jitter*1.8)

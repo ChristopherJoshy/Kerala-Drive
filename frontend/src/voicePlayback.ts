@@ -4,15 +4,17 @@ const maxFrame=4096
 const playbackLead=.035
 const maxQueuedLead=.14
 
-type Stream={gain:GainNode,sources:Set<AudioBufferSourceNode>,next:number}
+type Stream={gain:GainNode,sources:Set<AudioBufferSourceNode>,next:number,agc:number}
 
 export class VoicePlayback {
  private streams=new Map<string,Stream>()
  private context:AudioContext
  private output:AudioNode
  private rate:number
- constructor(context:AudioContext,output:AudioNode,rate=sampleRate){
+ private normalizeQuiet:boolean
+ constructor(context:AudioContext,output:AudioNode,rate=sampleRate,normalizeQuiet=rate===sampleRate){
   this.rate=rate
+  this.normalizeQuiet=normalizeQuiet
   this.context=context
   this.output=output
  }
@@ -32,14 +34,25 @@ export class VoicePlayback {
    const level=a.createGain()
    level.gain.value=Math.min(1,gain)
    level.connect(this.output)
-   stream={gain:level,sources:new Set(),next:0}
+   stream={gain:level,sources:new Set(),next:0,agc:0}
    this.streams.set(id,stream)
   }else stream.gain.gain.setTargetAtTime(Math.min(1,gain),now,.055)
 
   const buffer=a.createBuffer(1,bytes.length,this.rate),samples=buffer.getChannelData(0)
+  let energy=0,peak=0
   for(let i=0;i<bytes.length;i++){
    const edge=Math.min(1,i/12,(bytes.length-1-i)/12)
-   samples[i]=(bytes.charCodeAt(i)-128)*edge/128
+   const raw=(bytes.charCodeAt(i)-128)*edge/128
+   samples[i]=raw;energy+=raw*raw;peak=Math.max(peak,Math.abs(raw))
+  }
+  if(this.normalizeQuiet){
+   const rms=Math.sqrt(energy/bytes.length)
+   // Ignore the room floor, lift quiet speech by up to 12 dB, then ease the
+   // per-speaker gain toward its next frame to avoid audible pumping.
+   const target=rms>.012?Math.min(4,Math.max(1,.18/rms)):1
+   stream.agc=stream.agc===0?target:stream.agc+(target-stream.agc)*(target>stream.agc?.7:.18)
+   const gain=peak>0?Math.min(stream.agc,.92/peak):1
+   if(gain!==1)for(let i=0;i<samples.length;i++)samples[i]*=gain
   }
   const source=a.createBufferSource(),current=stream
   source.buffer=buffer

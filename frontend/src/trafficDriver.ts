@@ -1,5 +1,6 @@
 import * as T from 'three/webgpu'
 import {walkingPerson} from './people.ts'
+import {pose} from './gestures.ts'
 import {dist,type Point} from './map.ts'
 import type {Scenery} from './scenery.ts'
 import type {NPC} from './vehicles.ts'
@@ -16,6 +17,7 @@ export class TrafficDriver{
  private elapsed=0
  private recovering=0
  private blockedFor=0
+ dead=false
  pose:FootPose
  constructor(scene:T.Scene,c:NPC,pose:FootPose){
   this.pose=pose
@@ -28,6 +30,12 @@ export class TrafficDriver{
   if(this.seat)this.seat.visible=true
   this.actor.body.removeFromParent()
   this.actor.material.dispose()
+ }
+ die(){
+  if(this.dead)return
+  this.dead=true;this.elapsed=0;this.pose[5]=0
+  this.actor.pace.value=0
+  pose(this.actor,'death',2,1)
  }
  private static clear(land:Scenery,c:NPC,x:number,z:number,y:number){
   if(land.blocked(x,z,.31,y)||land.atlas.immersion(x,z,y)!==undefined)return false
@@ -45,6 +53,13 @@ export class TrafficDriver{
  // Remote drivers are visual replicas. Only the simulator, which is also
  // the chased player, can resolve its own interruption on contact.
  draw(land:Scenery,dt:number,remote?:FootPose){
+  if(this.dead){
+   const [x,y,z,a]=this.pose
+   this.actor.pace.value=0
+   this.actor.body.position.set(x-land.origin.x,y-.035,z-land.origin.z)
+   this.actor.body.rotation.set(-Math.PI/2,-a,0,'YXZ')
+   return
+  }
   const pose=this.pose
   if(remote){
    const t=1-Math.exp(-18*dt)
@@ -62,6 +77,7 @@ export class TrafficDriver{
   this.actor.attack.value=attack
  }
  step(land:Scenery,c:NPC,player:Point&{mode?:string,y?:number},dt:number,event:(kind:Confrontation)=>void){
+  if(this.dead)return false
   const p=this.pose
   const returning=c.reaction!=='fight'||player.mode!=='walk'
   const goal=returning?TrafficDriver.exit(land,c):player

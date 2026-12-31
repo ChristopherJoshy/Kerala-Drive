@@ -3,7 +3,7 @@ import {sightDistance} from './shotEffects.ts'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {finishes} from './materials.ts'
 import {contactShade} from './vehicleSurfaces.ts'
-import {Encounters,oneShot,type Gesture} from './gestures.ts'
+import {Encounters,oneShot,pose,type Gesture} from './gestures.ts'
 import {localLife} from './districtLife.ts'
 import {project,type Segment,type Site} from './map.ts'
 import type {Scenery} from './scenery.ts'
@@ -357,7 +357,7 @@ export function streetDog(dark:boolean){
  body.name='street dog';body.castShadow=body.receiveShadow=true
  return {body,phase,pace}
 }
-type Fall={x:number,z:number,y:number,angle:number,age:number,slideX:number,slideZ:number,side:number}
+type Fall={x:number,z:number,y:number,angle:number,age:number,slideX:number,slideZ:number,side:number,fatal?:boolean}
 
 export class Pedestrians{
  private crowd=Array.from({length:14},(_,i)=>({
@@ -369,10 +369,13 @@ export class Pedestrians{
  readonly memory=new Encounters()
  private next=0
  private reserved=new Set<number>()
+ private deadUntil=new Map<number,number>()
  onHit?:()=>void
+ onBlood?:(point:{x:number,y:number,z:number})=>void
  private district?:ReturnType<typeof localLife>
  get local(){return this.district}
  vendor(seed:number,x:number,y:number,z:number){
+  if((this.deadUntil.get(seed)??0)>Date.now())return
   const p=this.crowd[seed%14]
   if(this.reserved.has(seed)||p.held||p.anger>0)return
   if(p.seed===seed&&p.route){
@@ -383,6 +386,7 @@ export class Pedestrians{
    return
   }
   p.known=false;p.age=2;p.watch=0;p.local=localLife(this.land.atlas.district?.(x,z))
+  if('arms' in p){p.arms.value.setScalar(0);p.posture.value.setScalar(0)}
   Object.assign(p,{seed,health:100,route:{points:[{x,z}],length:0},point:0,along:0,pause:1,travel:0,trip:0,fall:undefined})
   Object.assign(p.world,{x,y,z})
  }
@@ -397,16 +401,17 @@ export class Pedestrians{
   }
   if(hit)return {hit,distance:best}
  }
- tag(origin:T.Vector3,dir:T.Vector3,distance:number){
+ tag(origin:T.Vector3,dir:T.Vector3,distance:number,damage=34){
   const target=this.sight(origin,dir,distance)
   if(!target)return
   const {hit,distance:best}=target
   const {x,y,z}=hit.world
-  hit.health=Math.max(0,hit.health-34)
+  hit.health=Math.max(0,hit.health-damage)
   this.offend(x,z,2.4,y)
   if(!hit.health){
    hit.anger=hit.punch=hit.watch=0
-   hit.fall={x,y,z,angle:hit.body.rotation.y,age:0,side:1,slideX:0,slideZ:0}
+   hit.fall={x,y,z,angle:hit.body.rotation.y,age:0,side:1,slideX:0,slideZ:0,fatal:true}
+   this.deadUntil.set(hit.seed,Date.now()+30000)
   }
   return {distance:best,health:hit.health}
  }
@@ -457,6 +462,7 @@ export class Pedestrians{
  reset(){
   this.next=0
   this.reserved.clear()
+  this.deadUntil.clear()
   for(const p of this.crowd){p.route=undefined;p.lastSite=undefined;p.fall=undefined;p.body.visible=p.held=false;p.anger=p.punch=0}
  }
  takeNearby(x:number,y:number,z:number){
@@ -467,16 +473,28 @@ export class Pedestrians{
  reserve(seed:number){
   this.reserved.add(seed)
   const p=this.crowd.find(p=>p.route&&p.seed===seed)??this.crowd[seed%this.crowd.length]
-  if(p.held)return {variant:seed%14,restore:()=>{this.reserved.delete(seed)}}
+  const forget=()=>{this.reserved.delete(seed)}
+  if(p.held)return {variant:seed%14,restore:forget,dismiss:forget}
   p.seed=seed
   p.held=true;p.body.visible=false;p.route=undefined;p.watch=0;p.age=2
-  return {variant:p.variant,restore:(x:number,y:number,z:number,angry=false)=>{
+  // The ritual replaces this actor. Do not spawn an angry duplicate
+  // inside the parked vehicle while the audience is watching the scene.
+  const dismiss=()=>{
+   forget()
+   if(p.seed!==seed||!p.held)return
+   p.held=false;p.fall=undefined;p.anger=0
+   this.deadUntil.set(seed,Date.now()+30000)
+  }
+  return {variant:p.variant,dismiss,restore:(x:number,y:number,z:number,angry=false,drop=0)=>{
    this.reserved.delete(seed)
-   if(!p.held)return
+   if(!p.held||p.seed!==seed)return
    p.held=false
    p.fall=undefined
+   p.health=100
+   if('arms' in p){p.arms.value.setScalar(0);p.posture.value.setScalar(0)}
    const s=this.land.atlas.road(x,z,y).s
    const wet=this.land.atlas.water(x,z)
+   const fatal=!wet&&Number.isFinite(drop)&&drop>5
    const at=s?project(s,x,z).t:0
    const side=s&&(z-s.z)*s.dx-(x-s.x)*s.dz>0?1:-1
    const next=s&&!wet?walkRoute(this.land,{s,at,side},p.seed):undefined
@@ -485,6 +503,13 @@ export class Pedestrians{
    const route=next&&Math.hypot(next.points[0].x-x,next.points[0].z-z)<=14?next:{points:[] as {x:number,z:number}[],length:0}
    if(!route.points.length||Math.hypot(route.points[0].x-x,route.points[0].z-z)>.04)route.points.unshift({x,z})
    p.anger=angry&&!wet&&p.body.name!=='street dog'?11:0
+   if(fatal&&p.body.name!=='street dog'){
+    p.anger=0;p.health=0;p.fall={x,y,z,angle:p.body.rotation.y,age:0,side:1,slideX:0,slideZ:0,fatal:true}
+    this.deadUntil.set(seed,Date.now()+30000);this.onBlood?.({x,y,z})
+   }
+   if(!fatal)p.health=100
+   p.punch=0
+   if('attack' in p&&p.attack)p.attack.value=0
    p.local=localLife(this.land.atlas.district?.(x,z))
    if(p.anger){this.memory.remember(seed,x,z,-1);p.gesture='flinch';p.age=0;p.watch=.52}
    Object.assign(p.world,{x,y,z})
@@ -517,8 +542,11 @@ export class Pedestrians{
    if(!hit)continue
    const canSlide=!(this.land.blocked(x+hit.x*.6,z+hit.z*.6,.22)||this.land.atlas.water(x+hit.x*.6,z+hit.z*.6))
    this.memory.remember(p.seed,car.x,car.z,-1)
-   p.gesture='fall';p.age=0;p.watch=0
-   p.fall={x,z,y,angle:p.body.rotation.y,age:0,side:hit.side,slideX:canSlide?hit.x:0,slideZ:canSlide?hit.z:0}
+   const fatal=hit.speed>=9
+   p.gesture=fatal?'death':'fall';p.age=0;p.watch=0;p.punch=0
+   p.fall={x,z,y,angle:p.body.rotation.y,age:0,side:hit.side,slideX:canSlide?hit.x:0,slideZ:canSlide?hit.z:0,fatal}
+   this.onBlood?.({x,y,z})
+   if(fatal){p.health=0;this.deadUntil.set(p.seed,Date.now()+30000)}
    strongest=Math.max(strongest,hit.speed)
   }
   return strongest
@@ -526,6 +554,7 @@ export class Pedestrians{
  update(x:number,z:number,dt:number,playerY?:number){
   const map=this.land.atlas
   this.next-=dt
+  for(const [seed,until] of this.deadUntil)if(until<=Date.now())this.deadUntil.delete(seed)
   if(this.next<=0){
    this.next=1.15
    this.district=localLife(map.district?.(x,z))
@@ -547,7 +576,7 @@ export class Pedestrians{
     if(added>=4||this.crowd.every(actor=>actor.route))break
     const seed=(Math.imul(s.road[4],73856093)^Math.imul(Math.round(s.x*10),19349663)^Math.imul(Math.round(s.z*10),83492791))>>>0
     const slot=this.crowd[seed%this.crowd.length]
-    if(slot.route||slot.fall||slot.held||this.reserved.has(seed))continue
+    if(slot.route||slot.fall||slot.held||this.reserved.has(seed)||(this.deadUntil.get(seed)??0)>Date.now())continue
     const t=T.MathUtils.clamp(project(s,x,z).t+((seed%33)-16),.5,s.length-.5),side=s.road[4]%2?1:-1
     const pos=sidewalk(s,t,side)
     const spawnDistance=Math.hypot(pos.x-x,pos.z-z)
@@ -557,11 +586,29 @@ export class Pedestrians{
     const route=walkRoute(this.land,{s,at:t,side},seed)??walkRoute(this.land,{s,at:t,side:-side},seed+1)
     if(!route)continue
     Object.assign(slot,{route,seed,health:100,anger:0,punch:0,age:2,known:false,watch:0,local:localLife(map.district?.(pos.x,pos.z))??this.district,lastSite:undefined,point:0,along:0,travel:0,pause:0,trip:0})
+    if('arms' in slot){slot.arms.value.setScalar(0);slot.posture.value.setScalar(0)}
     added++
    }
   }
   for(const p of this.crowd){
    if(!p.route)continue
+   if(p.fall?.fatal){
+    const fall=p.fall
+    fall.age+=dt
+    p.pace.value=0
+    if('arms' in p)pose(p,'death',fall.age,1)
+    const settle=Math.min(1,fall.age/1.15),ease=settle*settle*(3-2*settle)
+    const glide=1-Math.exp(-fall.age*4.8)
+    const xx=fall.x+fall.slideX*glide,zz=fall.z+fall.slideZ*glide
+    const ground=this.land.atlas.surface(xx,zz,fall.y)-.035
+    p.body.position.set(xx-this.land.origin.x,ground+.19*ease,zz-this.land.origin.z)
+    p.body.rotation.set(-Math.PI/2*ease,fall.angle,fall.side*.16*(1-ease),'YXZ')
+    p.world.x=xx;p.world.y=ground;p.world.z=zz
+    p.punch=0
+    if('attack' in p&&p.attack)p.attack.value=0
+    if(fall.age>=7){p.route=undefined;p.body.visible=false;p.fall=undefined}
+    continue
+   }
    let route=p.route
    if('attack' in p&&p.attack){
     p.attack.value=0
@@ -657,7 +704,7 @@ export class Pedestrians{
     yaw=fall.angle+delta*ease
     bend=-tumble*.43;tilt=tumble*fall.side*1.37
     p.pace.value*=ease
-    if(release===1){p.fall=undefined;if(!p.health)p.health=100}
+    if(release===1)p.fall=undefined
    }
    p.world.x=pt.x;p.world.y=y;p.world.z=pt.z
    p.body.position.set(pt.x-this.land.origin.x,y,pt.z-this.land.origin.z)

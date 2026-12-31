@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -260,7 +261,7 @@ func TestOfferRide(t *testing.T) {
 	}
 	a.moved = now.Add(-time.Second)
 	w.receive(a, message{Type: "move", State: State{Model: a.Model, X: 17, Speed: 19}})
-	if b.X != 17 {
+	if math.Abs(b.X-(17-.42)) > .001 {
 		t.Fatal("passenger stayed behind")
 	}
 	w.carryCommand(b, message{Action: "release"}, time.Now())

@@ -3,11 +3,26 @@ import assert from 'node:assert/strict'
 import {BodyDamage,crush} from '../src/damage.ts'
 import {CameraBoom,releaseOrbit} from '../src/cameraBoom.ts'
 import {renderRatio} from '../src/lighting.ts'
-import {wheelPedal,mouseAxis,rimLock,wheelAxis,assist,TouchWheel,steerToward} from '../src/steering.ts'
+import {wheelPedal,mouseAxis,rimLock,wheelAxis,assist,TouchWheel,steerToward,displayWheel} from '../src/steering.ts'
 import {depressions,fieldSize,pitDepth,wheelContact} from '../src/surface.ts'
 import {playerModel,wheels,removeModel} from '../src/vehicles.ts'
 import {playerCars} from '../src/vehicleCatalog.ts'
 import {Driver} from '../src/drive.ts'
+
+test('keyboard rim crosses both locks smoothly without changing the road steering axis',()=>{
+ for(const hz of [15,30,60,120,144]){
+  let x=0
+  for(const [target,full] of [[1,true],[-1,true],[0,true],[1,false],[0,false]]){
+   for(let i=0;i<3*hz;i++){
+    const next=displayWheel(x,target,1/hz,full)
+    assert.ok(Math.abs(next-x)*450<=32.0001)
+    assert.ok((next-x)*(target*(full?1:.4)-x)>=0)
+    x=next
+   }
+   assert.equal(x*450,target*(full?450:180))
+  }
+ }
+})
 
 test('chase arm clears a wall inside the old blind spot, then smoothly recovers',()=>{
  const boom=new CameraBoom()

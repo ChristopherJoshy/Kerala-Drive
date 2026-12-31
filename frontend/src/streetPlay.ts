@@ -4,10 +4,13 @@ import {lifeLocations} from './life.ts'
 import {sidewalk} from './pedestrianRoutes.ts'
 import {localLife} from './districtLife.ts'
 import {snackStand} from './snackStand.ts'
+import {emoteMenu} from './emotes.ts'
+import type {Haunting} from './haunting.ts'
+import type {Traffic} from './vehicles.ts'
 import {ShotEffects,obstructed,sightDistance} from './shotEffects.ts'
 import {makePistol} from './practice.ts'
 import {oneShot,pose,type Gesture} from './gestures.ts'
-import {flightTime,launch} from './pedestrianContact.ts'
+import {launch} from './pedestrianContact.ts'
 import {finishes} from './materials.ts'
 import type {Scenery} from './scenery.ts'
 import type {Pedestrians,walkingPerson} from './people.ts'
@@ -43,6 +46,7 @@ export class StreetPlay{
  private menu=document.createElement('div')
  private steal=document.createElement('button')
  private aim=document.createElement('button')
+ private fist=document.createElement('button')
  private fire=document.createElement('button')
  private cross=document.createElement('div')
  private gun=makePistol()
@@ -59,12 +63,24 @@ export class StreetPlay{
  private lastHit=-Infinity
  private lastHurt=-Infinity
  private trigger=false
+ private lastPunch=-Infinity
+ beforeEmote?:()=>void
+ afterEmote?:()=>void
+ private gestures=emoteMenu(kind=>{
+  if(!this.canPlay())return
+  this.perform(kind);this.net.send({type:'gesture',action:kind})
+  this.sound.action(kind==='clap'?'pop':'wave')
+ },()=>this.afterEmote?.())
+ emotes(){
+  if(!this.canPlay())return
+  this.beforeEmote?.();this.gestures()
+ }
  private look=new T.Vector3()
  onDown?:()=>void
  private charge=new T.Mesh(new T.SphereGeometry(.108,10,8),new T.MeshStandardMaterial({color:0xff2a80,...finishes.rubber}))
  private arc?:ReturnType<typeof launch>
  private agePop=0
- constructor(private scene:T.Scene,private land:Scenery,private net:Network,private people:Pedestrians,
+ constructor(private scene:T.Scene,private land:Scenery,private net:Network,private people:Pedestrians,private traffic:Traffic,private haunting:Haunting,
   private actor:ReturnType<typeof walkingPerson>,private sound:Sound,private effects:StreetEffects,private d:Driver,
   private camera:T.PerspectiveCamera,private notify:(s:string)=>void,private canPlay:()=>boolean){
   this.shots=new ShotEffects(scene)
@@ -81,7 +97,8 @@ export class StreetPlay{
    b.onclick=()=>this.act(key);this.menu.append(b)
   }
   button(this.steal,'K','Take snacks','Take · K')
-  button(document.createElement('button'),'N','Wave','👋')
+  button(document.createElement('button'),'H','Emotes','☺')
+  button(this.fist,'L','Punch','✊')
   button(document.createElement('button'),'P','Confetti popper','✺')
   button(this.aim,'I','Pistol','◎')
   button(this.fire,'L','Fire','8')
@@ -104,14 +121,16 @@ export class StreetPlay{
   this.magazine.onclick=()=>this.reload()
   document.getElementById('hud')!.append(this.menu,this.cross,this.vitals,this.targetMeter)
   net.onCombat=e=>{
+   if(e.action==='punch'&&e.id===net.playerID&&e.target)this.confirm(e.health??0)
    if(e.action==='fire'&&e.start&&e.end){
+    if(e.target&&e.target!=='spirit')this.effects.burst(new T.Vector3(...e.end),'blood')
     if(e.id!==net.playerID){
      this.shots.trace(new T.Vector3(...e.start),new T.Vector3(...e.end))
      if(Math.hypot(d.x-e.start[0],d.z-e.start[2])<22)sound.practiceShot(false)
     }else if(e.target)this.confirm(e.health??0)
    }
    if(e.target===net.playerID&&e.health!==undefined){
-    if(e.health<this.hp){this.lastHurt=performance.now();sound.action('hit')}
+    if(e.health<this.hp){this.lastHurt=performance.now();sound.action('wound');this.effects.burst({x:d.x,y:d.y+1.16,z:d.z},'blood')}
     this.hp=e.health
     if(!this.hp)this.onDown?.()
    }
@@ -137,10 +156,10 @@ export class StreetPlay{
  reload(){
   if(!this.armed||!this.canPlay()||this.rounds===8||this.loadingUntil)return
   this.loadingUntil=performance.now()+1250
-  this.sound.cue('select')
+  this.sound.action('reload')
   this.net.send({type:'combat',action:'reload'})
  }
- restore(){this.hp=100;this.rounds=8;this.loadingUntil=0}
+ restore(){this.hp=100;this.rounds=8;this.loadingUntil=0;this.trigger=this.zoom=this.armed=false;this.lastHurt=-Infinity}
  private confirm(health:number){
   this.lastHit=performance.now()
   this.targetMeter.querySelector('meter')!.value=health
@@ -155,22 +174,27 @@ export class StreetPlay{
   // Converge the muzzle ray on what is under the crosshair. Using the
   // far plane for close targets would miss by the full shoulder offset.
   let aim=this.people.sight(from,dir,view)?.distance??view
-  if(localStorage.duels==='on')for(const p of this.net.peers){
-   if(p.model!=='walk'||p.y===undefined||this.net.muted.has(p.id))continue
-   aim=Math.min(aim,sightDistance(from,dir,p.x,p.y,p.z,2.02,.42))
+  aim=Math.min(aim,this.traffic.sight(from,dir,aim)??aim,this.haunting.sight(from,dir))
+  if(localStorage.duels!=='off')for(const p of this.net.peers){
+   if(p.y===undefined||this.net.muted.has(p.id))continue
+   const seated=p.model!=='walk',side=seated?.42:0
+   aim=Math.min(aim,sightDistance(from,dir,p.x+side*Math.cos(p.a),p.y+(seated?.49:0),p.z+side*Math.sin(p.a),p.model==='bus'?2.8:seated?1.32:2.06,seated?.52:.46))
   }
-  const end=from.addScaledVector(dir,Math.min(view,aim+.1))
+  const end=from.addScaledVector(dir,aim)
   const start=new T.Vector3(d.x,d.y+1.55,d.z)
   dir.subVectors(end,start)
   const length=dir.length()
   if(length<.08||dir.dot(camera.getWorldDirection(this.look))<=0)return
   dir.normalize()
-  const solid=obstructed(land,start,dir,length)
-  const hit=this.people.tag(start,dir,solid)
+  // Give moving targets a little depth past their centre plane, but
+  // never extend a shot through cover or past the server's range check.
+  const solid=obstructed(land,start,dir,Math.min(51,aim<view?length+1:length))
+  const foot=this.people.sight(start,dir,solid)
+  const hit=this.traffic.tag(start,dir,foot?.distance??solid)??(foot&&this.people.tag(start,dir,solid))
   end.copy(start).addScaledVector(dir,hit?.distance??solid)
   const wall=!hit&&(solid<length||aim===view&&view<50)
-  if(hit)this.confirm(hit.health)
-  if(hit||wall)this.effects.burst(end,hit?'hit':'spark')
+  if(hit){this.confirm(hit.health);this.sound.action('wound')}
+  if(hit||wall)this.effects.burst(end,hit?'blood':'spark')
   this.shots.trace(start.addScaledVector(dir,Math.min(.84,solid*.5)),end,wall)
   this.net.shoot(end)
   this.shot=t;this.rounds--;this.sound.practiceShot(!!hit)
@@ -215,8 +239,17 @@ export class StreetPlay{
  act(key:string){
   if(!this.canPlay())return
   const t=performance.now(),{d,people,net,sound}=this
+  if(key==='H'){this.emotes();return}
+  if(key==='L'&&!this.armed){
+   if(t-this.lastPunch<510)return
+   this.lastPunch=t;this.perform('punch')
+   const start=new T.Vector3(d.x,d.y+1.25,d.z),dir=new T.Vector3(Math.sin(d.a),0,-Math.cos(d.a))
+   const reach=obstructed(this.land,start,dir,2.15),hit=people.tag(start,dir,reach,18)
+   if(hit){this.confirm(hit.health);this.effects.burst(start.addScaledVector(dir,hit.distance),'hit')}
+   sound.action(hit?'hit':'throw');net.punch(hit?.distance??reach);return
+  }
   if(key==='I'){
-   this.zoom=false;this.armed=!this.armed;this.age=2;sound.cue('select');return
+   this.zoom=false;this.armed=!this.armed;this.age=2;sound.action('equip');return
   }
   if(key==='L'&&this.armed){
    this.shoot(t)
@@ -240,7 +273,7 @@ export class StreetPlay{
    if(t<this.nextPop)return
    this.perform('grab');sound.action('throw');this.nextPop=t+4000
    const target=net.peers.find(p=>p.model==='walk'&&!net.muted.has(p.id)&&dist(d,p)<6&&Math.abs((p.y??d.y)-d.y)<2)
-   if(target&&localStorage.chaos==='on')net.send({type:'gesture',action:'pop',target:target.id})
+   if(target&&localStorage.chaos!=='off')net.send({type:'gesture',action:'pop',target:target.id})
    this.agePop=0
    this.arc=launch(d,this.land.blocked,(x,z)=>this.land.atlas.surface(x,z,d.y),target?Math.min(5,dist(target,d)):4.5)
   }else return
@@ -263,7 +296,8 @@ export class StreetPlay{
   const title=s&&!s.goods.visible?'Return · K':'Take · K'
   if(this.steal.textContent!==title){this.steal.textContent=title;this.steal.setAttribute('aria-label',title)}
   this.fire.hidden=this.magazine.hidden=!this.armed
-  this.vitals.hidden=this.d.mode!=='walk'
+  this.fist.hidden=this.armed
+  this.vitals.hidden=this.d.mode!=='walk'&&this.hp===100
   const hp=this.vitals.querySelector('meter')!
   if(hp.value!==this.hp){hp.value=this.hp;this.vitals.querySelector('b')!.textContent=String(this.hp)}
   this.aim.setAttribute('aria-pressed',String(this.armed))
@@ -292,7 +326,7 @@ export class StreetPlay{
   const now=performance.now()
   this.vitals.classList.toggle('hurt',now-this.lastHurt<360)
   this.gun.visible=this.armed;this.cross.hidden=!this.armed
-  this.targetMeter.hidden=!this.armed||now-this.lastHit>1400
+  this.targetMeter.hidden=now-this.lastHit>1400
   if(this.armed){
    const kick=Math.max(0,1-(now-this.shot)/145)
    this.cross.classList.toggle('hit',now-this.lastHit<220)
@@ -311,7 +345,7 @@ export class StreetPlay{
    this.agePop+=dt
    const p=this.arc(this.agePop)
    this.charge.position.set(p.x-origin.x,p.y+.1,p.z-origin.z)
-   if(this.agePop>=flightTime){
+   if(this.agePop>=this.arc.duration){
     this.arc=undefined;this.charge.visible=false
     this.effects.burst({...p,y:p.y+.48},'pop');this.sound.action('pop')
     this.people.offend(p.x,p.z,4.6,p.y)

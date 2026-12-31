@@ -75,12 +75,14 @@ type client struct {
 type world struct {
 	sync.Mutex
 	trafficWorld
-	voiceGrid map[[2]int]map[*client]struct{}
-	progress  *progressJournal
-	origins   []string
-	members   map[string]*client
-	queue     []*client
-	used      int
+	spirit     *haunting
+	nextRitual time.Time
+	voiceGrid  map[[2]int]map[*client]struct{}
+	progress   *progressJournal
+	origins    []string
+	members    map[string]*client
+	queue      []*client
+	used       int
 }
 
 func key() string {
@@ -202,6 +204,7 @@ func (w *world) leave(c *client, now time.Time, intent bool) {
 		}
 	}
 	w.endCarry(c, "release", now)
+	w.emptySeats(c, now)
 	c.carryClient = carryClient{}
 	if w.progress != nil && c.profileToken != "" {
 		w.progress.flushDistance()
@@ -285,6 +288,7 @@ func (w *world) frame(now time.Time) {
 		s.flushDistance()
 	}
 	w.admit(now)
+	w.stepSpirit(now)
 	for i, c := range w.queue {
 		send(c, map[string]any{"type": "queue", "number": i + 1})
 	}
@@ -474,6 +478,9 @@ func (w *world) receive(c *client, m message) {
 		if !c.lifeMoved(&m.State, now) {
 			return
 		}
+		if c.passengers != ([3]*carryLink{}) && (m.Model != c.Model || m.Relocated || m.Ride != "" || !c.lifePoseFresh(now) || math.Abs(m.Y-c.Y) > 5 || math.Hypot(m.X-c.X, m.Z-c.Z) > 2+100*now.Sub(c.moved).Seconds()) {
+			w.emptySeats(c, now)
+		}
 		if c.carry != nil && !c.canCarryTo(m, now) {
 			w.endCarry(c, "release", now)
 		}
@@ -489,6 +496,11 @@ func (w *world) receive(c *client, m message) {
 		c.stamp = sampleTime(c.moved, m.Stamp)
 		if c.carry != nil {
 			w.followCarrier(c.carry)
+		}
+		for _, l := range c.passengers {
+			if l != nil {
+				w.followCarrier(l)
+			}
 		}
 		canRide := c.lifeAllowsRide(m.Ride, now)
 		c.riding = ""

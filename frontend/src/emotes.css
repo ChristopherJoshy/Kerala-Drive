@@ -1,0 +1,14 @@
+.emote-menu{width:min(540px,calc(100vw - 28px));max-height:min(640px,calc(100dvh - 28px));padding:16px;color:#f7fbff;background:linear-gradient(145deg,#122b48,#111b35 78%);border:1px solid #b6daef66;border-radius:22px;box-shadow:0 22px 80px #04101bcc;font-family:Manrope,system-ui,sans-serif}
+.emote-menu::backdrop{background:#06101ab3;backdrop-filter:blur(5px)}
+.emote-menu .emote-header{display:flex;align-items:center;justify-content:space-between;margin:0 0 14px}
+.emote-menu h2{margin:0;font-size:20px;letter-spacing:.02em}
+.emote-menu .emote-header p,.emote-help{margin:3px 0 0;color:#b6c8dc;font-size:12px}
+.emote-close{width:38px;height:38px;border-radius:13px;background:#ffffff12;color:#fff;font-size:25px;line-height:1}
+.emote-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.emote-choice{position:relative;display:grid;justify-items:center;align-content:center;gap:5px;min-width:0;min-height:76px;padding:8px 4px;background:linear-gradient(150deg,#ffffff12,#ffffff07);border:1px solid #ffffff20;border-radius:15px;color:#f6f7ff;transition:transform .14s ease,border-color .14s ease,background .14s ease}
+.emote-choice:nth-child(4n+1){--emote:#59d9cb}.emote-choice:nth-child(4n+2){--emote:#ffc764}.emote-choice:nth-child(4n+3){--emote:#c9a4ff}.emote-choice:nth-child(4n){--emote:#ff8e9d}
+.emote-choice>span{font-size:25px;line-height:1.1}.emote-choice>b{font-size:11px;font-weight:800}.emote-choice kbd{position:absolute;right:5px;top:4px;color:#d5ddeb;font-size:9px;font-family:inherit}
+.emote-choice:hover,.emote-choice:focus-visible{outline:none;transform:translateY(-2px);background:color-mix(in srgb,var(--emote) 19%,#162740);border-color:var(--emote);box-shadow:0 0 0 2px color-mix(in srgb,var(--emote) 30%,transparent)}
+.emote-help{text-align:center;margin:12px 0 0}
+@media(max-width:480px){.emote-menu{padding:13px;border-radius:18px}.emote-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.emote-choice{min-height:66px}.emote-choice>span{font-size:23px}}
+@media(prefers-reduced-motion:reduce){.emote-choice{transition:none}.emote-choice:hover,.emote-choice:focus-visible{transform:none}}

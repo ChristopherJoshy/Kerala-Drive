@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {AudioMix,audioChannels} from '../src/audioMix.ts'
 import {Sound} from '../src/audio.ts'
+import {VoicePlayback} from '../src/voicePlayback.ts'
 import {combustionSpectrum,driveAcoustics} from '../src/driveAudio.ts'
 
 function storage(){
@@ -60,6 +61,7 @@ test('driving layers respond to gears, throttle, speed, terrain, cabin and power
  const diesel=driveAcoustics({...driving,model:'bus'},.8,0)
  const electric=driveAcoustics({...driving,power:'electric',regen:.7},.8,0)
  assert.ok(wet.layers[3]>dry.layers[3]&&wet.layers[6]>dry.layers[6])
+ assert.ok(dry.layers[1]<.125*(28/44)&&dry.layers[7]<.135*(28/44)**1.75)
  assert.ok(coast.gearbox>dry.gearbox&&coast.exhaust<dry.exhaust)
  assert.ok(cabin.roadCutoff<dry.roadCutoff&&cabin.engineCutoff<dry.engineCutoff)
  assert.ok(idle.firing<dry.firing&&idle.layers[0]<dry.layers[0])
@@ -86,8 +88,11 @@ test('playback buses ramp independently and cannot bypass the output limiter',()
  assert.deepEqual(mix.bus('master').outputs,[limiter])
  assert.deepEqual(limiter.outputs,[peak])
  assert.deepEqual(peak.outputs,[context.destination])
+ assert.equal(limiter.threshold.value,-11)
+ assert.equal(limiter.ratio.value,8)
  const cap=Math.max(...peak.curve)
- assert.ok(cap<1&&cap>.96)
+ assert.ok(cap<.9&&cap>.85)
+ assert.ok(peak.curve[4095]>peak.curve[4094])
 })
 test('nearby speech uses the adjustable voice bus',()=>{
  const {context,nodes}=graph()
@@ -106,4 +111,26 @@ test('nearby speech uses the adjustable voice bus',()=>{
  }finally{
   for(const name of ['localStorage','Audio','AudioContext'])delete globalThis[name]
  }
+})
+
+test('quiet player speech gets up to 12 dB of voice-only lift without clipping',()=>{
+ const buffers=[]
+ const context={state:'running',currentTime:0,
+  createGain:()=>({gain:{value:1,setTargetAtTime(){}},connect(){},disconnect(){}}),
+  createBuffer:(_channels,length)=>{const samples=new Float32Array(length);const buffer={getChannelData:()=>samples};buffers.push(buffer);return buffer},
+  createBufferSource:()=>({connect(){},start(){},stop(){},disconnect(){}})}
+ const output={}
+ const packet=(amp)=>btoa(String.fromCharCode(...Array(120).fill(128+Math.round(amp*127))))
+ const quietInput=(128+Math.round(.04*127)-128)/128
+ const voice=new VoicePlayback(context,output)
+ voice.play('quiet',packet(.04),1)
+ const quiet=buffers[0].getChannelData(0),lift=quiet[60]/quietInput
+ assert.ok(lift>3.9&&lift<=4.01,`measured quiet speech lift was ${lift.toFixed(2)}x`)
+ assert.ok(Math.max(...quiet.map(Math.abs))<=.92)
+ voice.play('loud',packet(.7),1)
+ const loud=buffers[1].getChannelData(0)
+ assert.ok(Math.abs(loud[60]-.7)<.01)
+ const music=new VoicePlayback(context,output,24000)
+ music.play('music',packet(.04),1)
+ assert.ok(Math.abs(buffers[2].getChannelData(0)[60]-.04)<.01)
 })

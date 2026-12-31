@@ -24,7 +24,21 @@
 @media(pointer:coarse){#street #fire{position:fixed;right:21vw;bottom:23vh;width:60px;height:60px}#vitals{bottom:6px}}
 #sceneCue{position:fixed;inset:0;z-index:18;display:grid;justify-items:center;align-items:start;padding-top:18vh;text-shadow:0 2px 8px #310c1e;font:italic 700 clamp(24px,3vw,46px) 'Barlow Condensed';text-transform:uppercase;background:linear-gradient(#07101caa,transparent 15%,transparent 84%,#07101c88);pointer-events:none}
 #sceneCue[data-kind=grab]{animation:grabPulse 1.4s ease-out forwards}
-#sceneCue[data-kind=burst]{background:radial-gradient(transparent 36%,#2a071adc)}
+#sceneCue[data-kind=burst]{place-items:center;padding:0;background:radial-gradient(ellipse at 50% 46%,#180e1c77,#1d0315e8 78%),linear-gradient(transparent,#110c1b99);animation:downFade .36s ease-out both}
+.defeat{display:grid;justify-items:center;color:#fff8f4;gap:9px}
+.defeat svg{width:92px;fill:none;stroke:#ff5364;stroke-width:3;stroke-linejoin:round}
+.defeat strong{font:italic 800 clamp(54px,10vw,118px)/.95 'Barlow Condensed';letter-spacing:.03em}
+.defeat span{font:800 clamp(11px,1vw,15px) Manrope;letter-spacing:.2em;color:#ffc2bc}
+.defeat i{margin-top:16px;height:3px;width:100%;background:#ff495c;animation:recovering 2.85s linear both;transform-origin:left}
+@keyframes recovering{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes downFade{from{opacity:0}to{opacity:1}}
+#haunt{position:fixed;left:50%;top:max(12vh,65px);z-index:17;transform:translateX(-50%);pointer-events:none;display:grid;justify-items:center;gap:6px;color:#fff3d2;text-shadow:0 2px 6px #140716;font:italic 700 clamp(17px,2vw,29px) 'Barlow Condensed';background:#200827cf;border-radius:6px;padding:5px 18px;white-space:nowrap}
+#haunt meter{width:clamp(150px,26vw,345px);height:13px}
+#haunt meter::-webkit-meter-optimum-value{background:linear-gradient(90deg,#ff3946,#ffb449)}
+#haunt.ritual{top:auto;bottom:10%;font-size:clamp(21px,3vw,38px);color:#ffd288}
+body:has(#haunt.ritual:not([hidden]))::after{position:fixed;inset:0;content:'';pointer-events:none;z-index:14;background:radial-gradient(ellipse,transparent 31%,#2a092487 93%),linear-gradient(#1c0e20 5%,transparent 5%,transparent 95%,#1c0e20 95%)}
+@media(prefers-reduced-motion:reduce){#sceneCue[data-kind=burst],.defeat i{animation:none}}
+body:has(#haunt.ritual:not([hidden])) #hud,
 body:has(#sceneCue:not([hidden]):not([data-kind=grab])) #hud{visibility:hidden}
 @keyframes grabPulse{0%{box-shadow:inset 0 0 20vh 5vh #fb143fc9}65%{opacity:1;box-shadow:inset 0 0 9vh #fb143f44}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){#sceneCue[data-kind=grab]{animation:none;border:5px solid #ee3256}}

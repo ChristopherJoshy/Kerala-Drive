@@ -37,6 +37,7 @@ export class Sound {
  private shiftUntil=0
  private skidding=false
  private turbo=0
+ private cabin=false
  visibility(hidden:boolean){
   if(hidden){
    this.chatter.stop()
@@ -155,6 +156,7 @@ export class Sound {
   if(!this.context)return
   const now=this.context.currentTime
   const {rpm,gear,throttle,braking,cabin,moving,speed,slip,wet,boost,bump}=drive
+  this.cabin=cabin
   const load=braking?0:throttle
   const shifted=moving&&this.lastGear>=0&&gear!==this.lastGear
   if(shifted)this.shiftUntil=now+.105
@@ -187,7 +189,7 @@ export class Sound {
   const idleVariation=1+(Math.sin(now*8.3)+Math.sin(now*3.1))*(rpm<1250?.004:.0014)
   const pitch=[mix.firing*idleVariation,mix.firing*(mix.electric?1.502:.501),mix.firing*.502,mix.gearbox]
   this.partials.forEach((p,i)=>p.frequency.setTargetAtTime(pitch[i],now,shifted?.034:.067))
-  const cage=cabin?.70:1
+  const cage=cabin?.62:1
   const gains=[1,mix.electric?.22:.11,mix.exhaust*cage,mix.gearTone*cage]
   this.oscillatorLevels.forEach((g,i)=>g.gain.setTargetAtTime(gains[i],now,.067))
   this.engineTone!.frequency.setTargetAtTime(mix.engineCutoff,now,.14)
@@ -196,7 +198,10 @@ export class Sound {
   this.gravelTone!.frequency.setTargetAtTime(mix.gravelFrequency,now,.18)
   this.induction!.filter.frequency.setTargetAtTime(mix.intakeFrequency,now,.10)
   this.induction!.level.gain.setTargetAtTime(mix.induction,now,.083)
-  this.layers.forEach((g,i)=>g.gain.setTargetAtTime(mix.layers[i]*cage,now,.13))
+  this.layers.forEach((g,i)=>{
+   const wind=cabin&&(i===1||i===7) ? .62 : 1
+   g.gain.setTargetAtTime(mix.layers[i]*cage*wind,now,.13)
+  })
   this.volume!.gain.setTargetAtTime(mix.core*cage,now,.079)
  }
  ambience(walking:boolean,speed:number,wet:number,terrain:string,coast:number,height:number,person?:{distance:number,seed:number}){
@@ -205,18 +210,18 @@ export class Sound {
   const t=a.currentTime
   const built=terrain==='u'||terrain==='i'||terrain==='yard'
   const forest=terrain==='f'||terrain==='scrub'||terrain==='wetland'
-  const shelter=walking?1:.61
-  const gust=.64+.19*Math.sin(t*.57)+.17*Math.sin(t*1.29)
+  const shelter=walking?1:this.cabin?.42:.61
+  const gust=.80+.10*Math.sin(t*.57)+.08*Math.sin(t*1.29)
   const surf=.66+.25*Math.sin(t*.74)+.09*Math.sin(t*1.41)
   const ocean=Math.max(0,1-Math.abs(coast)/1800)*Math.max(0,1-height/85)
-  const levels=[(.017+.045*Math.min(1,height/950)+.039*Math.min(1,speed/34))*gust,
-   .26*ocean*surf,.18*wet*wet*(.89+.11*Math.sin(t*1.67)),
-   (forest?.061:built?.015:.031)*gust*(1-.58*wet)]
+  const levels=[(.014+.025*Math.min(1,height/950)+.018*Math.min(1,speed/34))*gust,
+   .20*ocean*surf,.075*wet*wet*(.93+.07*Math.sin(t*1.67)),
+   (forest?.052:built?.012:.026)*gust*(1-.58*wet)]
   this.surroundings.forEach((layer,i)=>layer.gain.setTargetAtTime(levels[i]*shelter,t,.35))
   if(t>=this.nextWeather){
    this.nextWeather=t+.37+Math.random()*1.75
    if(wet>.34){
-    this.shortNoise(2100+Math.random()*3900,.025+Math.random()*.09,wet*wet*.09*shelter,.003,'ambience')
+    this.shortNoise(1250+Math.random()*1800,.035+Math.random()*.08,wet*wet*.032*shelter,.006,'ambience')
    }else if(forest&&walking&&Math.random()<.48){
     this.shortNoise(740+Math.random()*1650,.13+Math.random()*.32,.057*gust,.03,'ambience')
    }
@@ -262,6 +267,34 @@ export class Sound {
   ;(panner??gain).connect(this.mixer.bus(channel))
   source.onended=()=>{source.disconnect();filter.disconnect();gain.disconnect();panner?.disconnect()}
   source.start(t,Math.random());source.stop(t+length+.015)
+ }
+ private sweepTone(startHz:number,endHz:number,length:number,level:number,type:OscillatorType='sine',delay=0){
+  const a=this.context
+  if(!a||!this.effects)return
+  const t=a.currentTime+delay,osc=a.createOscillator(),gain=a.createGain(),filter=a.createBiquadFilter()
+  osc.type=type;osc.frequency.setValueAtTime(Math.max(1,startHz),t)
+  osc.frequency.exponentialRampToValueAtTime(Math.max(1,endHz),t+length)
+  filter.type='lowpass';filter.frequency.setValueAtTime(Math.max(140,startHz*4),t)
+  filter.frequency.exponentialRampToValueAtTime(Math.max(140,endHz*3),t+length)
+  gain.gain.setValueAtTime(.0001,t);gain.gain.linearRampToValueAtTime(level,t+Math.min(.045,length*.2))
+  gain.gain.exponentialRampToValueAtTime(.0001,t+length)
+  osc.connect(filter).connect(gain).connect(this.effects)
+  osc.onended=()=>{osc.disconnect();filter.disconnect();gain.disconnect()}
+  osc.start(t);osc.stop(t+length+.015)
+ }
+ private noiseSweep(startHz:number,endHz:number,length:number,level:number,delay=0,attack=.04){
+  const a=this.context
+  if(!a||!this.noise||!this.effects)return
+  const t=a.currentTime+delay,src=a.createBufferSource(),filter=a.createBiquadFilter(),gain=a.createGain()
+  src.buffer=this.noise;src.playbackRate.value=.72+Math.random()*.35
+  filter.type='bandpass';filter.Q.value=.7
+  filter.frequency.setValueAtTime(Math.max(45,startHz),t)
+  filter.frequency.exponentialRampToValueAtTime(Math.max(45,endHz),t+length)
+  gain.gain.setValueAtTime(.0001,t);gain.gain.linearRampToValueAtTime(level,t+Math.min(attack,length*.35))
+  gain.gain.exponentialRampToValueAtTime(.0001,t+length)
+  src.connect(filter).connect(gain).connect(this.effects)
+  src.onended=()=>{src.disconnect();filter.disconnect();gain.disconnect()}
+  src.start(t,Math.random()*2);src.stop(t+length+.02)
  }
  private alert?:{tone:OscillatorNode,gain:GainNode,sweep:OscillatorNode}
  siren(strength:number){
@@ -347,27 +380,56 @@ export class Sound {
   this.shortNoise(234,.62,.55,.048)
   this.shortNoise(4120,.84,Math.min(.26,speed*.013),.12)
  }
- action(kind:'wave'|'take'|'throw'|'pop'|'cuff'|'burst'|'land'|'hit'|'rope'|'grab'){
+ action(kind:'wave'|'take'|'throw'|'pop'|'cuff'|'burst'|'land'|'hit'|'rope'|'grab'|'ritual'|'summon'|'claw'|'banish'|'down'|'reload'|'equip'|'wound'){
   if(!this.context||!this.noise||this.context.state!=='running')return
   const n=(hz:number,duration:number,volume:number,attack=.005)=>this.shortNoise(hz*(.94+Math.random()*.12),duration,volume,attack)
   switch(kind){
    case 'wave':n(1140,.19,.11,.065);n(4300,.21,.05,.08);break
    case 'take':for(let i=0;i<4;i++)n(4100+i*370,.07+i*.055,.16,.006+i*.043);break
-   case 'throw':n(635,.39,.3,.104);n(1350,.29,.16,.13);break
+   case 'throw':this.noiseSweep(190,1450,.34,.21,0,.12);n(635,.23,.21,.028);n(1350,.2,.10,.08);break
    case 'pop':n(2420,.08,.41);n(510,.19,.35);n(5150,.58,.15,.12);break
    case 'cuff':n(3700,.08,.39);n(5250,.25,.4,.128);n(1350,.32,.22,.135);break
    case 'burst':n(130,.86,.92);n(390,.41,.61);n(3800,.82,.31,.02);break
-   case 'land':n(164,.18,.41);n(890,.22,.17);break
+   case 'land':n(112,.29,.47,.003);n(240,.19,.26,.009);n(820,.16,.10,.02);n(126,.22,.2,.07);break
    case 'hit':n(235,.22,.5);n(1730,.1,.25);break
-   case 'rope':n(1120,.24,.26,.12);n(2450,.32,.28,.2);break
+   case 'rope':this.noiseSweep(2600,510,.32,.17,0,.08);n(1120,.17,.23,.018);n(2450,.2,.17,.035);n(740,.21,.09,.08);break
    case 'grab':n(260,.42,.62);n(980,.36,.25,.03);break
+   case 'ritual':
+    this.noiseSweep(170,1850,1.72,.20,0,.65);this.sweepTone(48,104,1.7,.15,'sine')
+    this.sweepTone(96,196,1.45,.045,'triangle',.12);n(620,.7,.045,.35);break
+   case 'summon':
+    // A sharp broadband crack opens into two heavy, descending low roars.
+    n(1900,.12,.72,.002);n(4600,.2,.35,.002);this.noiseSweep(270,48,1.25,.47,.035,.025)
+    this.sweepTone(82,39,1.5,.24,'sawtooth',.025);this.sweepTone(55,31,1.7,.17,'sine',.10);break
+   case 'claw':
+    this.noiseSweep(3400,410,.24,.29,0,.008);this.noiseSweep(2400,320,.29,.20,.045,.008)
+    n(115,.16,.14,.005);break
+   case 'banish':
+    this.noiseSweep(1050,70,1.18,.24,0,.12);this.sweepTone(220,42,1.24,.16,'sine')
+    this.sweepTone(720,120,1.05,.065,'triangle',.08);break
+   case 'down':
+    // Two muffled double-beats slow down as the body settles, then fade.
+    for(let i=0;i<3;i++){
+     const at=i*.48,level=.17-i*.043
+     this.sweepTone(68,49,.22,level,'sine',at);this.sweepTone(54,42,.19,level*.62,'sine',at+.12)
+     this.noiseSweep(180,75,.24,level*.18,at,.012)
+    }
+    break
+   case 'reload':
+    n(1150,.12,.19,.004);n(2400,.09,.13,.02);n(610,.2,.16,.075)
+    n(3200,.08,.20,.16);break
+   case 'equip':
+    n(1850,.08,.16,.003);n(760,.18,.19,.03);n(2950,.1,.12,.075);break
+   case 'wound':
+    this.noiseSweep(1550,150,.32,.24,0,.006);this.sweepTone(116,63,.42,.16,'sine')
+    n(530,.14,.13,.045);break
   }
  }
  practiceShot(hit:boolean){
   if(!this.context||!this.noise)return
-  this.shortNoise(1350+Math.random()*260,.068,.36,.002)
-  this.shortNoise(215,.16,.28,.005)
-  if(hit)this.shortNoise(3250,.18,.18,.026)
+  this.shortNoise(1320+Math.random()*300,.06,.31,.002)
+  this.shortNoise(hit?178:248,hit?.22:.13,hit?.31:.22,.005)
+  if(hit){this.shortNoise(3250,.16,.19,.014);this.shortNoise(680,.12,.13,.028)}
  }
  impact(speed:number){
   const a=this.context

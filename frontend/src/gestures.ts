@@ -1,6 +1,6 @@
 import type {walkingPerson} from './people.ts'
 
-export type Gesture='wave'|'row'|'whistle'|'drum'|'point'|'pour'|'shade'|'serve'|'clap'|'catch'|'kick'|'taste'|'salute'|'stretch'|'flinch'|'grab'|'jump'|'fall'|'struggle'|'cuff'|'arrest'|'shoot'
+export type Gesture='wave'|'row'|'whistle'|'drum'|'point'|'pour'|'shade'|'serve'|'clap'|'catch'|'kick'|'taste'|'salute'|'stretch'|'flinch'|'grab'|'jump'|'fall'|'death'|'struggle'|'cuff'|'arrest'|'shoot'|'punch'|'cheer'|'dance'|'bow'|'heart'|'victory'
 const clamp=(t:number)=>Math.min(1,Math.max(0,t))
 
 // Signed shoulder and elbow angles layer over the existing stride, independent
@@ -10,6 +10,7 @@ export function pose(actor:ReturnType<typeof walkingPerson>,kind:Gesture,seconds
  let right=0,left=0,fore=0,other=0,lean=0,spread=0,kick=0
  switch(kind){
   case 'shoot':right=1.4;left=1.34;fore=.28;other=.39;spread=-.21;break
+  case 'punch':right=1.67+.16*s;fore=.11;lean=.08;break
   case 'wave':right=1.95+s*.25;fore=.76;spread=.1*c;lean=.04*c;break
   case 'row':right=1.18+.68*s;left=right-.26;fore=other=.41-.35*c;lean=.25*c;break
   case 'whistle':right=.74;fore=1.94;left=.53;lean=.12;break
@@ -28,6 +29,16 @@ export function pose(actor:ReturnType<typeof walkingPerson>,kind:Gesture,seconds
   case 'grab':right=1.45;fore=.17;left=.32;lean=.21;break
   case 'jump':right=-.52;left=.86;fore=.74;other=.93;spread=.14;kick=.84;lean=.13;break
   case 'fall':right=1.9+.54*s;left=1.9-.54*s;spread=.23;kick=.63*c;lean=-.12;break
+  case 'death':{
+   const settle=clamp(t/1.15),ease=settle*settle*(3-2*settle)
+   right=1.85-.55*ease;left=1.72-.42*ease;fore=.8-.55*ease;other=.72-.48*ease
+   spread=.18+.08*ease;kick=.68*(1-ease);lean=-.28*ease;break
+  }
+  case 'cheer':right=left=2.72+.1*s;fore=other=.2;spread=.1;lean=-.08;break
+  case 'dance':right=1.28+.58*s;left=1.28-.58*s;fore=other=.62;spread=.2*c;kick=.65*s;lean=.12*c;break
+  case 'bow':right=left=-.38;fore=other=.32;lean=.37;break
+  case 'heart':right=1.52;left=1.47;fore=other=1.16;spread=-.12;lean=-.08;break
+  case 'victory':right=2.7;left=1.85;fore=.22;other=.38;spread=.12;lean=-.06;break
   case 'struggle':right=1.16+s;left=1.16-s;fore=.92+c*.7;other=.92-c*.7;lean=.13*c;break
   case 'cuff':right=left=-.65;fore=other=.44;spread=-.174;lean=.16;break
   case 'arrest':right=left=.57;fore=other=.31;spread=-.14;lean=.16;break

@@ -13,7 +13,7 @@ body{margin:0;overflow:hidden;touch-action:none;overscroll-behavior:none}
 #fps{position:absolute;bottom:var(--edge);left:var(--edge);font:800 11px Manrope;opacity:.88;letter-spacing:.6px;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #0c182a}
 button,select,input{font:inherit;color:inherit;border:none}button,select{pointer-events:auto;cursor:pointer;border-radius:10px;background:#10202aad;backdrop-filter:blur(12px);border:1px solid #ffffff2a;transition:background .16s}
 #hud button{backdrop-filter:none}
-#carryActions{position:absolute;bottom:clamp(92px,18vh,150px);left:50%;transform:translateX(-50%);width:max-content;max-width:68vw;display:flex;gap:6px;justify-content:center}
+#carryActions{flex-wrap:wrap;position:absolute;bottom:clamp(92px,18vh,150px);left:50%;transform:translateX(-50%);width:max-content;max-width:68vw;display:flex;gap:6px;justify-content:center}
 #carryActions button{font-size:13px;line-height:1.25;font-weight:800;min-height:44px;border-radius:18px;padding:8px 14px;background:#10263cef;border:1px solid #ffffff7a;box-shadow:0 3px 8px #05111d42}
 #carryActions button:first-child{background:#4de3c9;color:#05252d;border-color:#94ffed}
 #throwRange{position:absolute;left:50%;top:17%;transform:translateX(-50%);padding:4px 14px;border-radius:18px;color:var(--gold);background:#0b1939de;font:800 20px 'Barlow Condensed';font-variant-numeric:tabular-nums}
@@ -148,7 +148,7 @@ dialog input{background:#ffffff20;border-radius:8px;padding:12px;width:100%}
 #mic.speaking[aria-pressed=true]{background:#76f4c9;color:#0c282a;box-shadow:0 0 0 4px #76f4c947}
 #mic[aria-pressed=true] #slash{display:none}
 #mic[aria-busy=true]{border-color:var(--gold)}
-#nameplates{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+#nameplates{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:3}
 .nameplate{position:absolute;top:0;left:0;display:flex;align-items:center;gap:6px;background:#152139ed;border-radius:5px;padding:3px 8px 3px 3px;font-size:13px;font-weight:800;white-space:nowrap;transform-origin:center bottom;border:1px solid #ffffffad}
 .nameplate:after{content:"";position:absolute;top:100%;left:50%;transform:translateX(-50%);border:5px solid transparent;border-top-color:white}
 .nameplate b{font:800 12px/20px 'Barlow Condensed';border-radius:3px;background:#70efdc;color:#132138;min-width:27px;text-align:center}

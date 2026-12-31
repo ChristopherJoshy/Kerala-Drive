@@ -27,6 +27,33 @@ func (c *client) hurt(amount int, now time.Time) int {
 	return 100 - c.wounds
 }
 
+// Occupants can be hit through the glass even though only a player on foot
+// can shoot. Keep carry restraints and spawn protection independent of duels.
+func (c *client) shotVolume(now time.Time) (x, y, z, height, radius float64, ok bool) {
+	if !c.lifePoseFresh(now) || c.health(now) <= 0 || now.Before(c.protectedUntil) {
+		return
+	}
+	x, y, z, height, radius, ok = c.X, c.Y, c.Z, 2.06, .46, true
+	if c.carry != nil && c.carry.target == c && !c.carry.seat {
+		y += 1.02
+		height = .94
+		radius = .81
+	} else if c.Model != "walk" || c.riding != "" || c.carry != nil && c.carry.seat {
+		if c.Model != "walk" {
+			x += math.Cos(c.A) * .42
+			z += math.Sin(c.A) * .42
+		}
+		y += .49
+		height = 1.32
+		radius = .52
+		if c.Model == "bus" || c.riding != "" {
+			height = 2.8
+			radius = .8
+		}
+	}
+	return
+}
+
 func (c *client) canFight(now time.Time) bool {
 	return c.Model == "walk" && c.lifePoseFresh(now) && c.carry == nil && c.riding == "" && c.health(now) > 0
 }
@@ -39,6 +66,42 @@ func (w *world) combat(c *client, m message, now time.Time) {
 		return
 	}
 	if !c.canFight(now) {
+		return
+	}
+	if m.Action == "punch" {
+		if now.Before(c.nextShot) {
+			return
+		}
+		c.nextShot = now.Add(490 * time.Millisecond)
+		reach := min(2.15, m.Speed)
+		var victim *client
+		for p := range w.conversationNeighbors(c) {
+			if !c.duels || !p.duels || !p.canFight(now) || p.muted[c.ID] || c.muted[p.ID] || now.Before(p.protectedUntil) || math.Abs(p.Y-c.Y) > 1.18 {
+				continue
+			}
+			x, z := p.X-c.X, p.Z-c.Z
+			r := math.Hypot(x, z)
+			if r > reach || x*math.Sin(c.A)-z*math.Cos(c.A) < .6*r {
+				continue
+			}
+			victim = p
+			reach = r
+		}
+		event := map[string]any{"type": "combat", "action": "punch", "id": c.ID}
+		if victim != nil {
+			event["target"] = victim.ID
+			event["health"] = victim.hurt(18, now)
+		}
+		send(c, event)
+		for p := range w.conversationNeighbors(c) {
+			if !p.muted[c.ID] && voiceDistanceSq(c, p) < 35*35 {
+				send(p, event)
+			}
+		}
+		return
+	}
+	if m.Action == "fall" {
+		send(c, map[string]any{"type": "combat", "action": "hurt", "target": c.ID, "health": c.hurt(100, now)})
 		return
 	}
 	if m.Action == "hurt" {
@@ -78,25 +141,46 @@ func (w *world) combat(c *client, m message, now time.Time) {
 	best := 1.0
 	if c.duels && flat > .05 {
 		for p := range w.conversationNeighbors(c) {
-			if !p.duels || !p.canFight(now) || now.Before(p.protectedUntil) || p.muted[c.ID] || c.muted[p.ID] {
+			if !p.duels || p.muted[c.ID] || c.muted[p.ID] {
 				continue
 			}
-			u, v := p.X-x, p.Z-z
+			px, py, pz, height, radius, ok := p.shotVolume(now)
+			if !ok {
+				continue
+			}
+			u, v := px-x, pz-z
 			t := (u*dx + v*dz) / (flat * flat)
-			if t <= 0 || t > best || math.Hypot(u-dx*t, v-dz*t) > .42 {
+			if t <= 0 || t > best || math.Hypot(u-dx*t, v-dz*t) > radius {
 				continue
 			}
-			h := y + t*dy - p.Y
-			if h < 0 || h > 2.02 {
+			h := y + t*dy - py
+			if h < 0 || h > height {
 				continue
 			}
 			target, best = p, t
 		}
 	}
+	boss := w.spiritHit(c, dx, dy, dz, best, now)
+	if boss > 0 {
+		best = boss
+		target = nil
+	}
 	event := map[string]any{"type": "combat", "action": "fire", "id": c.ID, "start": [3]float64{x, y, z}, "end": [3]float64{x + dx*best, y + dy*best, z + dz*best}}
+	if boss > 0 {
+		event["target"] = "spirit"
+		event["health"] = w.spirit.HP
+		if w.spirit.HP == 0 {
+			w.endSpirit(now, "banish")
+		}
+	}
 	if target != nil {
 		event["target"] = target.ID
-		event["health"] = target.hurt(25, now)
+		hp := target.hurt(25, now)
+		event["health"] = hp
+		if hp == 0 {
+			w.endCarry(target, "release", now)
+			w.emptySeats(target, now)
+		}
 	}
 	send(c, event)
 	for p := range w.conversationNeighbors(c) {

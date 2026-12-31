@@ -27,6 +27,14 @@ export function steerToward(current:number,target:number,dt:number){
  const step=dt*(current*target<=0&&current!==0?5:3.6)
  return current+Math.max(-step,Math.min(step,target-current))
 }
+// Keep the input path independent of the rendered rim. A signed, unwrapped
+// angle takes the long way between locks even when a frame is missed.
+export function displayWheel(current:number,input:number,dt:number,full=true){
+ const target=input*(full?1:.4),delta=target-current
+ if(Math.abs(delta)<.0004)return target
+ const step=Math.min(32/450,dt*1.95)
+ return current+Math.sign(delta)*Math.min(step,Math.abs(delta)*-Math.expm1(-dt*34))
+}
 export function wheelAxis(value:number,deadZone=.025){
  if(!Number.isFinite(value))return 0
  return Math.sign(value)*Math.min(1,Math.max(0,(Math.abs(value)-deadZone)/(1-deadZone)))

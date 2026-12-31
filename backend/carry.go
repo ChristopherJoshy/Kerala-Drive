@@ -9,8 +9,9 @@ import (
 )
 
 type carryClient struct {
-	chaos, rideOffer bool
-	safeUntil        time.Time
+	chaos, rideOffer, liftRequest bool
+	passengers                    [3]*carryLink
+	safeUntil                     time.Time
 
 	carry                                *carryLink
 	invitedBy                            string
@@ -21,14 +22,18 @@ type carryClient struct {
 type carryLink struct {
 	npc             string
 	seat, grabbed   bool
+	slot            int
 	until, lastKnot time.Time
 	knot            int
 	distance        float64
 
 	carrier, target *client
 	tied            bool
+	anchor          *State
 }
 type carryEvent struct {
+	Ritual   bool    `json:"ritual,omitempty"`
+	Seat     int     `json:"seat,omitempty"`
 	Grabbed  bool    `json:"grabbed,omitempty"`
 	Knot     int     `json:"knot,omitempty"`
 	Distance float64 `json:"distance,omitempty"`
@@ -37,6 +42,7 @@ type carryEvent struct {
 	ID       string  `json:"id"`
 	Target   string  `json:"target"`
 	Name     string  `json:"name,omitempty"`
+	Anchor   *State  `json:"anchor,omitempty"`
 	Parked   *State  `json:"parked,omitempty"`
 	X        float64 `json:"x"`
 	Y        float64 `json:"y"`
@@ -55,11 +61,22 @@ func (link *carryLink) expired(now time.Time) bool {
 }
 func (link *carryLink) event(action string) carryEvent {
 	c := link.carrier
-	event := carryEvent{Type: "carry", Action: action, ID: c.ID, Target: link.subject(), Grabbed: link.grabbed, Knot: link.knot, Distance: link.distance, X: c.X, Y: c.Y, Z: c.Z, A: c.A}
-	if action == "tie" && c.Model == "walk" {
+	event := carryEvent{Type: "carry", Seat: link.slot, Action: action, ID: c.ID, Target: link.subject(), Grabbed: link.grabbed, Knot: link.knot, Distance: link.distance, X: c.X, Y: c.Y, Z: c.Z, A: c.A}
+	if link.anchor != nil {
+		event.Anchor = link.anchor
+	} else if action == "tie" && c.Model == "walk" {
 		event.Parked = c.parked
 	}
 	return event
+}
+
+// The driver can own several seat links simultaneously. Other carries
+// remain exclusive, identified by their carrier as before.
+func (e carryEvent) key() string {
+	if e.Seat > 0 {
+		return e.ID + ":" + e.Target
+	}
+	return e.ID
 }
 func (c *client) seeCarry(link *carryLink) {
 	action := "hold"
@@ -68,16 +85,16 @@ func (c *client) seeCarry(link *carryLink) {
 	} else if link.tied {
 		action = "tie"
 	}
-	old := c.seenCarries[link.carrier.ID]
-	if old.Action == action && old.Target == link.subject() && old.Knot == link.knot && (action != "tie" || old.Parked == link.carrier.parked) {
+	event := link.event(action)
+	old := c.seenCarries[event.key()]
+	if old.Action == action && old.Target == link.subject() && old.Knot == link.knot && (action != "tie" || link.anchor != nil || old.Parked == link.carrier.parked) {
 		return
 	}
-	event := link.event(action)
 	if send(c, event) {
 		if c.seenCarries == nil {
 			c.seenCarries = make(map[string]carryEvent)
 		}
-		c.seenCarries[event.ID] = event
+		c.seenCarries[event.key()] = event
 	}
 }
 
@@ -87,16 +104,33 @@ func (c *client) syncCarries(near []*client) {
 	if c.carry != nil {
 		c.seeCarry(c.carry)
 	}
+	for _, l := range c.passengers {
+		if l != nil {
+			c.seeCarry(l)
+		}
+	}
 	for _, p := range near {
+		for _, l := range p.passengers {
+			if l != nil {
+				c.seeCarry(l)
+			}
+		}
 		if p.carry != nil && p.carry.carrier == p {
 			c.seeCarry(p.carry)
 		}
 	}
 	for id, event := range c.seenCarries {
-		if c.carry != nil && c.carry.carrier.ID == id {
-			continue
+		matches := func(p *client) bool {
+			if p.ID != event.ID {
+				return false
+			}
+			if event.Seat > 0 {
+				l := p.passengers[event.Seat-1]
+				return l != nil && l.subject() == event.Target
+			}
+			return p.carry != nil && p.carry.carrier == p && p.carry.subject() == event.Target
 		}
-		if slices.ContainsFunc(near, func(p *client) bool { return p.ID == id && p.carry != nil && p.carry.carrier == p }) {
+		if matches(c) || c.carry != nil && c.carry.target == c && c.carry.carrier.ID == event.ID || slices.ContainsFunc(near, matches) {
 			continue
 		}
 		if event.Action != "throw" {
@@ -120,7 +154,14 @@ func (w *world) endCarry(c *client, action string, now time.Time) {
 		return
 	}
 	event := link.event(action)
-	link.carrier.carry = nil
+	if action == "ritual" {
+		event.Action, event.Ritual = "release", true
+	}
+	if link.seat {
+		link.carrier.passengers[link.slot-1] = nil
+	} else {
+		link.carrier.carry = nil
+	}
 	if p := link.target; p != nil {
 		p.carry = nil
 		p.travelCredit = 0
@@ -130,11 +171,11 @@ func (w *world) endCarry(c *client, action string, now time.Time) {
 		}
 	}
 	for _, p := range w.members {
-		if _, seen := p.seenCarries[event.ID]; seen {
+		if _, seen := p.seenCarries[event.key()]; seen {
 			if send(p, event) {
-				delete(p.seenCarries, event.ID)
+				delete(p.seenCarries, event.key())
 			} else {
-				p.seenCarries[event.ID] = event
+				p.seenCarries[event.key()] = event
 			}
 		}
 	}
@@ -142,16 +183,40 @@ func (w *world) endCarry(c *client, action string, now time.Time) {
 
 func (c *client) canLift(now time.Time) bool {
 	s := c.life
-	return c.carry == nil && c.Model == "walk" && c.lifePoseFresh(now) && !now.Before(c.travelAfter) &&
+	return c.carry == nil && c.health(now) > 0 && c.Model == "walk" && c.lifePoseFresh(now) && !now.Before(c.travelAfter) &&
 		c.riding == "" && (s == nil || s.Ticket == nil && s.ride == nil && s.Mission == nil &&
 		s.Fishing == nil && s.Tea == nil && !now.Before(s.poseUnstable))
 }
+func (w *world) emptySeats(c *client, now time.Time) {
+	for _, l := range c.passengers {
+		if l != nil {
+			w.endCarry(l.target, "release", now)
+		}
+	}
+}
+func (c *client) openSeat() int {
+	for i, l := range c.passengers {
+		if l == nil {
+			return i + 1
+		}
+	}
+	return 0
+}
 func (c *client) canOffer(now time.Time) bool {
-	return c.carry == nil && c.life != nil && c.lifePoseFresh(now) && c.Model == c.life.Vehicle && slices.Contains(c.life.Owned, c.Model) && math.Abs(c.Speed) < 1 && c.riding == "" && c.life.Ticket == nil && c.life.ride == nil && c.life.Mission == nil && !now.Before(c.life.poseUnstable)
+	return c.carry == nil && c.openSeat() != 0 && c.health(now) > 0 && c.life != nil && c.lifePoseFresh(now) && c.Model == c.life.Vehicle && slices.Contains(c.life.Owned, c.Model) && math.Abs(c.Speed) < 1 && c.riding == "" && c.life.Ticket == nil && c.life.ride == nil && c.life.Mission == nil && !now.Before(c.life.poseUnstable)
 }
 func (w *world) startCarry(link *carryLink, now time.Time) {
 	c, p := link.carrier, link.target
-	c.carry, c.invitedBy = link, ""
+	if link.seat {
+		link.slot = c.openSeat()
+		if link.slot == 0 {
+			return
+		}
+		c.passengers[link.slot-1] = link
+	} else {
+		c.carry = link
+	}
+	c.invitedBy = ""
 	if p != nil {
 		p.carry, p.invitedBy = link, ""
 	}
@@ -207,12 +272,31 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 			fail("Only the carrier can do that on foot.")
 			return
 		}
+		if m.Action == "ritual" {
+			if reason := w.summon(c, now); reason != "" {
+				fail(reason)
+			}
+			return
+		}
 		if m.Action == "throw" && !link.tied {
 			link.distance = math.Max(1.5, math.Min(8, m.Speed))
 			w.endCarry(c, "throw", now)
-		} else if m.Action == "tie" && !link.tied && c.activeCarNearby() {
+		} else if m.Action == "tie" && !link.tied && c.life != nil {
+			var anchor *State
+			if m.Data == "anchor" {
+				// The browser owns streamed object geometry. Limit the attachment to
+				// arm's reach of the carrier, never a free-form player relocation.
+				if !(math.Hypot(m.X-c.X, m.Z-c.Z) <= 2.8 && math.Abs(m.Y-c.Y) < 1.6) {
+					fail("Stand beside a tree, post or wall.")
+					return
+				}
+				anchor = &State{X: m.X, Y: m.Y, Z: m.Z, A: c.A}
+			} else if !c.activeCarNearby() {
+				fail("Stand within 5 m of your parked car.")
+				return
+			}
 			if c.life.Balance < 100 {
-				fail("A roof strap costs ₹100.")
+				fail("A strap costs ₹100.")
 				return
 			}
 			change := lifeChange{c, *c.life}
@@ -222,9 +306,10 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 				return
 			}
 			link.tied = true
+			link.anchor = anchor
 			w.followCarrier(link)
 			w.showCarry(link)
-			c.lifeReport("Roof strap · ₹100", nil)
+			c.lifeReport("Strap · ₹100", nil)
 		} else if m.Action == "tie" && !link.tied {
 			fail("Stand within 5 m of your parked car.")
 		} else {
@@ -233,6 +318,9 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 		return
 	}
 	if m.Action == "release" {
+		if m.Target == "" {
+			w.emptySeats(c, now)
+		}
 		if c.invitedBy == m.Target {
 			c.invitedBy = ""
 		}
@@ -268,15 +356,17 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 		return
 	}
 	offer := m.Action == "offer"
+	request := m.Action == "request"
 	if m.Action == "accept" {
 		if c.invitedBy != m.Target || !now.Before(c.inviteUntil) {
 			fail("This invitation has expired.")
 			return
 		}
 		offer = c.rideOffer
+		request = c.liftRequest
 		c.invitedBy = ""
 		carrier, passenger = passenger, c
-	} else if m.Action != "ask" && !offer {
+	} else if m.Action != "ask" && !offer && !request {
 		return
 	}
 	radius := 3.
@@ -289,6 +379,9 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 		return
 	}
 	if m.Action == "accept" {
+		if request {
+			carrier, passenger = passenger, carrier
+		}
 		w.startCarry(&carryLink{carrier: carrier, target: passenger, seat: offer}, now)
 		return
 	}
@@ -296,7 +389,7 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 		return
 	}
 	c.lastInvite = now
-	if !offer && c.chaos && passenger.chaos {
+	if !offer && !request && c.chaos && passenger.chaos {
 		if now.Before(passenger.safeUntil) {
 			fail("Give them a head start!")
 			return
@@ -309,12 +402,16 @@ func (w *world) carryCommand(c *client, m message, now time.Time) {
 		return
 	}
 	action := "invite"
+	if request {
+		action = "liftInvite"
+	}
 	if offer {
 		action = "rideInvite"
 	}
 	if send(passenger, carryEvent{Type: "carry", Action: action, Target: c.ID, Name: c.Name}) {
 		passenger.invitedBy = c.ID
 		passenger.rideOffer = offer
+		passenger.liftRequest = request
 		passenger.inviteUntil = now.Add(12 * time.Second)
 	}
 }
@@ -340,11 +437,11 @@ func (c *client) canCarryTo(m message, now time.Time) bool {
 		return false
 	}
 	speed := 8.
-	if c.carry.seat {
-		if c.life == nil || m.Model != c.life.Vehicle {
+	if c.carry.anchor != nil {
+		a := c.carry.anchor
+		if m.Model != "walk" || math.Hypot(m.X-a.X, m.Z-a.Z) > 8 || math.Abs(m.Y-a.Y) > 4 {
 			return false
 		}
-		speed = 100
 	} else if c.carry.tied {
 		if c.life == nil {
 			return false
@@ -375,8 +472,22 @@ func (w *world) followCarrier(link *carryLink) {
 	// Client animation supplies the shoulder, roof and throwing offsets.
 	// Neither the odometer nor a passenger's delivery route gains progress.
 	p.State = State{X: c.X, Y: c.Y, Z: c.Z, A: c.A, Model: "walk"}
-	if link.tied && c.parked != nil {
+	if a := link.anchor; a != nil {
+		p.X, p.Y, p.Z, p.A = a.X, a.Y, a.Z, a.A
+	} else if link.tied && c.parked != nil {
 		p.X, p.Y, p.Z, p.A = c.parked.X, c.parked.Y, c.parked.Z, c.parked.A
+	}
+	if link.seat {
+		// Keep each person's hit volume and proximity audio on their own side.
+		lateral, back := -.42, 0.
+		if link.slot > 1 {
+			back = .82
+		}
+		if link.slot == 3 {
+			lateral = .42
+		}
+		p.X += math.Cos(c.A)*lateral - math.Sin(c.A)*back
+		p.Z += math.Sin(c.A)*lateral + math.Cos(c.A)*back
 	}
 	p.moved, p.stamp = c.moved, c.stamp
 	w.updateVoicePosition(p, p.X, p.Z)

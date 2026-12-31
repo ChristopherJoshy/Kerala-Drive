@@ -8,8 +8,8 @@ import {finishes} from './materials.ts'
 
 type Point={x:number,y:number,z:number}
 type Surface='asphalt'|'earth'|'grass'|'gravel'
-type Burst='pop'|'hit'|'take'|'burst'|'spark'
-const colours={pop:[0xffc927,0xff4285,0x66ffe6],hit:[0xff5620,0xffe896],take:[0xffdc5a,0xff8741],burst:[0xff8c09,0xff5222,0xffed8a],spark:[0xffeca4,0xff7e1f]}
+type Burst='blood'|'magic'|'pop'|'hit'|'take'|'burst'|'spark'
+const colours={blood:[0x9c0823,0x630b1e,0xb51e2c],magic:[0xff691c,0xf9cf69,0xa34aff],pop:[0xffc927,0xff4285,0x66ffe6],hit:[0xff5620,0xffe896],take:[0xffdc5a,0xff8741],burst:[0xff8c09,0xff5222,0xffed8a],spark:[0xffeca4,0xff7e1f]}
 export function dustColour(surface:Surface,wet:number,speed:number,sand:boolean){
  if(speed<.8||wet>.33||surface==='asphalt')return
  return surface==='gravel'?0xaaa29b:sand?0xf0cd90:surface==='earth'?0xc67646:0xb5a567
@@ -43,7 +43,7 @@ export class StreetEffects{
   for(let i=0;i<(big?46:kind==='pop'?26:10);i++){
    const q=this.pool[this.cursor++%this.pool.length],a=i*2.4,v=(big?5:2)*(.3+Math.random())
    Object.assign(q,p,{vx:Math.sin(a)*v,vz:Math.cos(a)*v,vy:Math.random()*(big?9:3),age:0,life:(big?.67:.32)+Math.random()*.27,
-    size:big?.44+Math.random()*.87:kind==='pop'?.23:.13,dust:false,color:palette[i%palette.length]})
+    size:big?.44+Math.random()*.87:kind==='pop'?.23:kind==='blood'?.095+Math.random()*.14:.13,dust:false,color:palette[i%palette.length]})
   }
  }
  trail(d:Driver,surface:Surface,wet:number,dt:number,coast:()=>number){
@@ -122,19 +122,22 @@ export class Cutscenes{
   this.elapsed=0;this.finish=done;this.cue=false;this.mode=mode
   this.panel.hidden=false;this.panel.dataset.kind=mode
   this.panel.textContent=mode==='grab'?'You’ve been kidnapped':mode==='burst'?'Wiped out':''
+  if(mode==='burst'){
+   this.panel.innerHTML='<div class="defeat"><svg viewBox="0 0 96 28" aria-hidden="true"><path d="M0 15H32L38 7L45 23L52 2L58 15H96"/></svg><strong>You died</strong><span>Returning to hospital</span><i></i></div>'
+  }
   if(mode==='arrest'){
    this.arrest??=detention()
    this.scene.add(this.arrest.group)
   }else{
-   this.sound.action(mode)
-   if(mode==='burst')this.effects.burst({x:d.x,y:d.y+.6,z:d.z},'burst')
+   this.sound.action(mode==='burst'?'down':mode)
+   if(mode==='burst')this.effects.burst({x:d.x,y:d.y+.6,z:d.z},'blood')
   }
  }
  update(dt:number,held:boolean){
   if(!this.mode)return
   this.elapsed+=dt
   if(this.mode==='arrest'&&this.elapsed>=1.12&&!this.cue){this.cue=true;this.sound.action('cuff')}
-  if(this.elapsed<(this.mode==='arrest'?2.12:this.mode==='burst'?1.46:1.4)&&(this.mode!=='grab'||held))return
+  if(this.elapsed<(this.mode==='arrest'?2.12:this.mode==='burst'?2.85:1.4)&&(this.mode!=='grab'||held))return
   this.arrest?.group.removeFromParent();this.panel.hidden=true
   const done=this.finish;this.finish=undefined;this.mode=undefined;done?.()
  }

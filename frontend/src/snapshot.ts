@@ -99,19 +99,19 @@ export class MotionTrack{
     if(animatedWheels(out.model))out.spin=(out.spin??0)+(out.speed??0)*duration*t*.001/.358
    }
   }
-  if(this.predicted&&!predicted&&b&&at-dt>=a.stamp&&dt<100){
+  if(this.predicted&&!predicted&&b&&at-dt>=a.stamp-120&&dt<200){
    // Compare against the corrected pose at the previous render instant.
    // Comparing different instants would also ease away one frame of travel.
    const prev={...a.p}
    interpolate(prev,a.p,b.p,(at-dt-a.stamp)/(b.stamp-a.stamp),(b.stamp-a.stamp)/1000)
-   if(Math.hypot(prev.x-x,prev.z-z)<5){
+   if(Math.hypot(prev.x-x,prev.z-z)<25){
     this.correction={x:x-prev.x,z:z-prev.z,y:y-(prev.y??0),a:Math.atan2(Math.sin(angle-prev.a),Math.cos(angle-prev.a))}
    }
   }
   this.predicted=predicted
   const c=this.correction
   if(c){
-   const fade=Math.exp(-dt/55)
+   const fade=Math.exp(-dt/110)
    out.x+=c.x*=fade;out.z+=c.z*=fade;out.y=(out.y??0)+(c.y*=fade);out.a+=c.a*=fade
    if(Math.abs(c.x)+Math.abs(c.z)+Math.abs(c.y)+Math.abs(c.a)<.002)this.correction=undefined
   }

@@ -6,7 +6,7 @@ import {Barriers} from '../src/contact.ts'
 import {launch,flightTime,shoreCrossing} from '../src/pedestrianContact.ts'
 import {Pedestrians} from '../src/people.ts'
 
-test('throw follows an arc, stops before a wall and will not cross a cliff',()=>{
+test('throw follows an arc, stops before a wall and clears rails and steep banks',()=>{
  const start={x:10,y:3,z:8,a:Math.PI/2}
  const arc=launch(start,()=>false,()=>3)
  assert.ok(arc(.12).y>arc(0).y)
@@ -14,7 +14,14 @@ test('throw follows an arc, stops before a wall and will not cross a cliff',()=>
  assert.ok(Math.abs(arc(2).x-14.32)<.001)
  const blocked=launch(start,(x,z,r)=>x+r>12,()=>3)
  assert.ok(blocked(2).x>11&&blocked(2).x<=11.69)
- assert.ok(launch(start,()=>false,x=>x<12?3:-3)(2).x<12)
+ const rail=new Barriers([10.32,6,10.32,10,.13,3,3,4096])
+ const downhill=launch(start,(x,z,r,y)=>rail.hits(x,z,r,y,true),x=>x<12?3:-12,8)
+ start.x=100
+ assert.equal(downhill(0).x,10)
+ assert.ok(downhill(downhill.duration*.25).y>3)
+ assert.ok(downhill.duration>flightTime)
+ assert.equal(downhill(4).x,18)
+ assert.equal(downhill(4).y,-12)
 })
 
 test('walking, swimming, swimming fast, recovery and walking again',()=>{

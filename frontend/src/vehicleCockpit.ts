@@ -47,7 +47,18 @@ export function cockpitWheel(where:T.Group,p:Vec,s:Shape){
  a.panel('trim',0x717b87,[[-.035,.018,.022],[.035,.018,.022],[.024,.012,radius*.85-.012],
   [-.024,.012,radius*.85-.012]],[0,1,0])
  a.box('rubber',0x30323d,[0,.018,.008],[.133,.056,.108],.028)
- a.box('trim',color,[0,.049,.009],[.043,.008,.028],.009)
+ // A recessed horn pad, metal surround and inset mountain badge.
+ a.box('rubber',0x20232b,[0,.044,.006],[.103,.017,.076],.008)
+ a.rod('trim',chrome,[0,.052,.005],[0,.055,.005],.024,24)
+ a.rod('rubber',color,[0,.055,.005],[0,.057,.005],.020,24)
+ for(const side of [-1,1]){
+  a.rod('trim',0xe4ebee,[side*.014,.058,.012],[0,.058,-.005],.0022,5)
+  a.rod('trim',0x929ba4,[side*.038,.026,.044],[side*.014,.019,radius*.85-.018],.004,6)
+ }
+ for(let i=0;i<48;i++){
+  const t=Math.PI*i/24,[x,,z]=rimPoint(radius-.011,t),[u,,v]=rimPoint(radius-.011,t+.064)
+  a.rod('textile',color,[x,.017,z],[u,.017,v],.0012,4)
+ }
  a.box('trim',0xc3b9a6,[0,.019,-radius+.002],[.015,.010,.018],.004)
  a.mount(wheel,false)
  wheel.rotation.x=tilt;wheel.position.set(...p);wheel.name='steering_wheel'
@@ -117,9 +128,11 @@ function appendHand(to:T.Group,side:number,skin:T.ColorRepresentation){
 
 function sleeve(to:T.Group,side:number,skin:T.ColorRepresentation,color:T.ColorRepresentation){
  const a=new Assembly(),group=new T.Group()
- a.rod('skin',skin,[0,0,0],[0,1,0],.041,12,.026)
- a.rod('textile',color,[0,0,0],[0,.395,0],.049,11,.044)
- a.rod('textile',0x272936,[0,.369,0],[0,.413,0],.044,11)
+ a.rod('skin',skin,[0,0,0],[0,.51,0],.047,12,.044)
+ a.rod('skin',skin,[0,.51,0],[0,.89,0],.044,12,.029)
+ a.rod('skin',skin,[0,.89,0],[0,1,0],.029,12,.031)
+ a.rod('textile',color,[0,0,0],[0,.395,0],.055,11,.049)
+ a.rod('textile',0x272936,[0,.369,0],[0,.413,0],.049,11)
  if(side<0){
   a.rod('rubber',0x283342,[0,.835,0],[0,.899,0],.030,11)
   a.box('trim',0x5d6e88,[.013,.863,.027],[.034,.071,.012],.006)
@@ -148,16 +161,13 @@ export function poseHands(group:T.Object3D,turn:number,shift?:ShiftGrip,gas=0,br
  for(const side of [-1,1]){
   const hand=group.children[side<0?0:2],arm=group.children[side<0?1:3]
   const grip=side<0?Math.PI+.39:-.39
-  // Regrip before the descending hand reaches a knee. Stagger hands
-  // so one stays on the rim through each complete revolution.
-  const first=side===-Math.sign(turn)
-  const stride=1.28,progress=Math.max(0,Math.abs(turn)-(first?.94:1.58))
-  const cycles=Math.floor(progress/stride)
-  const reset=T.MathUtils.clamp((progress-cycles*stride)/.56,0,1)
-  const signed=turn-Math.sign(turn)*(cycles+reset*reset*(3-2*reset))*stride
-  const clear=Math.sin(reset*Math.PI)*.042*(side===1&&shift?1-shift.blend:1)
+  // Ease into a sliding grip at the wrist limit. Never wrap the arm
+  // angle when the wheel continues through another revolution.
+  const limit=side===-Math.sign(turn)?.92:1.28
+  const extra=Math.max(0,Math.abs(turn)-limit)
+  const signed=Math.sign(turn)*(Math.min(Math.abs(turn),limit)+.15*Math.tanh(extra/.15))
   mark.set(...rimPoint(radius,grip-signed))
-  goal.set(mark.x,.026+clear,mark.z).applyAxisAngle(xAxis,tilt)
+  goal.set(mark.x,.026,mark.z).applyAxisAngle(xAxis,tilt)
   goal.x+=pivot[0];goal.y+=pivot[1];goal.z+=pivot[2]
   hand.quaternion.setFromAxisAngle(axle,signed*.72)
   if(side<0&&shift){
