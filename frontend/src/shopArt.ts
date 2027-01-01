@@ -1,19 +1,21 @@
 // Paint and symbols are fictional. Merchant names come from mapped tenants.
-const trades=[
- ['Cafe Restaurant','ചായ','TEA','#a53534','#ffca62'],
- ['Bakery','ബേക്കറി','BAKERY','#ba4327','#ffd798'],
- ['Pharmacy Clinic','ആരോഗ്യം','CARE','#00766b','#abffbf'],
- ['Bank','ബാങ്ക്','BANK','#21438a','#fc983e'],
- ['Grocery Supermarket','പലചരക്ക്','GROCERY','#376330','#fee455'],
- ['Clothing','വസ്ത്രം','TEXTILES','#942c5c','#f9ce9c'],
- ['Jewellery','സ്വർണം','GOLD','#63223e','#ffc452'],
- ['Mobile shop Electronics','മൊബൈൽ','MOBILE','#25446a','#58eff4'],
- ['Salon','സലൂൺ','SALON','#304b64','#fa7068'],
- ['Bookshop Library','പുസ്തകം','BOOKS','#196a81','#aadad9'],
- ['Optician','കണ്ണട','OPTICALS','#405390','#f9b889'],
- ['Hardware','ഹാർഡ്‌വെയർ','TOOLS','#353944','#ffad31'],
- ['Hotel','ഹോട്ടൽ','HOTEL','#703447','#fbad61'],
- ['Shop','കട','STORE','#146461','#ffd873']
+// Authentic muted Kerala fascia colorways: Malabar maroon, baker's terracotta,
+// coastal medical teal, Travancore indigo, lush market green, textile plum, etc.
+const trades:[string,string,string,string,string,string][]=[
+ ['Cafe Restaurant','ചായ','TEA','#8d2825','#f2c15a','#591716'],
+ ['Bakery','ബേക്കറി','BAKERY','#a84222','#f9d594','#6f2612'],
+ ['Pharmacy Clinic','ആരോഗ്യം','CARE','#076860','#b4f7c8','#03453f'],
+ ['Bank','ബാങ്ക്','BANK','#1a3975','#f2a341','#10244d'],
+ ['Grocery Supermarket','പലചരക്ക്','GROCERY','#27582e','#f7dc5e','#18391d'],
+ ['Clothing','വസ്ത്രം','TEXTILES','#7e234e','#f5cfb0','#4e132f'],
+ ['Jewellery','സ്വർണം','GOLD','#4b182e','#f5c151','#2e0d1b'],
+ ['Mobile shop Electronics','മൊബൈൽ','MOBILE','#1d3a5c','#67e4ec','#11243b'],
+ ['Salon','സലൂൺ','SALON','#284158','#f28278','#172838'],
+ ['Bookshop Library','പുസ്തകം','BOOKS','#15586e','#cfe6e2','#0c3847'],
+ ['Optician','കണ്ണട','OPTICALS','#314275','#f6c297','#1d284a'],
+ ['Hardware','ഹാർഡ്‌വെയർ','TOOLS','#2d323d','#f5aa38','#1b1f26'],
+ ['Hotel','ഹോട്ടൽ','HOTEL','#5e273a','#f5b469','#3a1623'],
+ ['Shop','കട','STORE','#125753','#f7d277','#0a3634']
 ]
 export function trade(kind:string){
  const i=trades.findIndex(([types])=>types.split(' ').includes(kind)||types.startsWith(kind+' '))
@@ -40,18 +42,44 @@ const icons=[
  'M24 42V81H76V42M23 18H77L87 42Q78 57 65 42Q50 57 35 42Q22 57 13 42ZM40 81V62H60V81'
 ]
 export function paintShops(c:CanvasRenderingContext2D){
- for(const [i,[,ml,label,ink,accent]] of trades.entries()){
+ for(const [i,[,ml,label,ink,accent,deep]] of trades.entries()){
   c.save()
   c.translate(0,i*256)
-  c.fillStyle=ink;c.fillRect(0,0,1024,256)
-  c.fillStyle=accent;c.fillRect(0,0,1024,17);c.fillRect(0,239,1024,17)
+  // Vertical enamel fascia gradient with richer lower trim band.
+  const grad=c.createLinearGradient(0,0,0,256)
+  grad.addColorStop(0,ink)
+  grad.addColorStop(.55,ink)
+  grad.addColorStop(1,deep)
+  c.fillStyle=grad;c.fillRect(0,0,1024,256)
+  // Subtle striped awning accent band along top edge for streetfront variety.
+  c.fillStyle=accent;c.fillRect(0,0,1024,18);c.fillRect(0,238,1024,18)
+  c.fillStyle='rgba(255,250,232,0.22)'
+  for(let sx=0;sx<1024;sx+=48)c.fillRect(sx,0,24,18)
+  // Crisp inner pinstripe border framing the painted sign face.
+  c.strokeStyle='rgba(255,250,230,0.42)';c.lineWidth=3
+  c.strokeRect(272,28,736,200)
+  // Subtle diagonal satin-varnish sheen cue.
+  const sheen=c.createLinearGradient(256,0,1024,256)
+  sheen.addColorStop(0,'rgba(255,255,255,0.08)')
+  sheen.addColorStop(.42,'rgba(255,255,255,0.02)')
+  sheen.addColorStop(1,'rgba(0,0,0,0.12)')
+  c.fillStyle=sheen;c.fillRect(256,18,768,220)
+  // Emblem badge backing the vector icon for crisp high-speed silhouette reading.
+  c.fillStyle=deep;c.fillRect(0,18,256,220)
+  c.beginPath();c.arc(128,128,96,0,Math.PI*2)
+  c.fillStyle='rgba(255,251,230,0.08)';c.fill()
+  c.strokeStyle=accent;c.lineWidth=6;c.stroke()
+  // Text with crisp subtle drop shadow for daylight & illuminated night legibility.
   c.textAlign='center'
+  c.shadowColor='rgba(0,0,0,0.38)';c.shadowBlur=6;c.shadowOffsetY=3
   c.fillStyle='#fffbe6';c.font='800 81px "Noto Sans Malayalam", sans-serif'
-  c.fillText(ml,637,124,694)
+  c.fillText(ml,640,124,686)
   c.fillStyle=accent;c.font='900 77px Manrope, sans-serif'
-  c.fillText(label,637,211,691)
-  c.scale(2.56,2.56)
-  c.lineWidth=6;c.strokeStyle='#fff9e7';c.lineCap='round';c.lineJoin='round'
+  c.fillText(label,640,210,682)
+  c.shadowColor='transparent'
+  c.translate(34,34)
+  c.scale(1.88,1.88)
+  c.lineWidth=7;c.strokeStyle='#fff9e7';c.lineCap='round';c.lineJoin='round'
   c.stroke(new Path2D(icons[i]))
   c.restore()
  }

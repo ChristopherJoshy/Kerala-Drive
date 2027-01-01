@@ -1,4 +1,5 @@
 import {streetFurniture,vergeSites} from './streetscape.ts'
+import {SpacingRegistry,treeRoadClearance} from './roadConstraints.ts'
 import {roughSky} from './lighting.ts'
 import {Barriers} from './contact.ts'
 import * as T from 'three/webgpu'
@@ -54,7 +55,7 @@ const distance=positionWorld.xz.sub(viewer.xz).length()
 // Complementary coverage in the overlap keeps the crown at its actual
 // elevation and avoids drawing both sets of leaves at full density.
 const treeRange=uniform(1)
-const fadeStart=25,fadeEnd=37
+const fadeStart=36,fadeEnd=48
 export function setPlantRange(low:boolean){
  treeRange.value=low?.66:1
  reach.value=low?154:254
@@ -81,25 +82,26 @@ function trees(detail:boolean,skyline=false){
  const fleck=texture3D(field,positionGeometry.mul(vec3(.27,.49,.27))).r
  const leafNoise=surface.mul(.64).add(fleck.mul(.36))
  const clusters=smoothstep(.28,.74,leafNoise)
- // Thin the tips of the geometric boughs with a fixed 3D pattern.
- // Grazing views see gaps between shoots without screen-space shimmer.
+ // Gently open only extreme grazing silhouettes so geometric palm fronds
+ // and broadleaf crowns stay lush instead of turning into speckled dots.
  const edge=normalViewGeometry.z.abs()
- const clear=leafNoise.add(edge.mul(.26)).greaterThan(.435)
+ const clear=leafNoise.add(edge.mul(.42)).greaterThan(.22)
  mat.maskNode=coverage.and(foliage.not().or(clear))
  const wood=surface.mul(.82).add(fleck.mul(.18))
  const detailNoise=foliage.select(detail?clusters.mul(.72).add(texture(leafRelief).r.mul(.28)):clusters,wood)
- // Cool undersides and warm new growth on the outside of the crown.
+ // Cool emerald undersides and warm sunlit new growth on outer crowns.
  // Use undeformed local height so a gust never repaints the foliage.
- const wash=smoothstep(.21,.84,positionGeometry.y.mul(.055).add(detailNoise.mul(.29)))
- const colour=mix(vec3(.52,.78,1.34),vec3(1.26,1.07,.72),wash)
-  .mul(mix(vec3(.78,.87,1.07),vec3(1.19,1.11,.91),smoothstep(.29,.72,surface)))
- mat.colorNode=foliage.select(colour,vec3(1)).mul(detailNoise.mul(.52).add(.73)).mul(float(1).sub(plantWetness.mul(.16)))
- mat.aoNode=detailNoise.mul(.32).add(.64)
- // Light transmitted through backlit foliage, strongest along the sun ray.
+ const wash=smoothstep(.19,.82,positionGeometry.y.mul(.055).add(detailNoise.mul(.31)))
+ const colour=mix(vec3(.46,.78,1.28),vec3(1.32,1.10,.68),wash)
+  .mul(mix(vec3(.74,.89,1.05),vec3(1.22,1.12,.88),smoothstep(.27,.72,surface)))
+ mat.colorNode=foliage.select(colour,vec3(1)).mul(detailNoise.mul(.54).add(.72)).mul(float(1).sub(plantWetness.mul(.18)))
+ mat.aoNode=detailNoise.mul(.34).add(.62)
+ // Warm subsurface leaf translucency when backlit by the tropical sun.
  const view=cameraPosition.sub(positionWorld).normalize()
- const transmission=view.dot(sunDirection).negate().max(0).pow(4).mul(sunlight)
- mat.emissiveNode=foliage.select(c.mul(vec3(1.36,1.48,.47)).mul(transmission),vec3(0))
- mat.roughnessNode=float(.98).sub(detailNoise.mul(.18)).sub(plantWetness.mul(.21))
+ const transmission=view.dot(sunDirection).negate().max(0).pow(3.6).mul(sunlight).mul(1.18)
+ mat.emissiveNode=foliage.select(c.mul(vec3(1.42,1.56,.49)).mul(transmission),vec3(0))
+ mat.roughnessNode=mix(float(.97).sub(detailNoise.mul(.19)),float(.52),foliage.select(plantWetness.mul(.78),plantWetness.mul(.35)))
+ mat.metalnessNode=float(0)
  return mat
 }
 function lowPlants(start:number,end:number,leaf=false){
@@ -469,7 +471,7 @@ function plant(kind:string,detail:boolean,variant:number){
    const foot=new V((r()-.5)*.61,0,(r()-.5)*.61)
    const top=foot.clone().add(new V(r()*.24-.12,.37+r()*.39,r()*.24-.12))
    tri(foot,top,foot.clone().add(new V(.014,0,.01)),leaf)
-   const petal=new T.Color([0xfff5cd,0xffb61a,0xf55c88][variant%3])
+   const petal=new T.Color([0xfff2cc,0xffb321,0xe84c6f][variant%3])
    for(let j=0;j<5;j++){
     const q=j*tau/5
     const edge=(angle:number)=>top.clone().add(new V(.069*Math.cos(angle),.035,.069*Math.sin(angle)))
@@ -546,10 +548,12 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
   q.setFromAxisAngle(up,angle)
   m.compose(v.set(x-ox,y,z-oz),q,new V(size*ratio,height,size*(.86+Math.abs(Math.sin(x))*.28)))
   set.matrices.push(m.clone())
-  const shade=.74+.37*Math.abs(Math.sin(z*7))
-  const warm=.25*Math.sin(x*.28+z*.14)
-  set.tints.push(new T.Color(shade*(1+warm),shade,shade*(.97-warm)))
+  const shade=.72+.38*Math.abs(Math.sin(z*7+x*.19))
+  const warm=.22*Math.sin(x*.28+z*.14)
+  const coolShift=kind==='tree'||kind==='palm'?.07*Math.cos(x*.13-z*.21):0
+  set.tints.push(new T.Color(shade*(1+warm-coolShift),shade*(1.02+coolShift*.6),shade*(.94-warm+coolShift*1.2)))
  }
+ const registry=new SpacingRegistry(16)
  const mapped=atlas.trees?.[Math.floor(ox/128)+'_'+Math.floor(oz/128)]??[]
  // Palai forecourt. The palms and flowering borders flank the steps
  // in the street photograph. Their precise positions are estimates.
@@ -595,6 +599,7 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
  for(const [x,z,kind,height] of mapped){
   if(atlas.road(x,z).edge<.85||atlas.blocked(x,z)||atlas.water(x,z))continue
   const observed=height||atlas.satellite?.canopy(x,z)
+  if(kind==='tree'||kind==='palm')registry.forceInsert(x,z,kind==='palm'?.85:1.05,kind)
   add(kind,x,z,atlas.surface(x,z)-.5,1,variation(x,z)*tau,1,observed?clamp(observed/12,.38,2.3):1,.5)
  }
  // Orchard rows are aligned to the world grid across streaming boundaries.
@@ -604,7 +609,21 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
   if(!['palm','rubber'].includes(use)||atlas.road(x,z).edge<2||atlas.water(x,z)||atlas.blocked(x,z))continue
   const kind=use==='rubber'?'tree':'palm'
   const scale=.88*(.85+.31*variation(x,z)),canopy=atlas.satellite?.canopy(x,z)
+  registry.forceInsert(x,z,kind==='palm'?.85:1.05,kind)
   add(kind,x,z,atlas.surface(x,z)-.42,scale,variation(z,x)*tau,1,canopy&&canopy>=4?clamp(canopy/12,.4,2.3):scale,.42)
+ }
+ // Gather street lamp & planter sites before infill so random trees/palms
+ // never clip poles, lamps, or raised planters while keeping near/far identical.
+ const roads=new Set<Segment>()
+ for(let i=-32;i<=160;i+=32)for(let j=-32;j<=160;j+=32)
+  for(const s of atlas.at(ox+i,oz+j).roads)if(!(s.road[2]&12))roads.add(s)
+ const placed:{x:number,z:number,y:number,angle:number,dx:number,dz:number,lamp:boolean}[]=[]
+ for(const site of vergeSites(atlas,roads,ox,oz)){
+  const {x,z,lamp}=site
+  if(placed.some(p=>(p.x-x)**2+(p.z-z)**2<42)||mapped.some(([a,b])=>(a-x)**2+(b-z)**2<10))continue
+  placed.push(site)
+  if(lamp)registry.forceInsert(x,z,.65,'lamp')
+  else if((atlas.satellite?.canopy(x,z)??0)<=3)registry.forceInsert(x,z,1.15,'planter')
  }
  // Rows retain the same origin across 128 m tiles. The crop is mapped,
  // but the row direction and spacing are estimates. Fast mode thins rows.
@@ -647,7 +666,7 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
    cell=a+32*b
    if(occupied[cell])continue
   }
-  const edge=atlas.road(x,z).edge
+  const roadInfo=atlas.road(x,z),edge=roadInfo.edge
   if(edge<1.9||atlas.water(x,z))continue
   const use=atlas.landuse(x,z)
   if(atlas.blocked(x,z)||!['','u','f','scrub'].includes(use)||mapped.some(([a,b])=>(a-x)**2+(b-z)**2<20))continue
@@ -673,22 +692,21 @@ export function* grove(atlas:Atlas,ox:number,oz:number,detail:boolean,low:boolea
   const kind=use==='scrub'||edge<(peak?2.7:4)||short?'bush':!broad&&y<110&&(peak||choice<.72||use==='u')?'palm':'tree'
   if(kind==='tree'&&(i>(forest?86:39)||edge<4.7))continue
   if(kind==='bush'&&i>94)continue
+  // Enforce road-class clearance on real mapped segments and prevent infill
+  // trunks/canopies from overlapping lamps, planters, mapped trees, or each other.
+  if(roadInfo.s&&edge<treeRoadClearance(kind,roadInfo.s.road[1],roadInfo.s.road[2]))continue
+  const crownRadius=kind==='bush'?.5:kind==='palm'?.9:1.1
+  if(!registry.canPlace(x,z,crownRadius,kind))continue
+  registry.forceInsert(x,z,crownRadius,kind)
   const scale=size*(kind==='bush'?1.35:.96)
   const height=canopy!==undefined&&kind!=='bush'?clamp((canopy+.65)/12,.4,2.4):scale
   if(cell>=0)occupied[cell]=1
   add(kind,x,z,y-(kind==='bush'?.36:.75),scale,theta,1,height,.75)
  }
- // Use the same section list for the municipal plantings and wild verges.
- const roads=new Set<Segment>()
- for(let i=-32;i<=160;i+=32)for(let j=-32;j<=160;j+=32)
-  for(const s of atlas.at(ox+i,oz+j).roads)if(!(s.road[2]&12))roads.add(s)
  const lamps:T.Matrix4[]=[],pots:T.Matrix4[]=[]
  const fixed=new Barriers()
- const placed:{x:number,z:number}[]=[]
- for(const site of vergeSites(atlas,roads,ox,oz)){
+ for(const site of placed){
   const {x,z,y,angle,dx,dz,lamp}=site
-  if(placed.some(p=>(p.x-x)**2+(p.z-z)**2<42)||mapped.some(([a,b])=>(a-x)**2+(b-z)**2<10))continue
-  placed.push(site)
   if(lamp){
    if(!detail){
     lamps.push(new T.Matrix4().makeRotationY(angle).setPosition(x-ox,y,z-oz))

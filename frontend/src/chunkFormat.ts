@@ -1,7 +1,7 @@
 import {bands,tileDistance} from './terrain.ts'
 import {cell} from './map.ts'
 
-export const revision=23
+export const revision=24
 export const attributes={position:'POSITION',normal:'NORMAL',uv:'TEXCOORD_0',color:'COLOR_0',
  roadProfile:'_ROADPROFILE',parentGrid:'_PARENTGRID',crop:'_CROP'}
 export const surfaces=['cascade','rock','signs','steel','glazing','plaster','asphalt','gravel','marking','roof','detail','water','terrain','hillside'] as const

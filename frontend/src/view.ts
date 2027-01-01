@@ -1,5 +1,5 @@
 import * as T from 'three/webgpu'
-import {attribute,vec2,vec3,vec4,uv,varying,fract,pass,rtt,uniform,fog,positionWorld,cameraPosition,smoothstep,mix,texture,textureSize,Fn,If} from 'three/tsl'
+import {attribute,vec2,vec3,vec4,uv,varying,fract,pass,rtt,uniform,fog,positionWorld,cameraPosition,smoothstep,mix,texture,textureSize,Fn,If,float} from 'three/tsl'
 import {sharpen} from 'three/addons/tsl/display/SharpenNode.js'
 import {fsr1} from 'three/addons/tsl/display/FSR1Node.js'
 import {bloom} from 'three/addons/tsl/display/BloomNode.js'
@@ -18,14 +18,25 @@ import {download,loadTexture} from './downloads'
 import {Resolution} from './resolution'
 import type {RearView} from './rearView'
 
+export type DriveTelemetryHint={
+ speedKmh?:number
+ driftRatio?:number
+ nitro?:number
+ boosting?:boolean
+ exitTurbo?:number
+ airborne?:boolean
+ landingImpact?:number
+}
+
 export class View{
  scene=new T.Scene()
  camera=new T.PerspectiveCamera(60,1,.12,14000)
  renderer:T.WebGPURenderer
  sun=new T.DirectionalLight(0xffeed3,2.1)
- private beams=[-1,1].map(()=>new T.SpotLight(0xfff3db,0,82,.34,.83,1.38))
+ private beams=[-1,1].map(()=>new T.SpotLight(0xfff4de,0,88,.36,.84,1.35))
+ private rearGlow=new T.PointLight(0x3bc8ff,0,14,1.8)
  private beamTarget=new T.Vector3()
- ambient=new T.HemisphereLight(0xe4f1ff,0xbaae96,1.1)
+ ambient=new T.HemisphereLight(0xd9eeff,0xa89278,1.1)
  land!:Scenery
  sky!:T.DataTexture
  private precipitation=uniform(new T.Vector3())
@@ -44,12 +55,15 @@ export class View{
  flash=0
  condition='Clear'
  private haze=uniform(new T.Color(0x819caa))
+ private sunFogDir=uniform(new T.Vector3(1,0,0))
+ private sunFogColor=uniform(new T.Color(0xffbd7c))
+ private sunFogWarm=uniform(0)
  private density=uniform(.00019)
- private warm=new T.Color(0xff9464)
- private clear=new T.Color(0xfff0cd)
- private overcast=new T.Color(0xb7cde9)
- private nightHaze=new T.Color(0x3c5479)
- private skylight=new T.Color(0xfff6dd)
+ private warm=new T.Color(0xff894d)
+ private clear=new T.Color(0xfff3d6)
+ private overcast=new T.Color(0xa9c3de)
+ private nightHaze=new T.Color(0x2f486f)
+ private skylight=new T.Color(0xfff4d6)
  private constrained=matchMedia('(pointer:coarse)').matches||((navigator as Navigator&{deviceMemory?:number}).deviceMemory??8)<=4||navigator.hardwareConcurrency<=4
  mode:string=savedQuality(localStorage.getItem('graphics'))
  private budget=lightingBudget(this.mode,this.constrained)
@@ -66,6 +80,8 @@ export class View{
  private scatter=uniform(new T.Vector3())
  private inverseRotation=new T.Quaternion()
  private shutter=uniform(0)
+ private nitroFX=uniform(0)
+ private shadowTexel=uniform(1/1536)
  cinematic=localStorage.getItem('cinematic')!=='off'
  motion=localStorage.getItem('motion')==='on'&&!matchMedia('(prefers-reduced-motion: reduce)').matches
  pipeline?:T.RenderPipeline
@@ -100,7 +116,7 @@ export class View{
   this.rain.layers.set(1)
   this.spray.visible=false
   this.scene.add(this.spray)
-  this.scene.add(this.sun,this.sun.target,this.ambient,this.rain)
+  this.scene.add(this.sun,this.sun.target,this.ambient,this.rain,this.rearGlow)
   for(const beam of this.beams)this.scene.add(beam,beam.target)
  }
  async loadWorld(atlas:Atlas){
@@ -149,26 +165,38 @@ export class View{
   this.scene.environmentIntensity=.81
   r.toneMapping=T.ACESFilmicToneMapping;r.toneMappingExposure=1
   const s=this.sun;s.castShadow=true;s.shadow.autoUpdate=false
-  s.shadow.normalBias=.012;s.shadow.bias=-.000055
+  s.shadow.normalBias=.01;s.shadow.bias=-.000048
   Object.assign(s.shadow.camera,{left:-38,right:38,bottom:-38,top:38,near:1,far:200})
   s.shadow.camera.updateProjectionMatrix()
   r.shadowMap.type=T.PCFShadowMap
-  // Three binds a linear comparison sampler for PCF. One hardware 2x2
-  // footprint keeps the shadow edge crisp without five overlapping
-  // rotated lookups per fragment for this sub-texel penumbra.
+  // On Fast mode keep one hardware 2x2 PCF footprint. On higher presets use
+  // a tight 4-tap rotated cross jitter for softer grounded contact shadows
+  // under cars, veranda pillars, and roadside palms.
   s.shadow.filterNode=({depthTexture,shadowCoord})=>{
    const d=shadowCoord.xy.sub(.5).abs()
-   const occluded=texture(depthTexture,shadowCoord.xy).compare(shadowCoord.z).oneMinus()
-   // Fade across the last six metres instead of cutting a moving square
-   // across the road at the boundary of the orthographic shadow camera.
-   return occluded.mul(smoothstep(.413,.498,d.x.max(d.y)).oneMinus()).oneMinus()
+   const edge=smoothstep(.413,.498,d.x.max(d.y)).oneMinus()
+   if(this.low){
+    const occluded=texture(depthTexture,shadowCoord.xy).compare(shadowCoord.z).oneMinus()
+    return occluded.mul(edge).oneMinus()
+   }
+   const texel=vec2(this.shadowTexel)
+   const oA=vec2(.62,.28).mul(texel),oB=vec2(-.28,.62).mul(texel)
+   const t0=texture(depthTexture,shadowCoord.xy.add(oA)).compare(shadowCoord.z)
+   const t1=texture(depthTexture,shadowCoord.xy.sub(oA)).compare(shadowCoord.z)
+   const t2=texture(depthTexture,shadowCoord.xy.add(oB)).compare(shadowCoord.z)
+   const t3=texture(depthTexture,shadowCoord.xy.sub(oB)).compare(shadowCoord.z)
+   const occluded=t0.add(t1).add(t2).add(t3).mul(.25).oneMinus()
+   return occluded.mul(edge).oneMinus()
   }
-  // Aerial perspective. Peak contrast survives even in heavy rain.
-  const distance=positionWorld.sub(cameraPosition).length()
+  // Aerial perspective with subtle Mie forward scatter toward the low sun.
+  // Keeps foreground road & greenery sharp while giving hills airy depth.
+  const viewVec=positionWorld.sub(cameraPosition)
+  const distance=viewVec.length()
+  const sunGlow=viewVec.div(distance.max(.001)).dot(this.sunFogDir).max(0).pow(5).mul(this.sunFogWarm)
   const valley=smoothstep(-250,600,cameraPosition.y.sub(positionWorld.y))
   const depth=distance.mul(this.density).mul(mix(.64,1.25,valley))
   const factor=depth.div(depth.add(1)).mul(.87)
-  this.scene.fogNode=fog(this.haze,factor)
+  this.scene.fogNode=fog(mix(this.haze,this.sunFogColor,sunGlow.mul(.44)),factor)
   this.scene.add(this.clouds.mesh)
   this.quality(this.mode)
   addEventListener('resize',()=>this.resize())
@@ -190,6 +218,7 @@ export class View{
   const {shadowSize,samples}=this.budget
   this.renderer.shadowMap.enabled=true
   this.sun.shadow.mapSize.setScalar(shadowSize)
+  this.shadowTexel.value=1/shadowSize
   this.sun.shadow.needsUpdate=true
   this.pipeline?.dispose();this.scenePass?.dispose();this.sharp?.dispose();this.fsr?.dispose();this.glow?.dispose()
   this.highlights?.dispose()
@@ -250,15 +279,19 @@ export class View{
    // Keep road centre, foreground car, stationary frames and HUD sharp.
    // Sample the raw scene instead of repeating reconstruction per tap.
    const radial=uv().sub(.5)
-   const weight=smoothstep(.23,.49,radial.x.abs()).mul(this.shutter)
-   const delta=radial.mul(weight).mul(.008)
+   const weight=smoothstep(.21,.49,radial.x.abs()).mul(this.shutter.max(this.nitroFX.mul(.92)))
+   const delta=radial.mul(weight).mul(mix(float(.008),float(.019),this.nitroFX))
    const streak=image.sample(uv().sub(delta)).rgb.add(image.sample(uv().add(delta)).rgb).mul(.5)
-   color=mix(color,streak,weight.mul(.38))
+   color=mix(color,streak,weight.mul(mix(float(.38),float(.56),this.nitroFX)))
   }
   if(!this.low&&this.cinematic){
    const light=color.dot(vec3(.2126,.7152,.0722))
-   const grade=mix(vec3(.98,1.01,1.065),vec3(1.045,1.006,.94),smoothstep(.04,.72,light))
-   color=mix(vec3(light),color,1.06).max(0).mul(grade)
+   const grade=mix(vec3(.965,1.008,1.08),vec3(1.058,1.008,.925),smoothstep(.04,.72,light))
+   color=mix(vec3(light),color,1.09).max(0).mul(grade)
+   // Subtle peripheral cyan/speed-tunnel energy cue during nitro boost surge.
+   const edge=uv().sub(.5).length()
+   const boostRim=smoothstep(.36,.72,edge).mul(this.nitroFX)
+   color=color.add(vec3(.06,.26,.46).mul(boostRim.mul(.38)))
    if(this.mode==='Auto'){
     // Bright pass plus two separable passes instead of five blur levels
     // and a composite. Threshold in linear HDR before the final grade.
@@ -344,7 +377,7 @@ export class View{
   const {position}=this.camera
   this.rainTime.value=time
   this.rainOffset.value.set((position.x+this.land.origin.x+1.6*Math.sin(time*.85))%46,position.y%17,(position.z+this.land.origin.z)%46)
-  this.rain.geometry.setDrawRange(0,Math.floor((this.low?2800:5400)*rain)*2)
+  this.rain.geometry.setDrawRange(0,Math.floor((this.low?2200:3800)*rain)*2)
   this.rain.position.copy(position)
   this.precipitation.value.set(1.8+rain*1.7+Math.sin(time*.53)*1.1,.12+.16*rain,.15+.69*light+this.flash*.72)
  }
@@ -355,8 +388,13 @@ export class View{
  private lastShadow=-1
  private shadowCenter=new T.Vector3(Infinity,0,0)
  private forward=new T.Vector3()
- draw(pos:T.Vector3,time:number,x:number,z:number,vehicle?:T.Group,speed=0){
-  this.shutter.value=clamp((speed-15)/32,0,1)
+ draw(pos:T.Vector3,time:number,x:number,z:number,vehicle?:T.Group,speed=0,telemetry?:DriveTelemetryHint){
+  const boosting=!!telemetry?.boosting
+  const exitTurbo=clamp(telemetry?.exitTurbo??0,0,1)
+  const kmh=telemetry?.speedKmh??speed*3.6
+  this.shutter.value=clamp((speed-13)/30,0,1)
+  const boostTarget=boosting?1:Math.max(exitTurbo*.72,clamp((kmh-155)/80,0,.45))
+  this.nitroFX.value+=(boostTarget-this.nitroFX.value)*.22
   // Shared clock and moving fronts keep adjacent districts in phase.
   const seconds=worldClock.now()/1000
   const weather=(t:number)=>Math.sin(t/77+x/40000)+.58*Math.cos(t/51+z/36000)
@@ -370,7 +408,7 @@ export class View{
   const air=atmosphere(clouds.sun.value.y,this.camera.position.y)
   clouds.air.value=air.density
   clouds.incident.value.set(air.red,air.green,air.blue)
-  clouds.lightLevel.value=sky.light*(1-rain*.54)
+  clouds.lightLevel.value=sky.light*(1-rain*.52)
   clouds.rotation.value=sky.progress*2*Math.PI;clouds.warm.value=sky.warm*(1-rain)
   clouds.phase.value=sky.phase
   const mist=clamp((pos.y-380)/1100,0,1)*clamp(.5+.48*Math.cos(seconds/111+z/65000),0,1)
@@ -383,29 +421,33 @@ export class View{
    this.puddles+=(previous-this.puddles)*(previous>this.puddles?.81:.175)
   }
   const strike=seconds%19.73
-  this.flash=rain>.68?.34*Math.exp(-Math.pow((strike-.25)/.22,2)):0
+  this.flash=rain>.68?.38*Math.exp(-Math.pow((strike-.25)/.22,2)):0
   if(this.flash>0){
    const azimuth=Math.floor(seconds/19.73)*2.399963
    clouds.lightning.value.set(Math.cos(azimuth),.39,Math.sin(azimuth)).normalize()
   }
   this.condition=rain>.68?'Thunderstorm':rain>.15?'Monsoon rain':mist>.65?'Mountain mist':sky.night>.77?'Night':sun>.54?'Golden hour':'Partly cloudy'
-  this.density.value=.00044+.00194*rain*rain+.00122*mist+.00035*sky.night
-  this.haze.value.set(0x8dd8fa).lerp(this.warm,sun*.48).lerp(this.overcast,rain*.84)
-  this.haze.value.multiplyScalar((.175+.825*sky.light)*(1-.57*rain)+this.flash)
-  if(sky.night>0)this.haze.value.lerp(this.nightHaze,sky.night*.55)
+  // Keep foreground tropical greens & stucco crisp while giving hills airy depth.
+  this.density.value=.00036+.00215*rain*rain+.00135*mist+.00036*sky.night
+  this.haze.value.set(0x7fd2f7).lerp(this.warm,sun*.52).lerp(this.overcast,rain*.85)
+  this.haze.value.multiplyScalar((.18+.82*sky.light)*(1-.55*rain)+this.flash)
+  if(sky.night>0)this.haze.value.lerp(this.nightHaze,sky.night*.58)
+  this.sunFogDir.value.copy(clouds.sun.value)
+  this.sunFogColor.value.set(0xffe6b8).lerp(this.warm,.35+sun*.55)
+  this.sunFogWarm.value=sky.light*(1-rain*.88)*(.24+sun*.76)
   clouds.flash.value=this.flash
   skyTint(sky.light,sun,rain)
-  this.scene.environmentIntensity=(.19+.428*sky.light)*(1-.36*rain)+this.flash*2.1
+  this.scene.environmentIntensity=(.21+.46*sky.light)*(1-.33*rain)+this.flash*2.2
   const moonlit=sky.moonlit
-  this.sun.color.copy(this.clear).lerp(this.warm,.13+sun*.79).lerp(this.overcast,rain)
-  if(moonlit)this.sun.color.set(0x96c5ff)
-  this.sun.intensity=(moonlit?.88*sky.moonlight:3.46*sky.light*clamp(sky.sun.y*4.5,0,1))*(1-.94*rain)+this.flash*5
+  this.sun.color.copy(this.clear).lerp(this.warm,.11+sun*.84).lerp(this.overcast,rain)
+  if(moonlit)this.sun.color.set(0x8ec1ff)
+  this.sun.intensity=(moonlit?.94*sky.moonlight:3.65*sky.light*clamp(sky.sun.y*4.5,0,1))*(1-.93*rain)+this.flash*5.2
   sunDirection.value.copy(clouds.sun.value)
-  sunlight.value=moonlit?0:this.sun.intensity*.24
-  this.ambient.intensity=.59+sky.light*(.86+rain*.23)+this.flash*2.1
-  this.ambient.groundColor.set(0x947c73).lerp(this.overcast,sky.light*.26)
-  this.ambient.color.set(0x99baff).lerp(this.skylight,sky.light)
-  this.renderer.toneMappingExposure=1.27-.405*sky.light+.055*rain
+  sunlight.value=moonlit?0:this.sun.intensity*.26
+  this.ambient.intensity=.56+sky.light*(.84+rain*.25)+this.flash*2.1
+  this.ambient.groundColor.set(0x8a6d56).lerp(this.overcast,sky.light*.24)
+  this.ambient.color.set(0x8eb8ff).lerp(this.skylight,sky.light*.82)
+  this.renderer.toneMappingExposure=1.24-.39*sky.light+.065*rain
   const {adaptive,mirrorScale}=this.budget
   this.land.weather(pos,x,z,this.wet,this.puddles,this.pressured?mirrorScale*.66:mirrorScale,lights,rain,this.camera.getWorldDirection(this.forward))
   this.land.cullPlants(this.camera,x,z,time,adaptive&&this.flash<.01,this.pressured,this.sun.castShadow)
@@ -413,12 +455,33 @@ export class View{
   for(let i=0;i<this.beams.length;i++){
    const lamp=this.beams[i],side=i*2-1
    if(!vehicle){lamp.intensity=0;continue}
-   lamp.intensity=dim*182
+   lamp.intensity=dim*215
    const length=vehicle.userData.nose??2.1
    const lens=vehicle.userData.headlights
    lamp.position.set(side*(lens?.[0]??.66),lens?.[1]??.77,lens?.[2]??-length).applyQuaternion(vehicle.quaternion).add(vehicle.position)
-   this.beamTarget.set(side*2.28,-.54,-32).applyQuaternion(vehicle.quaternion).add(vehicle.position)
+   this.beamTarget.set(side*2.32,-.56,-34).applyQuaternion(vehicle.quaternion).add(vehicle.position)
    lamp.target.position.copy(this.beamTarget)
+  }
+  // Single dynamic rear ground-bounce light: electric cyan nitro flame, warm
+  // exit-turbo amber, or subtle red brake/tail bounce gated down in daylight rain.
+  if(!vehicle){
+   this.rearGlow.intensity=0
+  }else{
+   const tailLen=(vehicle.userData.length??4.2)*.56
+   this.rearGlow.position.set(0,.58,tailLen).applyQuaternion(vehicle.quaternion).add(vehicle.position)
+   if(boosting){
+    this.rearGlow.color.setHex(0x36caff)
+    this.rearGlow.intensity=18+Math.sin(time*46)*4
+   }else if(exitTurbo>.1){
+    this.rearGlow.color.setHex(0xff9b38)
+    this.rearGlow.intensity=exitTurbo*14
+   }else if(sky.night>.18||rain>.25&&telemetry?.driftRatio){
+    const nightWeight=clamp(sky.night*1.25,.08,1)
+    this.rearGlow.color.setHex(0xff2820)
+    this.rearGlow.intensity=nightWeight*(telemetry?.driftRatio?5.2:2.6)
+   }else{
+    this.rearGlow.intensity=0
+   }
   }
   const origin=this.land.origin
   breeze.value.set(seconds*1.84%(Math.PI*200),.25+.13*Math.sin(seconds*.42)+rain*.85,(origin.x*.117+origin.z*.078)%(Math.PI*200))

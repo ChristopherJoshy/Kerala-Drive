@@ -24,7 +24,8 @@ export class TouchWheel{
  }
 }
 export function steerToward(current:number,target:number,dt:number){
- const step=dt*(current*target<=0&&current!==0?5:3.6)
+ // Snappy NFS turn-in and even faster countersteer snapback across center.
+ const step=dt*(current*target<=0&&current!==0?8.8:6.2)
  return current+Math.max(-step,Math.min(step,target-current))
 }
 // Keep the input path independent of the rendered rim. A signed, unwrapped
@@ -49,8 +50,8 @@ export function wheelPedal(value?:number){
  return value===undefined||!Number.isFinite(value)?0:Math.min(1,Math.max(0,(.95-value)/1.9))
 }
 export function assist(speed:number,angle:number,turn:number){
- // Keep low-speed lock. Reduce the initial keyboard input at highway
- // speeds and ease off the accelerator on a sharp turn.
- const fast=Math.min(1,Math.abs(speed)/22)
- return {turn:turn*(1-.23*fast),throttle:1-.6*fast*Math.min(1,Math.abs(angle)*5)}
+ // Keep full low-speed lock for tight hairpins. Ease initial digital input
+ // at high speed and modulate throttle only gently during deep steering.
+ const fast=Math.min(1,Math.abs(speed)/24)
+ return {turn:turn*(1-.19*fast),throttle:1-.54*fast*Math.min(1,Math.abs(angle)*4.2)}
 }

@@ -24,6 +24,51 @@ function path(feature:Feature,rings:number[][]){
  }
  return p
 }
+let arcadeRefs:{wrap:HTMLDivElement,fill:HTMLElement,badge:HTMLElement,label:HTMLElement}|undefined
+function updateArcadeHud(d:Driver){
+ const host=document.getElementById('speedometer')
+ if(!host)return
+ if(!arcadeRefs||!host.contains(arcadeRefs.wrap)){
+  const wrap=document.createElement('div')
+  wrap.id='arcadeHud'
+  wrap.style.cssText='margin-top:4px;display:flex;flex-direction:column;align-items:flex-end;gap:3px'
+  const badge=document.createElement('div')
+  badge.style.cssText="font:italic 700 9cqw/1 'Barlow Condensed',sans-serif;letter-spacing:.06em;padding:1px 6px;border-radius:3px;transform:skew(-9deg);text-shadow:none;opacity:0;transition:opacity .12s,background .12s"
+  const barRow=document.createElement('div')
+  barRow.style.cssText='display:flex;align-items:center;gap:5px;width:100%'
+  const label=document.createElement('span')
+  label.textContent='NOS'
+  label.style.cssText="font:italic 700 7cqw/1 'Barlow Condensed',sans-serif;letter-spacing:.08em;opacity:.85"
+  const track=document.createElement('div')
+  track.style.cssText='flex:1;height:3.1cqw;min-height:4px;transform:skew(-19deg);background:#19253ba6;overflow:hidden;border-radius:1px'
+  const fill=document.createElement('i')
+  fill.style.cssText='display:block;height:100%;width:100%;transform-origin:left;transform:scaleX(.65);background:linear-gradient(90deg,#1ea7ff 0%,#5ef2ff 75%,#ffffff 100%);transition:filter .1s'
+  track.append(fill);barRow.append(label,track);wrap.append(badge,barRow);host.append(wrap)
+  arcadeRefs={wrap,fill,badge,label}
+ }
+ const {fill,badge,label}=arcadeRefs
+ const nitro=Math.min(1,Math.max(0,d.nitro))
+ fill.style.transform='scaleX('+nitro.toFixed(3)+')'
+ fill.style.background=d.boosting
+  ?'linear-gradient(90deg,#64e8ff 0%,#e0ffff 65%,#ffffff 100%)'
+  :d.exitTurbo>.15
+   ?'linear-gradient(90deg,#ffb830 0%,#ffde54 75%,#fff8c4 100%)'
+   :'linear-gradient(90deg,#1ea7ff 0%,#5ef2ff 78%,#c9fbff 100%)'
+ fill.style.filter=d.boosting?'drop-shadow(0 0 6px #5ef2ff)':'none'
+ label.style.color=d.boosting?'#b9fbff':d.exitTurbo>.15?'#ffde54':'#9beeff'
+ const deg=Math.round(Math.abs(d.slipAngle)*180/Math.PI)
+ let text='',bg='#ffde54',fg='#102235'
+ if(d.boosting){text='NITRO';bg='#5ef2ff';fg='#052432'}
+ else if(d.exitTurbo>.22){text='EXIT BOOST';bg='#ffde54';fg='#102235'}
+ else if(d.driftKind==='ebrake'){text='E-BRAKE'+(deg>=4?' '+deg+'°':'');bg='#ff8a4c';fg='#1a0d05'}
+ else if(d.driftKind==='handbrake'){text='HANDBRAKE'+(deg>=4?' '+deg+'°':'');bg='#ff704b';fg='#1a0d05'}
+ else if(d.driftKind==='drift'&&deg>=4){text='DRIFT '+deg+'°';bg='#ffde54';fg='#102235'}
+ else if(d.driftKind==='trail'){text='TRAIL BRAKE';bg='#ffe680';fg='#102235'}
+ else if(d.nearMiss>.1){text='NEAR MISS +NOS';bg='#66ffe6';fg='#06272a'}
+ else if(d.airborne&&d.airTime>.2){text='AIRTIME';bg='#9beeff';fg='#062332'}
+ badge.style.opacity=text?'1':'0'
+ if(text){badge.textContent=text;badge.style.background=bg;badge.style.color=fg}
+}
 let jobRoute:DriveRoute|undefined,jobIndex=0
 export function hud(d:Driver,atlas:Atlas,near:Point[],net:Network,location:string,car:Point|undefined,destination?:Point&{name:string},patrol?:Point,navigation?:Navigation){
  const road=atlas.road(d.x,d.z,d.y)
@@ -62,6 +107,7 @@ export function hud(d:Driver,atlas:Atlas,near:Point[],net:Network,location:strin
  el('gear').textContent=d.speed<-.1?'R':d.power==='electric'?'D':String(d.gear)
  el('distance').textContent=(d.odo/1000).toFixed(1)+' KM'
  el('rev').style.transform='scaleX('+Math.min(1,d.rpm/(d.power==='electric'?15500:8400))+')'
+ updateArcadeHud(d)
  let closest=86,landmark=''
  for(const [x,z,name,,kind] of atlas.nearSites(d.x,d.z,90)){
   if(!siteTypes.has(kind)||name===kind)continue

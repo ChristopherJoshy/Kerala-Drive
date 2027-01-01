@@ -1,9 +1,32 @@
 import TinyQueue from 'tinyqueue'
 import type {Point} from './map.ts'
+import {catmullRomResample,filletCorners,prunePolyline} from './roadConstraints.ts'
 
 export type RoutePoint=[number,number]
 type Snap=Point&{link:number,at:number,segment:number,gap:number}
 const oneWay=128,bridge=64,isolated=32
+
+export function smoothRoute(
+ path:readonly RoutePoint[],
+ opts:{filletRadius?:number,maxDeviation?:number,sampleStep?:number}={},
+):RoutePoint[]{
+ if(path.length<3)return path.map(p=>[p[0],p[1]])
+ const flat:number[]=[]
+ for(const [x,z] of path)flat.push(x,z)
+ const pruned=prunePolyline(flat,0.08)
+ const maxDeviation=opts.maxDeviation??1.2
+ const filleted=opts.filletRadius&&opts.filletRadius>0
+  ?filletCorners(pruned,opts.filletRadius,{steps:4,maxTrimFraction:0.4,maxDeviation})
+  :pruned
+ const smoothed=catmullRomResample(filleted,{
+  maxDeviation,
+  sampleStep:opts.sampleStep??4.0,
+  alpha:0.5,
+ })
+ const out:RoutePoint[]=[]
+ for(let i=0;i<smoothed.length;i+=2)out.push([smoothed[i],smoothed[i+1]])
+ return out
+}
 
 // Junctions and shape coordinates use the compiler's 10 cm grid. Read the
 // arrays directly out of the decompressed file, entirely inside the worker.
@@ -44,7 +67,9 @@ export class RoadGraph{
     x=X;z=Z
    }
    const dx=this.xy[2*v]-this.xy[2*u]-x,dz=this.xy[2*v+1]-this.xy[2*u+1]-z
-   this.length[i]=(length+Math.sqrt(dx*dx+dz*dz))*.1
+   const total=(length+Math.sqrt(dx*dx+dz*dz))*.1
+   if(!Number.isFinite(total)||total<0)throw Error('Invalid road length')
+   this.length[i]=total
   }
   for(let i=1;i<=n;i++)first[i]+=first[i-1]
   const arc=this.arc=new Int32Array(first[n])
@@ -89,10 +114,15 @@ export class RoadGraph{
   const approach=this.snap(to,undefined,true)
   if(approach&&approach.gap<=Math.min(450,finish.gap+200))return this.search(start,approach)
  }
+ routeSmoothed(from:Point,to:Point,deck?:boolean,filletRadius=6):RoutePoint[]|undefined{
+  const raw=this.route(from,to,deck)
+  return raw?smoothRoute(raw,{filletRadius}):undefined
+ }
  private search(start:Snap,finish:Snap){
   const {a,b,xy,first,arc,cost,previous,flags,length,offset,shape}=this
   const s=start.link,t=finish.link
-  const rate=(i:number)=>(flags[i]&31)/10
+  // Clamp rate >= 1 so straight-line A* heuristic stays strictly admissible.
+  const rate=(i:number)=>Math.max(1,(flags[i]&31)/10)
   const path:RoutePoint[]=[]
   function add(x:number,z:number){
    const p=path.at(-1)

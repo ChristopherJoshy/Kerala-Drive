@@ -2,21 +2,53 @@ import * as T from 'three/webgpu'
 import {attribute,cameraPosition,positionWorld,smoothstep,uniform,vec3,interleavedGradientNoise,screenCoordinate} from 'three/tsl'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {finishes} from './materials.ts'
-import {roadWidth,type Segment,type Atlas} from './map.ts'
+import {roadWidth,type Road,type Segment,type Atlas} from './map.ts'
+import {SpacingRegistry,computeLampOffset,generatePropStations,getRoadSpec,polylineStations} from './roadConstraints.ts'
 
-// Street furniture is inferred from the width and land use of a mapped
-// road. Sample both verges using the same coordinates on either side of
-// a tile boundary. Leave pedestrian routes, cross streets and decks open.
+const wayStations=new WeakMap<Road,number[]>()
+function roadStations(road:Road){
+ let stations=wayStations.get(road)
+ if(!stations){
+  stations=polylineStations(road[5])
+  wayStations.set(road,stations)
+ }
+ return stations
+}
+
+// Street furniture is inferred from road-class rules, width, land use, and
+// continuous arc-length stationing along each mapped way. Tile boundaries
+// share identical global stations, and SpacingRegistry prevents overlaps at
+// skew junctions, split segments, and dual carriageways.
 export function* vergeSites(atlas:Atlas,roads:Set<Segment>,ox:number,oz:number){
+ const registry=new SpacingRegistry(16)
  for(const s of roads){
-  if(s.road[2]&46||s.road[1]<9||s.length<9)continue
-  const count=Math.max(1,Math.round(s.length/13))
-  for(let k=0;k<count;k++)for(const side of [-1,1]){
-   const t=(k+(side>0?.32:.68))/count
-   const along=s.length*t,gap=side*(roadWidth(s.road,s.index,t)*.5+2.65)
+  if(s.road[2]&46||s.road[1]<9||s.length<=0)continue
+  const spec=getRoadSpec(s.road[1],s.road[2],s.road[3])
+  if(spec.propInterval<=0)continue
+  const stations=roadStations(s.road)
+  const totalLen=stations[stations.length-1]||s.length
+  if(totalLen<9)continue
+  const segIndex=s.index>>1
+  const startStation=stations[segIndex]??0
+  const count=Math.max(1,Math.round(totalLen/spec.propInterval))
+  const spacing=totalLen/count
+  const sides=([-1,1] as const).map(side=>({
+   side,
+   // Opposite verges alternate phase cleanly across the whole way.
+   items:generatePropStations(startStation,s.length,spacing,spacing*(side>0?0.68:0.32)),
+  }))
+  const maxItems=Math.max(sides[0].items.length,sides[1].items.length)
+  for(let k=0;k<maxItems;k++)for(const {side,items} of sides){
+   const item=items[k]
+   if(!item)continue
+   const t=item.local/s.length
+   const along=item.local
+   const halfW=roadWidth(s.road,s.index,t)*.5
+   const baseGap=Math.abs(computeLampOffset(s.road[1],s.road[2],side))-s.road[1]*.5
+   const gap=side*(halfW+baseGap)
    const x=s.x+s.dx*along-s.dz*gap,z=s.z+s.dz*along+s.dx*gap
    if(x<ox||x>=ox+128||z<oz||z>=oz+128||atlas.landuse(x,z)!=='u')continue
-   if(atlas.road(x,z).edge<2.05||atlas.water(x,z)||atlas.blocked(x,z))continue
+   if(atlas.road(x,z).edge<Math.min(2.05,baseGap-.4)||atlas.water(x,z)||atlas.blocked(x,z))continue
    const y=atlas.surface(x,z,-Infinity)
    let clear=true
    for(const a of [-1,1])for(const b of [-1,1]){
@@ -24,7 +56,12 @@ export function* vergeSites(atlas:Atlas,roads:Set<Segment>,ox:number,oz:number){
     if(atlas.road(X,Z).edge<1.45||atlas.blocked(X,Z)||atlas.water(X,Z)||Math.abs(atlas.surface(X,Z,-Infinity)-y)>.25)clear=false
    }
    if(!clear)continue
-   const lamp=s.road[1]>=12&&(s.road[4]+s.index/2+k+(side<0?1:0))%3===0
+   const lamp=s.road[1]>=12&&spec.lampEvery>0&&(s.road[4]+(item.seq-1)+(side<0?1:0))%spec.lampEvery===0
+   const kind=lamp?'lamp':'planter'
+   const radius=lamp?0.67:1.15
+   // Check overlap against already placed fixtures (zero-alloc spatial hash).
+   if(!registry.canPlace(x,z,radius,kind))continue
+   registry.forceInsert(x,z,radius,kind)
    yield {x,z,y,dx:s.dx,dz:s.dz,angle:Math.atan2(-s.dz,s.dx)+(side>0?Math.PI:0),lamp}
   }
  }

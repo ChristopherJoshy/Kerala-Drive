@@ -5,7 +5,7 @@ import {StreetPlay} from './streetPlay'
 import {Carry} from './carry'
 import {shoreCrossing} from './pedestrianContact'
 import {WalkCamera} from './walkCamera'
-import {CameraBoom,releaseOrbit} from './cameraBoom'
+import {CameraBoom,chaseFov,releaseOrbit} from './cameraBoom'
 import {BodyDamage,crush} from './damage'
 import {assist,mouseAxis,wheelAxis,wheelPedal,rimLock,TouchWheel,steerToward,displayWheel} from './steering'
 import {openLeaderboard} from './leaderboard'
@@ -141,7 +141,7 @@ let entry:{x:number,z:number,level:number,power:number,age:number}|undefined
 let roadPoint={x:0,z:0,a:0,y:0},anchor={x:Infinity,z:Infinity},fetching=false
 let streamAhead={x:Infinity,z:Infinity},streamAgain=0
 let last=performance.now(),frames=0,sample=0,elapsed=0,acc=0,time=0,nextTraffic=0
-let nextHit=0,lastThunder=-10
+let nextHit=0,lastThunder=-10,nearMissAt=-10
 traffic.onConfrontation=kind=>{
  if(!sound.speaking)sound.chatter.react(kind)
  if(kind==='warning')notify('Watch it! The driver noticed that.')
@@ -1013,7 +1013,7 @@ function controls(dt:number){
 }
 let renderAt=0
 const previousPose={x:0,y:0,z:0,a:0,side:0,pitch:0,roll:0,compression:0,steer:0,spin:0,roadPitch:0,roadRoll:0,roadOffset:0}
-const visualPose={...previousPose,mode:d.mode,speed:0,regen:0,gear:d.gear,power:d.power,wheelTravel:d.wheelTravel,swimming:false,grounded:true}
+const visualPose={...previousPose,mode:d.mode,speed:0,regen:0,gear:d.gear,power:d.power,wheelTravel:d.wheelTravel,swimming:false,grounded:true,weight:0,speedKmh:0,slipAngle:0,driftRatio:0,driftKind:d.driftKind,ebrakeTap:0,trailBrake:0,nitro:d.nitro,boosting:false,exitTurbo:0,airborne:false,airTime:0,landingImpact:0,nearMiss:0}
 const poseKeys=Object.keys(previousPose) as (keyof typeof previousPose)[]
 let blend=false
 let drivingSurface:'asphalt'|'gravel'|'earth'|'grass'='asphalt',wheelWater=0,wheelBump=0,roadGrade=0
@@ -1128,13 +1128,49 @@ function physics(dt:number){
    let vx=forward*d.speed+right*d.side,vz=-right*d.speed+forward*d.side
    const slideX=!stall&&!contact({x:d.x,z,a,y:d.y,mode:d.mode},walk,blocked,obstacles)
    const slideZ=!stall&&!contact({x,z:d.z,a,y:d.y,mode:d.mode},walk,blocked,obstacles)
-   if(slideX&&(!slideZ||Math.abs(d.x-x)>Math.abs(d.z-z))){d.z=z;vx*=.78;vz*=walk?0:-.13}
-   else if(slideZ){d.x=x;vx*=walk?0:-.13;vz*=.78}
-   else{d.x=x;d.z=z;vx*=walk?0:-.12;vz*=walk?0:-.12}
+   if(slideX&&(!slideZ||Math.abs(d.x-x)>Math.abs(d.z-z))){d.z=z;vx*=walk?0:.97;vz*=walk?0:-.22}
+   else if(slideZ){d.x=x;vx*=walk?0:-.22;vz*=walk?0:.97}
+   else{
+    // Glancing corner/angled-wall fallback: try deflecting along wall tangent
+    // instead of stopping dead or wedging nose-first.
+    let nudged=false
+    if(!walk){
+     const spd=Math.hypot(vx,vz)
+     if(spd>1.5){
+      const ux=vx/spd,uz=vz/spd
+      for(const turn of [Math.PI/4,-Math.PI/4,Math.PI/2,-Math.PI/2]){
+       const ca=Math.cos(turn),sa=Math.sin(turn)
+       const tx=x+(ux*ca-uz*sa)*Math.max(.08,spd*step*.85)
+       const tz=z+(ux*sa+uz*ca)*Math.max(.08,spd*step*.85)
+       if(!contact({x:tx,z:tz,a,y:d.y,mode:d.mode},walk,blocked,obstacles)){
+        d.x=tx;d.z=tz
+        vx=(ux*ca-uz*sa)*spd*.88;vz=(ux*sa+uz*ca)*spd*.88
+        nudged=true;break
+       }
+      }
+     }
+    }
+    if(!nudged){d.x=x;d.z=z;vx*=walk?0:-.28;vz*=walk?0:-.28}
+   }
    d.a=a
-   d.speed=vx*Math.sin(a)-vz*Math.cos(a)
-   d.side=vx*Math.cos(a)+vz*Math.sin(a)
-   d.yaw*=.42
+   if(!walk&&Math.hypot(vx,vz)>2.5){
+    const slideHeading=Math.atan2(vx,-vz)
+    const deflect=Math.atan2(Math.sin(slideHeading-a),Math.cos(slideHeading-a))
+    if(Math.abs(deflect)<1.15)d.a=a+deflect*.12
+   }
+   d.speed=vx*Math.sin(d.a)-vz*Math.cos(d.a)
+   d.side=vx*Math.cos(d.a)+vz*Math.sin(d.a)
+   d.yaw*=walk?.42:.58
+  }
+  if(!walk&&time-nearMissAt>.95&&Math.hypot(d.speed,d.side)>14){
+   for(const npc of traffic.cars){
+    if(Math.abs((npc.y??d.y)-d.y)>2.4)continue
+    const gap=dist(d,npc)
+    if(gap>2.7&&gap<4.5){
+     d.addNearMiss(clamp((4.5-gap)/1.8,.45,1))
+     nearMissAt=time;break
+    }
+   }
   }
   if(walk){
    const water=atlas.immersion(d.x,d.z,d.y)
@@ -1191,6 +1227,10 @@ function displayPose(){
  if(carry.aiming||street.aiming)visualPose.a=d.a
  visualPose.mode=d.mode;visualPose.speed=d.speed;visualPose.regen=d.regen;visualPose.swimming=d.swimming;visualPose.grounded=d.grounded
  visualPose.gear=d.gear;visualPose.power=d.power;visualPose.wheelTravel=d.wheelTravel
+ visualPose.weight=d.weight;visualPose.speedKmh=d.speedKmh;visualPose.slipAngle=d.slipAngle;visualPose.driftRatio=d.driftRatio
+ visualPose.driftKind=d.driftKind;visualPose.ebrakeTap=d.ebrakeTap;visualPose.trailBrake=d.trailBrake
+ visualPose.nitro=d.nitro;visualPose.boosting=d.boosting;visualPose.exitTurbo=d.exitTurbo
+ visualPose.airborne=d.airborne;visualPose.airTime=d.airTime;visualPose.landingImpact=d.landingImpact;visualPose.nearMiss=d.nearMiss
  return visualPose
 }
 function draw(dt:number,d=displayPose(),preparing=false){
@@ -1227,13 +1267,14 @@ function draw(dt:number,d=displayPose(),preparing=false){
  }
  view.splash(entry)
  angle+=Math.atan2(Math.sin(d.a-angle),Math.cos(d.a-angle))*(1-Math.exp(-dt*14))
+ if(!walk&&!parked&&!trip&&!ride)boom.feel(dt,d.slipAngle,d.driftRatio,d.weight,d.boosting,d.exitTurbo)
  if(!walk&&lookPointer===-1&&Math.abs(d.speed)>1&&performance.now()>lookUntil){
   orbit=releaseOrbit(orbit,dt);tilt=releaseOrbit(tilt,dt)
  }
- const a=(walk||camera===1||camera===2?d.a:angle)+orbit
+ const a=(walk||camera===1||camera===2?d.a:angle+(camera===0||camera===3?boom.driftSwing:0))+orbit
  forward.set(Math.sin(a),0,-Math.cos(a))
- const cam=view.camera,speed=walk?Math.hypot(d.speed,d.side):Math.abs(d.speed)
- cam.fov+=((walk?(street.focused?49:69):clamp((camera===1?76:56)+speed*.23,52,83))-cam.fov)*(1-Math.exp(-6*dt));cam.updateProjectionMatrix()
+ const cam=view.camera,speed=walk?Math.hypot(d.speed,d.side):Math.hypot(d.speed,d.side)
+ cam.fov+=((walk?(street.focused?49:69):chaseFov(camera===1?76:56,speed,boom.fovBoost))-cam.fov)*(1-Math.exp(-7.5*dt));cam.updateProjectionMatrix()
  cam.up.set(0,1,0)
  walker.visible=false
  if(walk){
@@ -1259,8 +1300,9 @@ function draw(dt:number,d=displayPose(),preparing=false){
    target.y+=Math.sin(d.pitch)-.055-tilt
   }
  }else{
-  const length=vehicleScale*(ride||owned==='bus'?15:camera===3?12:owned==='coconut'?9.2:7.35)
-  const rise=Math.max(2.12,length*.343)+length*tilt+Math.min(speed*.008,.45)-Math.sin(d.pitch)*length*.82
+  const nitroPull=d.boosting?.85:d.exitTurbo*.3
+  const length=vehicleScale*(ride||owned==='bus'?15:camera===3?12:owned==='coconut'?9.2:7.35)+nitroPull
+  const rise=Math.max(2.12,length*.343)+length*tilt+Math.min(speed*.008,.45)-Math.sin(d.pitch)*length*.82+boom.squat
   const range=boom.update(d.x,pos.y,d.z,forward.x,forward.z,length,rise,dt,(x,z)=>atlas.surface(x,z,d.y),land.blocked)
   cam.position.copy(pos).addScaledVector(forward,-range)
   cam.position.y+=boom.height
@@ -1268,7 +1310,7 @@ function draw(dt:number,d=displayPose(),preparing=false){
    cam.position.y=Math.max(cam.position.y,pos.y+(car.userData.height??1.7)+.6)
   }
   target.copy(pos).addScaledVector(forward,10)
-  target.y+=.38+clamp(atlas.surface(d.x+forward.x*10,d.z+forward.z*10,d.y)-pos.y,-2,2)*.8
+  target.y+=.38+boom.squat*.35+clamp(atlas.surface(d.x+forward.x*10,d.z+forward.z*10,d.y)-pos.y,-2,2)*.8
  }
  feet.visible=walker.visible&&!swimActive&&!entry&&d.grounded
  if(feet.visible)groundFeet(feet,land,d.x,d.y,d.z,d.a,d.spin,playerWalk.pace.value)
@@ -1276,14 +1318,18 @@ function draw(dt:number,d=displayPose(),preparing=false){
  scenes.camera(cam,d,land)
  haunting.draw(dt,cam,scenes.locked||preparing)
  street.draw(dt);effects.draw(dt,cam,land)
- if(jolt&&!walk&&time-joltAt<.28&&!reducedMotion.matches){
-  const t=time-joltAt
-  const shock=jolt*Math.sin(t*47)*Math.exp(-t*16)
-  cam.position.y+=shock*(cockpit?.054:.085)
-  cam.rotateX(shock*(cockpit?.021:.01))
-  cam.rotateZ(-shock*joltSide*.012)
+ if(!walk&&!reducedMotion.matches&&tactile){
+  if(jolt&&time-joltAt<.28){
+   const t=time-joltAt
+   const shock=jolt*Math.sin(t*47)*Math.exp(-t*16)
+   cam.position.y+=shock*(cockpit?.054:.085)
+   cam.rotateX(shock*(cockpit?.021:.01))
+   cam.rotateZ(-shock*joltSide*.012)
+  }
+  if(d.landingImpact>.08)cam.position.y-=d.landingImpact*.11
+  if(d.boosting)cam.position.x+=Math.sin(time*61)*.012
  }
- view.draw(pos,time,d.x,d.z,ride?.vehicle??(parked?undefined:car),walk||camera===1||orbit?0:speed)
+ view.draw(pos,time,d.x,d.z,ride?.vehicle??(parked?undefined:car),walk||camera===1||orbit?0:speed,walk||parked||ride?undefined:d)
  net.draw(renderAt,cam.position,view.low)
  carry.draw()
  traffic.distant.draw(traffic.cars,cam,view.low,land)
@@ -1330,7 +1376,7 @@ function frame(now:number){
   updatePolice(dt)
   pedestrians.update(d.x,d.z,dt,d.mode==='walk'&&!d.swimming&&!carry.riding&&!scenes.locked?d.y:undefined)
   street.animate(dt,d.mode==='walk'&&!d.grounded&&!carry.riding)
-  if(!carry.riding&&!scenes.locked&&!entry)effects.trail(d,drivingSurface,view.wet,dt,()=>atlas.coastDistance(d.x,d.z))
+  if(!carry.riding&&!scenes.locked&&!entry)effects.trail(d,drivingSurface,view.wet,dt,()=>atlas.coastDistance(d.x,d.z),car)
   if(time>nextTraffic){traffic.populate(d);traffic.update(0,d,ride,view.wet,net.peers,renderAt);nextTraffic=time+3}
   draw(dt);frames++
   if(now-sample>=1000){
@@ -1375,7 +1421,9 @@ function frame(now:number){
     cabin:camera===1,moving:d.mode!=='walk',speed,slip:passenger?0:Math.abs(d.side),wet:view.wet,
     power:passenger||bus?'petrol':d.power,boost:passenger?0:d.boost,regen:passenger?0:d.regen,damage:d.damage,
     model:d.mode,surface:passenger?'asphalt':drivingSurface,pool:passenger?0:wheelWater,bump:passenger?0:wheelBump,
-    grade:passenger?0:roadGrade
+    grade:passenger?0:roadGrade,
+    nitro:passenger?0:d.nitro,boosting:!passenger&&d.boosting,driftRatio:passenger?0:d.driftRatio,
+    exitTurbo:passenger?0:d.exitTurbo,ebrakeTap:passenger?0:d.ebrakeTap
    })
    sound.ambience(d.mode==='walk',Math.abs(d.speed),view.wet,atlas.landuse(d.x,d.z),atlas.coastDistance(d.x,d.z),d.y,
     panel.open?undefined:pedestrians.nearestPerson(d.x,d.y,d.z))

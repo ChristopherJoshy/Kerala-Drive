@@ -5,6 +5,16 @@ import {landmark,landmarkFront,thampanoor} from './landmarkFronts.ts'
 import {bands,parentGrid,terrainSample} from './terrain.ts'
 import {trade} from './shopArt.ts'
 import {Junctions,roadOffset,stopRoad,trimGravel} from './junctions.ts'
+import {computeFootprintStats,selectHouseVariant,type HouseArchetype} from './houseVariants.ts'
+import {
+ SpacingRegistry,
+ buildingSetback,
+ clampRoadMargin,
+ filletCorners,
+ generatePropStations,
+ getRoadSpec,
+ smoothEmbankmentFactor,
+} from './roadConstraints.ts'
 
 import type {Surface} from './chunkFormat.ts'
 export type {Surface}
@@ -264,6 +274,16 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
   const rapids=new Batch(),signs=new Batch(),lamps=[0,1].map(()=>[0,1,2].map(()=>new Batch()))
   const metal=new Batch(),glass=new Batch(),plaster=new Batch()
   const junctions=new Junctions()
+  const spacing=new SpacingRegistry(16)
+  const houseSpacing=new SpacingRegistry(16)
+  // Pre-register existing buildings so road poles, signs, signals and
+  // shelters placed earlier in the tile respect building footprint clearance.
+  for(const item of list){
+   if(item[0]!=='b'||!map.clearOfRoad(item))continue
+   const st=computeFootprintStats(item[2],item[8])
+   const r=Math.max(1,Math.min(st.width,st.depth)*.38)
+   spacing.forceInsert(st.cx,st.cz,r,'building')
+  }
   const clearPost=(v:V,r=.5)=>map.road(v[0]+ox,v[2]+oz).edge>r&&
    !map.blocked(v[0]+ox,v[2]+oz)&&!map.water(v[0]+ox,v[2]+oz)
   const paint=new T.Color(0xf5f2dd),edgeColor=new T.Color(0xd9d0c0),curb=new T.Color(0xaaa8a0)
@@ -296,10 +316,45 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    for(const d of [1,-1])signs.quad(spot(-half*d,lo),spot(half*d,lo),spot(half*d,hi),spot(-half*d,hi),white,1,1/16,0,1-(slot+1)/16)
   }
   function* road(f:Road|['s',number,number[]]){
-   const stream=f[0]==='s',path=stream?f[2]:f[5],flags=stream?0:f[2],bridge=!!(flags&4)
+   const stream=f[0]==='s',rawPath=stream?f[2]:f[5],flags=stream?0:f[2],bridge=!!(flags&4)
    const w=f[1]/2,main=flags&1,dirt=flags&10
    const target=stream?water:dirt?sand:tar
    const deck=!stream&&bridge?map.deck(f):undefined
+   // Smooth sharp polygonal bends on non-bridge, non-tapered ground roads
+   // while pinning endpoints and junction vertices so graphs never detach.
+   let path=rawPath,smoothed=false
+   if(!stream&&!bridge&&!f.widths&&rawPath.length>=6){
+    const pinned=new Set<number>()
+    const nPts=rawPath.length>>1
+    pinned.add(0);pinned.add(nPts-1)
+    for(let vi=1;vi<nPts-1;vi++){
+     const vx=rawPath[vi*2],vz=rawPath[vi*2+1]
+     if(map.at(vx,vz).roads.some(s=>s.road!==f&&project(s,vx,vz).d<1.2))pinned.add(vi)
+    }
+    const spec=getRoadSpec(f[1],f[2],f[3])
+    const candidate=filletCorners(rawPath,spec.cornerFilletRadius,{
+     pinnedIndices:pinned,
+     steps:4,
+     maxTrimFraction:.35,
+     maxDeviation:.42,
+    })
+    if(candidate.length>rawPath.length){path=candidate;smoothed=true}
+   }
+   const smoothNormal=(atIdx:number,dir:number):[number,number]=>{
+    const x=path[atIdx],z=path[atIdx+1]
+    const prev=Math.max(0,atIdx-2),next=Math.min(path.length-2,atIdx+2)
+    let ax=x-path[prev],az=z-path[prev+1]
+    let bx=path[next]-x,bz=path[next+1]-z
+    const la=Math.hypot(ax,az),lb=Math.hypot(bx,bz)
+    if(la<1e-4){ax=bx;az=bz}else{ax/=la;az/=la}
+    if(lb<1e-4){bx=ax;bz=az}else{bx/=lb;bz/=lb}
+    if(la<1e-4&&lb<1e-4)return [0,1]
+    const k=1/Math.max(.8,1+ax*bx+az*bz)
+    const tx=(ax+bx)*k*.5,tz=(az+bz)*k*.5
+    void dir
+    const len=Math.hypot(tx,tz)||1
+    return [-tz/len,tx/len]
+   }
    // End each path in the centre of a gap, even if the adjoining way
    // runs in reverse. Vary the spacing slightly to fit whole repeats.
    let metres=0
@@ -321,13 +376,14 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     const steps=Math.ceil(length/(deck?2:stream||main?2.5:5))
     const start=deck?station(deck,id,0):distance
     const dir=deck&&deck.stations[id/2+1]<start?-1:1
-    const a=roadOffset(map,f,e,id,-1),b=roadOffset(map,f,e,id+2,1)
+    const a=smoothed?smoothNormal(id,-1):roadOffset(map,f,e,id,-1)
+    const b=smoothed?smoothNormal(id+2,1):roadOffset(map,f,e,id+2,1)
     const tapered=!stream&&!!f.widths
     const halfAt=(t:number)=>tapered?roadWidth(f,id,t/length)*.5:w
     const cross=(t:number,s:number,up=0)=>{
      const k=t/length,nx=a[0]*(1-k)+b[0]*k,nz=a[1]*(1-k)+b[1]*k
      const x=e.x+dx*t,z=e.z+dz*t
-     const y=stream?map.streamLevel(x,z):map.roadLevel(f,id,k)
+     const y=stream?map.streamLevel(x,z):smoothed?map.surface(x,z,-Infinity):map.roadLevel(f,id,k)
      if(deck)return p(x+nx*s,z+nz*s,deckHeight(deck,start+t*dir,y)+up)
      const half=halfAt(t)
      // Scale only the pavement. The verge, posts and guard rails retain
@@ -344,7 +400,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      if(dir===-1?id!==0:id+4!==path.length)continue
      // A matching miter already closes this seam, even across map cells.
      // A flat apron here would protrude above the descending carriageway.
-     if(map.continuation(f,dir===-1?id:id+2,dir,dx,dz))continue
+     if(map.continuation(f,dir===-1?0:rawPath.length-2,dir,dx,dz))continue
      const t=dir===-1?0:length,x=e.x+t*dx,z=e.z+t*dz
      const half=halfAt(t)
      let joined=false,deck=false
@@ -359,7 +415,8 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      const point=(a:number,r:number)=>{
       const d=dir*r*Math.cos(a),s=dir*r*Math.sin(a)
       const X=x+dx*d-dz*s,Z=z+dz*d+dx*s
-      tar.point(p(X,Z,map.junctionLevel(f,dx,dz,X,Z,map.roadLevel(f,id,t/length),half*2)),(s+half)/5,(distance+t+d)/5)
+      const baseY=smoothed?map.surface(x,z,-Infinity):map.roadLevel(f,id,t/length)
+      tar.point(p(X,Z,map.junctionLevel(f,dx,dz,X,Z,baseY,half*2)),(s+half)/5,(distance+t+d)/5)
       tar.roadProfile.push(half,0,0,0)
      }
      for(let k=0;k<4;k++){
@@ -370,12 +427,19 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       junctions.add(tar,f,true)
      }
     }
-    if(highway&&!bridge){
-     const interval=32
-     for(let along=Math.ceil((distance+.001)/interval)*interval-distance;along<=length;along+=interval){
-      const place=cross(along,w+1.2),X=place[0]+ox,Z=place[2]+oz
+    if(!stream&&highway&&!bridge){
+     const roadSpec=getRoadSpec(f[1],f[2],f[3])
+     const interval=roadSpec.poleInterval||32
+     const propStations=generatePropStations(distance,length,interval)
+     for(const {local:along,seq} of propStations){
+      const baseOff=w+Math.max(1.2,roadSpec.shoulderWidth*.9)
+      const probe=cross(along,baseOff)
+      const poleEdge=map.road(probe[0]+ox,probe[2]+oz).edge
+      const clampedOff=clampRoadMargin(poleEdge,baseOff,.55)
+      const place=cross(along,clampedOff),X=place[0]+ox,Z=place[2]+oz
       place[1]=map.surface(X,Z,-Infinity)
-      if(map.road(X,Z).edge<.4||map.blocked(X,Z)||map.water(X,Z)){pole=undefined;continue}
+      if(map.road(X,Z).edge<.4||map.blocked(X,Z)||map.water(X,Z)||!spacing.canPlace(X,Z,.35,'pole')){pole=undefined;continue}
+      spacing.forceInsert(X,Z,.35,'pole')
       post(place,-1,7.7,.102,grey);post(place,.65,1.5,.11,paint)
       post(place,1.08,1.31,.115,black)
       const tip=(v:V,h:number,side:number):V=>[v[0]-dz*side,v[1]+h,v[2]+dx*side]
@@ -413,11 +477,13 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
        }
       }
       pole=anchors
-      const seq=Math.round((distance+along)/interval)
       if(seq%8===3&&rand()<.37){
-       const board=cross(along,-w-3.9)
-       if(Math.abs(map.height(board[0]+ox,board[2]+oz)-board[1])<1.4&&map.road(board[0]+ox,board[2]+oz).edge>3)
-        sign(board[0]+ox,board[2]+oz,dx,dz,1,14+Math.floor(rand()*2))
+       const board=cross(along,-w-Math.max(3.9,roadSpec.frontSetback-.6))
+       const bx=board[0]+ox,bz=board[2]+oz
+       if(Math.abs(map.height(bx,bz)-board[1])<1.4&&map.road(bx,bz).edge>3&&spacing.canPlace(bx,bz,1.4,'sign')){
+        spacing.forceInsert(bx,bz,1.4,'sign')
+        sign(bx,bz,dx,dz,1,14+Math.floor(rand()*2))
+       }
       }
      }
     }
@@ -741,6 +807,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      }
      if(!signal)continue
      poles.push(base)
+     spacing.forceInsert(base[0]+ox,base[2]+oz,.65,'lamp')
      post(base,-1.2,5.7,.115,black,metal);post(base,.15,.72,.12,amber,metal)
      const pole=(a:number,y:number):V=>[base[0]-dz*a,base[1]+y,base[2]+dx*a]
      metal.quad(pole(0,5.5),pole(-side,5.5),pole(-side,5.7),pole(0,5.7),black)
@@ -771,7 +838,8 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     const v=at(0,edge,0)
     if(map.blocked(v[0]+ox,v[2]+oz)||map.road(v[0]+ox,v[2]+oz).edge<.6)continue
     const spot=(u:number,a:number,y:number):V=>[v[0]+u*dx-dz*a,v[1]+y,v[2]+u*dz+dx*a]
-    if(!clearPost(spot(-2,0,0))||!clearPost(spot(2,0,0)))continue
+    if(!clearPost(spot(-2,0,0))||!clearPost(spot(2,0,0))||!spacing.canPlace(v[0]+ox,v[2]+oz,2.1,'shelter'))continue
+    spacing.forceInsert(v[0]+ox,v[2]+oz,2.1,'shelter')
     for(const end of [-2,2])post(spot(end,0,0),-1,2.7,.062,black,metal)
     const blue=new T.Color(0x116c91)
     metal.quad(spot(-2.2,-.96,2.65),spot(2.2,-.96,2.65),spot(2.2,.96,2.79),spot(-2.2,.96,2.79),blue)
@@ -794,7 +862,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    const gap=Math.max(0,roadWidth(track,road.s.index,road.t/road.s.length)*.5+depth+1.1-road.d)
    const X=x-dz*side*gap,Z=z+dx*side*gap
    const base=map.surface(X,Z,-Infinity)
-   if(shelters.some(p=>Math.hypot(p[0]-X,p[2]-Z)<width*2))continue
+   if(shelters.some(p=>Math.hypot(p[0]-X,p[2]-Z)<width*2)||!spacing.canPlace(X,Z,width*.7,'shelter'))continue
    const at=(u:number,v:number,h:number)=>p(X+dx*u-dz*v,Z+dz*u+dx*v,base+h)
    let clear=true
    for(let a=-width;a<=width;a+=1.5)for(const b of [-depth,0,depth]){
@@ -803,6 +871,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    }
    if(!clear)continue
    shelters.push([X,base,Z])
+   spacing.forceInsert(X,Z,width*.7,'shelter')
    const top=charge?2.7:5.5
    const pad=(u:number,v:number)=>{
     const p=at(u,v,0)
@@ -890,6 +959,40 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    }
   }
   const concrete=walls
+  const seenHouseStyles=new Map<number,{cx:number,cz:number,paletteId:string,archetype:HouseArchetype}[]>()
+  const houseStyleBin=(x:number,z:number)=>Math.floor(x/28)*10000+Math.floor(z/28)
+  const addPolyShape=(batch:Batch,ringPts:T.Vector2[],y:number,col:T.Color,uvScale=3)=>{
+   const start=batch.pos.length/3
+   for(const v of ringPts)batch.point(p(v.x,v.y,y),(v.x-ox)/uvScale,(v.y-oz)/uvScale,col)
+   for(const ids of T.ShapeUtils.triangulateShape(ringPts.slice(),[]))batch.idx.push(start+ids[0],start+ids[1],start+ids[2])
+  }
+  const emitBox=(batch:Batch,cx:number,cz:number,lo:number,hi:number,hw:number,hd:number,ux:number,uz:number,col:T.Color,vBase=0)=>{
+   const vx=-uz,vz=ux
+   const pt=(s:number,t:number,y:number):V=>p(cx+ux*s+vx*t,cz+uz*s+vz*t,y)
+   const c00=pt(-hw,-hd,lo),c10=pt(hw,-hd,lo),c11=pt(hw,hd,lo),c01=pt(-hw,hd,lo)
+   const t00=pt(-hw,-hd,hi),t10=pt(hw,-hd,hi),t11=pt(hw,hd,hi),t01=pt(-hw,hd,hi)
+   const v0=(lo-vBase)/3,vh=(hi-lo)/3
+   batch.quad(c00,c10,t10,t00,col,hw*2/3,vh,0,v0)
+   batch.quad(c10,c11,t11,t10,col,hd*2/3,vh,0,v0)
+   batch.quad(c11,c01,t01,t11,col,hw*2/3,vh,0,v0)
+   batch.quad(c01,c00,t00,t01,col,hd*2/3,vh,0,v0)
+   batch.quad(t00,t10,t11,t01,col,hw*2/3,hd*2/3,0,0)
+  }
+  const emitCylinder=(batch:Batch,cx:number,cz:number,lo:number,hi:number,r:number,sides:number,col:T.Color)=>{
+   const pts=(y:number)=>Array.from({length:sides},(_,k)=>{
+    const a=k*Math.PI*2/sides
+    return p(cx+Math.cos(a)*r,cz+Math.sin(a)*r,y)
+   })
+   const bot=pts(lo),top=pts(hi)
+   for(let k=0;k<sides;k++){
+    const next=(k+1)%sides
+    batch.quad(bot[k],bot[next],top[next],top[k],col,r*2*Math.PI/sides/2,(hi-lo)/2)
+   }
+   const centre=p(cx,cz,hi),first=batch.pos.length/3
+   batch.point(centre,.5,.5,col)
+   for(let k=0;k<sides;k++)batch.point(top[k],.5+Math.cos(k*Math.PI*2/sides)*.5,.5+Math.sin(k*Math.PI*2/sides)*.5,col)
+   for(let k=0;k<sides;k++)batch.idx.push(first,first+1+k,first+1+(k+1)%sides)
+  }
   let count=0
   // Build the visible boundary and its collider from the very same spans.
   // The offline extract has cut gates at the surveyed nodes. Split again
@@ -987,22 +1090,84 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
    const pixel=!observed&&area>=280?profile?.pixel:undefined
    const roofPixel=pixel&&pixel.ndvi<.34&&pixel.g>.055?pixel:undefined
    const detail=house?map.architecture.get(f):undefined
-   const roofMaterial=detail?.[0]||(observed===4?'metal':observed===1?'tiles':observed?'concrete':'')
+   const observedRoofMat=detail?.[0]||(observed===4?'metal':observed===1?'tiles':observed?'concrete':'')
    const special=house?landmark(f):undefined
    const fort=special?.kind==='fort-school'
-   const sheet=fort||/metal|sheet|alumin|steel|iron/i.test(roofMaterial)
-   const tileRoof=roofMaterial?sheet||['tiles','tile','roof_tiles','ഓട്'].includes(roofMaterial):roofPixel?roofPixel.r>roofPixel.g*1.15:style()<(urban?.45:.86)
+   const stats=house?computeFootprintStats(f[2],f[8]):undefined
+   if(house&&stats){
+    const inscribedR=Math.max(1,Math.min(stats.width,stats.depth)*.42)
+    const anonymousHouse=!f[7]&&!special&&!church&&!publicBlock&&!parts&&!store&&paths.length===1&&(!tagged||tagged==='house'||tagged==='yes')
+    if(anonymousHouse){
+     const neighbors=houseSpacing.queryRadius(stats.cx,stats.cz,inscribedR+14,'building')
+     if(neighbors.some(nb=>{
+      const minCenterDist=(nb.radius+inscribedR)*.52
+      return (nb.x-stats.cx)**2+(nb.z-stats.cz)**2<minCenterDist*minCenterDist
+     }))continue
+    }
+    houseSpacing.forceInsert(stats.cx,stats.cz,inscribedR,'building')
+   }
+   const estFloors=house?clamp(Math.round(tall/3.35),1,20):1
+   const coastal=house?map.coastDistance(stats!.cx,stats!.cz)<8500:false
+   let avoidPaletteId:string|undefined,avoidArchetype:HouseArchetype|undefined
+   if(house&&!publicBlock&&!church&&!special&&!openShelter(f)&&stats){
+    const bx=Math.floor(stats.cx/28),bz=Math.floor(stats.cz/28)
+    let bestD=26*26
+    for(let u=bx-1;u<=bx+1;u++)for(let v=bz-1;v<=bz+1;v++){
+     const row=seenHouseStyles.get(u*10000+v)
+     if(!row)continue
+     for(const n of row){
+      const d=(n.cx-stats.cx)**2+(n.cz-stats.cz)**2
+      if(d<bestD){bestD=d;avoidPaletteId=n.paletteId;avoidArchetype=n.archetype}
+     }
+    }
+   }
+   const variant=house?selectHouseVariant({
+    ring:f[2],
+    holes:f[8],
+    area,
+    floors:estFloors,
+    height:tall,
+    elevation:h,
+    urban,
+    coastal,
+    shop,
+    tower,
+    useTag:tagged,
+    explicitRoofShape:f[4],
+    explicitRoofMaterial:observedRoofMat||undefined,
+    explicitWallMaterial:detail?.[1]||undefined,
+    explicitWallColour:!!f[5],
+    explicitRoofColour:!!f[6],
+    observedRoofClass:observed,
+    avoidPaletteId,
+    avoidArchetype,
+   }):undefined
+   if(f[0]==='b'&&variant&&stats&&!publicBlock&&!church&&!special&&!openShelter(f)){
+    const keyBin=houseStyleBin(stats.cx,stats.cz)
+    const row=seenHouseStyles.get(keyBin)
+    const rec={cx:stats.cx,cz:stats.cz,paletteId:variant.palette.id,archetype:variant.archetype}
+    if(row)row.push(rec);else seenHouseStyles.set(keyBin,[rec])
+   }
+   const roofMaterial=observedRoofMat||''
+   const variantForm=!f[4]&&!publicBlock&&!church&&!special&&!store&&!tower&&variant?variant.roof.form:undefined
+   const sheet=fort||/metal|sheet|alumin|steel|iron/i.test(roofMaterial)||(!roofMaterial&&!roofPixel&&!f[4]&&!publicBlock&&!church&&!special&&!store&&!tower&&variant?.roof.material==='metal_sheet')
+   const tileRoof=roofMaterial?sheet||['tiles','tile','roof_tiles','ഓട്'].includes(roofMaterial):roofPixel?roofPixel.r>roofPixel.g*1.15:(variant?variant.roof.material!=='concrete':style()<(urban?.45:.86))
    const canPitch=house&&paths.length===1&&!openShelter(f)&&tagged!=='parking'
-   const skillion=canPitch&&f[4]==='skillion'
+   const skillion=canPitch&&(f[4]==='skillion'||(variantForm==='skillion'&&points.length===4&&tall<11))
    const irregular=canPitch&&points.length>4&&points.length<=16&&
     (f[4]?f[4]==='hipped':!publicBlock&&!church&&!shop&&tall<8&&tileRoof&&!!(roofMaterial||roofPixel||!urban&&area<220))
     ?hipRoof(points):undefined
-   const pitched=fort||skillion||!!irregular||canPitch&&points.length===4&&(f[4]?['hipped','gabled','pyramidal'].includes(f[4]):church||academy&&tall<7||!publicBlock&&tall<8&&!shop&&tileRoof)
+   const dualTier=!f[4]&&canPitch&&points.length===4&&!publicBlock&&!church&&!special&&!store&&!shop&&!tower&&variantForm==='dual_tier'&&tall<9.5&&area>=65
+   const splitLevel=!f[4]&&canPitch&&points.length===4&&!publicBlock&&!church&&!special&&!store&&!shop&&!tower&&variantForm==='split_level'&&!f[6]&&tall<11&&area>=55
+   const pitched=fort||skillion||dualTier||!!irregular||canPitch&&points.length===4&&(f[4]?['hipped','gabled','pyramidal'].includes(f[4]):church||academy&&tall<7||!publicBlock&&!special&&!store&&!tower&&tall<11&&(variantForm==='gabled'||variantForm==='hipped'||(!variant&&tileRoof)))
+   const flatParapet=canPitch&&points.length>=4&&!publicBlock&&!church&&!special&&!f[6]&&(!f[4]||f[4]==='flat')&&!pitched&&!irregular&&!skillion&&!dualTier
+   const effectiveForm=f[4]?f[4]:dualTier?'dual_tier':variantForm==='gabled'?'gabled':variantForm==='hipped'?'hipped':tileRoof?'hipped':'flat'
    const observation=observed?new T.Color([0,0xc06041,0xdeddd5,0x999992,0x467ca3][observed]):undefined
    const roofPaint=(house?roofColour(f[6]):undefined)??observation??(roofPixel?new T.Color(roofPixel.r,roofPixel.g,roofPixel.b).multiplyScalar(1.75):undefined)
    if(house){
     const walls=church||publicBlock?plaster:concrete
-    const color=new T.Color([0xfff5df,0xfffbef,0xffcfb7,0xb9e5df,0xffe59e,0xf3eed5,0xc8dcfb,0xf8d8dc][Math.floor(style()*8)])
+    const customHouse=!church&&!publicBlock&&!special&&!openShelter(f)&&tagged!=='parking'&&!!variant
+    const color=new T.Color(customHouse?variant.wallHex:[0xfff5df,0xfffbef,0xffcfb7,0xb9e5df,0xffe59e,0xf3eed5,0xc8dcfb,0xf8d8dc][Math.floor(style()*8)])
     if(church||academy||mall||hospital)color.set(church?0xfffaeb:academy?0xffe7af:mall?0xeadcc1:0xfff6e4)
     if(detail?.[1]==='brick')color.set(0xc88768)
     if(detail?.[1]==='stone')color.set(0xa39783)
@@ -1012,17 +1177,23 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
     const wallPaint=mappedColour(f[5])
     if(wallPaint)color.copy(wallPaint)
     const upper=shop||tower?3:Math.floor(style()*2)
-    const timber=new T.Color(pitched?0x74352a:upper?0x246375:0x754344)
-    const ivory=new T.Color(0xffebc8)
+    const timber=new T.Color(customHouse?variant.shutterHex:pitched?0x74352a:upper?0x246375:0x754344)
+    const ivory=new T.Color(customHouse?variant.trimHex:0xffebc8)
+    const accentCol=new T.Color(customHouse?variant.accentHex:0x7a5f4d)
+    const plinthCol=new T.Color(customHouse?variant.plinthHex:0x80858a)
+    const railingCol=new T.Color(customHouse?variant.railingHex:0x373735)
+    const canopyCol=new T.Color(customHouse?variant.canopyHex:0x883425)
+    const roofColDefault=new T.Color(customHouse?variant.roofHex:(special?.kind==='vadakkekara'?0xffe2ce:style()<.5?0xfff5dd:0xc8b8a7))
     const detailed=publicBlock||church||points.length<=10&&tall<26
     const ground=h-.1
-    const across=detail?.[3]==='across'
+    const across=detail?.[3]==='across'||(customHouse&&!detail?.[3]&&!f[4]&&variant.roof.ridgeAcross)
     const longest=pitched&&(points[0].distanceTo(points[1])>points[1].distanceTo(points[2]))!==across?0:1
     const span=irregular?irregular.depth*2:pitched?points[longest+1].distanceTo(points[longest+2]):0
     const survey=detail?.[6]
     // OSM height is the roof peak. Levels alone describe the walls.
     // Roof levels estimate rise only where no roof height was measured.
-    const requested=detail?.[2]||(survey?.levels?survey.levels*3.2:clamp(span*(skillion?.13:.235),.6,3))
+    const pitchFactor=skillion?(customHouse?clamp(variant.roof.pitchRatio,.10,.22):.13):(customHouse?clamp(variant.roof.pitchRatio,.18,.46):.235)
+    const requested=detail?.[2]||(survey?.levels?survey.levels*3.2:clamp(span*pitchFactor,.6,3.8))
     const rise=fort?2.05:pitched?Math.min(clamp(requested,.1,15),survey?.measured?Math.max(0,tall-2.4):Infinity):0
     const deduction=survey?.measured?rise:pitched&&!church&&!f[1]&&profile?.height?Math.min(rise,Math.max(0,tall-(store?3:2.85))):0
     const top=h+tall-deduction
@@ -1083,7 +1254,8 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      if(width<.08)continue
      const wall=(t:number,y:number):V=>p(m.x+(n.x-m.x)*t,m.y+(n.y-m.y)*t,y)
      const floors=detailed?levels:Math.min(8,levels)
-     const bays=clamp(Math.round(width/(publicBlock?4.4:6.3)),1,publicBlock?36:detailed?12:6)
+     const targetBay=customHouse?variant.facade.bayTargetWidth:(publicBlock?4.4:6.3)
+     const bays=clamp(Math.round(width/targetBay),1,publicBlock?36:detailed?12:6)
      // The nearest point of a curved street can be at either corner,
      // far from the measured entrance or the middle of this facade.
      const setback=map.facadeDepth(m.x,m.y,n.x,n.y)
@@ -1092,7 +1264,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       return p(m.x+((n.x-m.x)*u-winding*(n.y-m.y)*out)/width,m.y+((n.y-m.y)*u+winding*(n.x-m.x)*out)/width,y)
      }
      const panel=(batch:Batch,l:number,r:number,y:number,Y:number,col:T.Color,out=.08)=>
-      batch.quad(spot(l,y,out),spot(r,y,out),spot(r,Y,out),spot(l,Y,out),col,(r-l)/3,(Y-y)/3)
+      batch.quad(spot(l,y,out),spot(r,y,out),spot(r,Y,out),spot(l,Y,out),col,(r-l)/3,(Y-y)/3,l/3,(y-ground)/3)
      if(openShelter(f)){
       // Roof footprints shade a through route. Only the columns collide.
       panel(plaster,0,width,top-.32,top,paint,0)
@@ -1102,7 +1274,7 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
        post(p(m.x,m.y,foot),-.52,top-foot,.16,paint,plaster)
       continue
      }
-     walls.quad(wall(0,low),wall(1,low),wall(1,ground),wall(0,ground),curb)
+     walls.quad(wall(0,low),wall(1,low),wall(1,ground),wall(0,ground),customHouse?plinthCol:curb)
      if(tagged==='parking'){
       panel(plaster,0,width,ground,top,grey,0)
       for(let k=0;k<levels;k++){
@@ -1333,6 +1505,39 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      const streetShop=shop&&roadside&&(!store||a!==store.face)&&width>=3.6
      const entryBay=Math.min(bays-1,Math.floor(entrance*bays))
      const centre=(entryBay+.5)*width/bays
+     if(customHouse&&detailed){
+      // Stepped laterite/granite plinth band grounded below the house walls.
+      const ph=Math.min(variant.plinthHeight,Math.max(.22,(top-ground)*.22))
+      const pd=Math.min(.10,setback)
+      panel(walls,0,width,ground,ground+ph,plinthCol,pd)
+      plaster.quad(spot(0,ground+ph,0),spot(width,ground+ph,0),spot(width,ground+ph,pd+.03),spot(0,ground+ph,pd+.03),ivory,width/3,.06)
+      panel(plaster,0,width,ground+ph-.07,ground+ph,ivory,pd+.03)
+      // Corner pilasters, rusticated coastal quoins, or contemporary vertical accent band.
+      if(variant.facade.hasCornerPilasters&&width>=3.2&&setback>=.12){
+       const ps=variant.facade.pilasterStyle
+       if(ps==='quoins'){
+        for(let qy=ground+ph;qy<top-.25;qy+=.62){
+         const qh=Math.min(.42,top-qy-.08)
+         const qw=(Math.round(qy*2)%2)?.46:.26
+         if(qh<.15)continue
+         panel(plaster,0,qw,qy,qy+qh,ivory,.09)
+         panel(plaster,width-qw,width,qy,qy+qh,ivory,.09)
+        }
+       }else if(ps==='accent_band'&&(a===front||roadside)){
+        const aw=Math.min(1.65,width*.22)
+        panel(plaster,0,aw,ground+ph,top,accentCol,.09)
+        for(let lu=.16;lu<aw-.12;lu+=.22)panel(walls,lu,lu+.06,ground+ph+.2,top-.2,timber,.14)
+       }else{
+        const pw=Math.min(.26,width*.06)
+        panel(plaster,0,pw,ground+ph,top,ivory,.10)
+        panel(plaster,width-pw,width,ground+ph,top,ivory,.10)
+       }
+      }
+      if(variant.facade.hasAccentPanel&&!shop&&a===front&&width>=6.0&&setback>=.18){
+       const ax0=clamp(centre-1.15,.35,width-2.65)
+       panel(plaster,ax0,ax0+.32,ground+ph,top,accentCol,.10)
+      }
+     }
      for(let j=0;j<floors;j++){
       const bottom=ground+(top-ground)*j/floors
       const end=ground+(top-ground)*(j+1)/floors
@@ -1343,19 +1548,22 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
       panel(plaster,0,width,bottom,end,color,0)
       // Cast concrete floor slabs, weather strips and painted parapets.
       // Each slab has a top face so its shadow follows the travelling sun.
-      if((roadside||a===front)&&width>2.5&&end-bottom>2.7){
+      if((roadside||a===front)&&width>2.5&&end-bottom>2.7&&(!customHouse||variant.facade.hasStringcourse)){
        const depth=Math.min(projecting,j===floors-1?.52:.36)
        const cap=end-.055
        plaster.quad(spot(0,cap,0),spot(width,cap,0),spot(width,cap,depth),spot(0,cap,depth),ivory,width*.38,.19)
        panel(plaster,0,width,cap-.15,cap,ivory,depth)
-       panel(plaster,0,width,cap-.245,cap-.15,timber,depth-.04)
+       panel(plaster,0,width,cap-.245,cap-.15,customHouse?accentCol:timber,depth-.04)
       }
       for(let k=0;k<bays;k++){
        // A return beside a recessed entrance or a bay window may be a
        // few centimetres wide. Do not squeeze an entire facade into it.
        if(width<1.65)continue
        const doorBay=a===front&&k===entryBay&&width>=2.4
-       const balcony=!shop&&j>0&&width/bays>=4.1&&(a===front||tagged==='apartments')&&(doorBay||k%3===1)
+       const isFrontOrRoad=a===front||roadside
+       if(customHouse&&!isFrontOrRoad&&!variant.facade.hasSideWindows)continue
+       const modernBalcony=customHouse&&(variant.archetype==='family_duplex'||variant.archetype==='tropical_modern'||variant.archetype==='courtyard_terrace'||variant.archetype==='shop_house'||urban)
+       const balcony=!shop&&j>0&&width/bays>=(modernBalcony?3.0:3.6)&&(a===front||roadside||tagged==='apartments')&&(doorBay||k%(modernBalcony?2:3)===1)&&(!customHouse||variant.facade.balconyStyle!=='none')
        // Shift the nearest bay to a surveyed entrance without changing
        // the outline or stretching every window along the wall.
        const shift=door&&a===front?clamp(entrance-centre/width,-.4/bays,.4/bays):0
@@ -1365,28 +1573,52 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
        const left=width*l,right=width*r,span=right-left,storey=end-bottom
        const isDoor=doorBay&&!j,display=shop&&!j,opens=isDoor||balcony||display
        if(span<1.4||storey<1.92)continue
-       const mid=(left+right)/2,half=Math.min(span*.42,display?3.1:isDoor?.74:tower?2.7:upper?1.31:1.02)
-       const L=mid-half,R=mid+half,Y=bottom+Math.min(2.46,storey*.78)
-       const sill=bottom+(opens?.07:Math.min(.92,storey*.28))
-       const frontBay=(a===front||roadside)&&j<6
-       const frame=display||tower?black:timber
+       const aspect=customHouse&&!display&&!isDoor?variant.facade.windowAspect:1
+       const wStyle=customHouse?variant.facade.windowStyle:'shuttered_wood'
+       const dStyle=customHouse?variant.facade.doorStyle:'double_teak'
+       const baseHalf=display?3.1:isDoor?.74:tower?2.7:wStyle==='ribbon_modern'?1.42:upper?1.31:1.02
+       const mid=(left+right)/2,half=Math.min(span*.42,baseHalf*aspect)
+       const L=mid-half,R=mid+half
+       const headRatio=customHouse?variant.facade.headRatio:.78
+       const sillRatio=customHouse?variant.facade.sillRatio:.28
+       const Y=bottom+Math.min(2.46,storey*headRatio)
+       const sill=bottom+(opens?.07:Math.min(.98,storey*sillRatio))
+       const frontBay=isFrontOrRoad&&j<6
+       const frame=display||tower||wStyle==='sliding_glass'||wStyle==='ribbon_modern'?railingCol:timber
        // Small street shops often share a single long block. Keep their
        // real bays and use separate painted lintels, awnings and grilles.
        if(streetShop&&!j&&span>2.65&&storey>2.77){
+        const awningStyle=customHouse?variant.facade.shopAwningStyle:'striped'
         const paints=[0x195b65,0x973b33,0x174362,0xd68631,0x396a53]
-        const paint=new T.Color(paints[Math.abs(Math.floor(m.x+2*m.y)+k*3)%paints.length])
+        const paint=customHouse?canopyCol:new T.Color(paints[Math.abs(Math.floor(m.x+2*m.y)+k*3)%paints.length])
         const head=Y-.09
         panel(plaster,left+.025,right-.025,head,Math.min(end-.26,head+.58),paint,.155)
-        panel(plaster,left+.025,right-.025,head-.18,head,ivory,projecting)
-        plaster.quad(spot(left,head,.13),spot(right,head,.13),spot(right,head-.085,projecting),spot(left,head-.085,projecting),paint,span/2,.3)
+        if(awningStyle==='tiled_hood'){
+         roofs.quad(spot(left,head+.12,.10),spot(right,head+.12,.10),spot(right,head-.22,projecting),spot(left,head-.22,projecting),roofPaint??roofColDefault,span/2.6,.45)
+         panel(walls,left,right,head-.30,head-.22,timber,projecting)
+        }else if(awningStyle==='striped'){
+         const bands=Math.max(3,Math.min(9,Math.floor(span/.45)|1))
+         for(let sb=0;sb<bands;sb++){
+          const sl=left+(right-left)*sb/bands,sr=left+(right-left)*(sb+1)/bands
+          const scol=sb%2?ivory:paint
+          plaster.quad(spot(sl,head,.13),spot(sr,head,.13),spot(sr,head-.11,projecting),spot(sl,head-.11,projecting),scol,(sr-sl)/2,.3)
+          panel(plaster,sl,sr,head-.20,head-.11,scol,projecting)
+         }
+        }else if(awningStyle==='cantilever_flat'){
+         plaster.quad(spot(left+.02,head,.08),spot(right-.02,head,.08),spot(right-.02,head,projecting),spot(left+.02,head,projecting),ivory,span/2,.3)
+         panel(plaster,left+.02,right-.02,head-.17,head,paint,projecting)
+        }else{
+         panel(plaster,left+.025,right-.025,head-.18,head,ivory,projecting)
+         plaster.quad(spot(left,head,.13),spot(right,head,.13),spot(right,head-.085,projecting),spot(left,head-.085,projecting),paint,span/2,.3)
+        }
         const u=left+.11
         panel(plaster,left,u+.12,bottom,head,ivory,.2)
         panel(plaster,u-.052,u+.052,bottom,head,paint,.216)
         if((k+a)%4===2){
-         panel(plaster,L,R,bottom+.04,head-.04,paint,.095)
+         panel(metal,L,R,bottom+.04,head-.04,paint,.095)
          for(let q=1;q<=9;q++){
           const low=bottom+(head-bottom)*q/10
-          panel(plaster,L,R,low,low+.032,black,.11)
+          panel(metal,L,R,low,low+.032,black,.11)
          }
          continue
         }
@@ -1395,36 +1627,69 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
         // Moulded surround, shaded reveal and offset sill. The glass
         // and timber are separate physical surfaces with their own maps.
         panel(plaster,L-.10,R+.10,sill-.054,Y+.09,frame,.078)
-        panel(isDoor?walls:glass,L,R,sill,Y,isDoor?timber:grey,.09)
+        panel(isDoor?(dStyle==='glass_entry'?glass:walls):glass,L,R,sill,Y,isDoor?(dStyle==='glass_entry'?grey:timber):grey,.09)
         for(const edge of [L,R]){
          const off=edge===L?-.093:.093
          plaster.quad(spot(edge,sill,.09),spot(edge+off,sill,.165),spot(edge+off,Y,.165),spot(edge,Y,.09),ivory,.07,(Y-sill)/2)
         }
         plaster.quad(spot(L-.14,sill,.06),spot(R+.14,sill,.06),spot(R+.14,sill,.21),spot(L-.14,sill,.21),ivory,half,.08)
         panel(plaster,L-.14,R+.14,sill-.075,sill,ivory,.21)
-        if(isDoor){
-         for(const side of [-1,1]){
-          const u=mid+side*half*.49
-          panel(walls,u-half*.4,u+half*.4,sill+.18,Y-.15,black,.105)
-          panel(plaster,u-half*.35,u+half*.35,sill+.23,Y-.22,timber,.124)
-          panel(metal,mid+side*.09-.021,mid+side*.09+.021,sill+.84,sill+1.09,ivory,.157)
+        if(!isDoor&&!display&&!tower&&wStyle==='arched'&&half>=.45&&end-Y>.25){
+         const ar=Math.min(half,.48)
+         for(let sIdx=0;sIdx<6;sIdx++){
+          const a0=sIdx*Math.PI/6,a1=(sIdx+1)*Math.PI/6
+          const p0=spot(mid+Math.cos(a0)*ar,Y+Math.sin(a0)*ar*.65,.091)
+          const p1=spot(mid+Math.cos(a1)*ar,Y+Math.sin(a1)*ar*.65,.091)
+          glass.quad(spot(mid,Y,.091),p0,p1,spot(mid,Y,.091),grey)
+          plaster.quad(p0,p1,spot(mid+Math.cos(a1)*(ar+.11),Y+Math.sin(a1)*(ar+.11)*.65,.12),spot(mid+Math.cos(a0)*(ar+.11),Y+Math.sin(a0)*(ar+.11)*.65,.12),ivory)
          }
-         panel(glass,L+.08,R-.08,Y-.43,Y-.09,grey,.135)
+        }
+        if(isDoor){
+         if(dStyle==='modern_flush'){
+          panel(walls,L+.06,R-.06,sill+.04,Y-.08,timber,.105)
+          panel(metal,R-.22,R-.17,sill+.72,sill+1.52,ivory,.14)
+          panel(glass,L+.06,L+.26,sill+.12,Y-.12,grey,.11)
+         }else if(dStyle==='glass_entry'){
+          panel(metal,mid-.03,mid+.03,sill+.04,Y-.04,railingCol,.12)
+          for(const side of [-1,1])panel(metal,mid+side*.11-.02,mid+side*.11+.02,sill+.85,sill+1.35,ivory,.145)
+         }else{
+          for(const side of [-1,1]){
+           const u=mid+side*half*.49
+           panel(walls,u-half*.4,u+half*.4,sill+.18,Y-.15,black,.105)
+           panel(plaster,u-half*.35,u+half*.35,sill+.23,Y-.22,timber,.124)
+           panel(metal,mid+side*.09-.021,mid+side*.09+.021,sill+.84,sill+1.09,ivory,.157)
+          }
+          if(dStyle==='arched_panel'&&end-Y>.24){
+           for(let sIdx=0;sIdx<6;sIdx++){
+            const a0=sIdx*Math.PI/6,a1=(sIdx+1)*Math.PI/6
+            plaster.quad(spot(mid+Math.cos(a0)*half,Y+Math.sin(a0)*half*.45,.12),spot(mid+Math.cos(a1)*half,Y+Math.sin(a1)*half*.45,.12),
+             spot(mid+Math.cos(a1)*(half+.12),Y+Math.sin(a1)*(half+.12)*.45,.13),spot(mid+Math.cos(a0)*(half+.12),Y+Math.sin(a0)*(half+.12)*.45,.13),ivory)
+           }
+          }
+          panel(glass,L+.08,R-.08,Y-.43,Y-.09,grey,.135)
+         }
         }else{
-         const panes=display||tower?Math.ceil(half*1.7):upper?3:2
-         for(let f=1;f<panes;f++){
-          const u=L+f*2*half/panes
-          panel(plaster,u-.03,u+.03,sill,Y,frame,.125)
+         const panes=display||tower?Math.ceil(half*1.7):wStyle==='ribbon_modern'?Math.max(3,Math.ceil(half*1.8)):upper?3:2
+         for(let fIdx=1;fIdx<panes;fIdx++){
+          const u=L+fIdx*2*half/panes
+          panel(wStyle==='sliding_glass'||wStyle==='ribbon_modern'?metal:plaster,u-.03,u+.03,sill,Y,frame,.125)
          }
          panel(plaster,L,R,Y-.34,Y-.29,frame,.135)
-         if(!display&&!tower&&upper===0&&span>3.55){
+         if(!display&&!tower&&(wStyle==='shuttered_wood'||wStyle==='louvered')&&span>3.45){
+          const slatCol=new T.Color(0x5b4a3f)
           for(const side of [-1,1]){
-           const u=mid+side*(half+.27)
-           panel(plaster,u-.153,u+.153,sill,Y,timber,.12)
-           for(let n=1;n<6;n++){
-            const y=sill+n*(Y-sill)/6
-            panel(plaster,u-.15,u+.15,y,y+.037,black,.14)
+           const u=mid+side*(half+.25)
+           panel(walls,u-.145,u+.145,sill,Y,timber,.12)
+           for(let nIdx=1;nIdx<6;nIdx++){
+            const y=sill+nIdx*(Y-sill)/6
+            panel(walls,u-.142,u+.142,y,y+.037,slatCol,.145)
            }
+          }
+         }
+         if(!display&&!tower&&wStyle==='louvered'&&span>2.3){
+          for(let nIdx=1;nIdx<4;nIdx++){
+           const y=Y-(Y-sill)*nIdx*.14
+           panel(walls,L+.03,R-.03,y,y+.032,timber,.132)
           }
          }
         }
@@ -1433,85 +1698,206 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
         panel(glass,L,R,sill,Y,grey,.065)
         panel(plaster,mid-.037,mid+.037,sill,Y,frame,.095)
        }
-       if((a===front||roadside)&&balcony&&j<6){
-        const L=width*l+.08,R=width*r-.08,Y=bottom+.06
-        plaster.quad(spot(L,Y,0),spot(R,Y,0),spot(R,Y,.57),spot(L,Y,.57),ivory,(R-L)/3,.25)
-        panel(plaster,L,R,Y-.21,Y,color,.57)
-        panel(metal,L,R,Y+.85,Y+.92,timber,.56)
-        for(const u of [L,(L+R)*.5,R])panel(metal,u-.035,u+.035,Y,Y+.86,timber,.55)
+       if(isFrontOrRoad&&balcony&&j<6){
+        const bStyle=customHouse?variant.facade.balconyStyle:'wrought_iron'
+        const bDepth=Math.min(customHouse?variant.facade.balconyDepth:.57,setback)
+        if(bDepth>=.32){
+         const L0=width*l+.08,R0=width*r-.08,Y0=bottom+.06
+         plaster.quad(spot(L0,Y0,0),spot(R0,Y0,0),spot(R0,Y0,bDepth),spot(L0,Y0,bDepth),ivory,(R0-L0)/3,.25)
+         panel(plaster,L0,R0,Y0-.21,Y0,color,bDepth)
+         if(bStyle==='glass'){
+          panel(metal,L0,R0,Y0+.86,Y0+.92,railingCol,bDepth-.01)
+          panel(metal,L0+.05,R0-.05,Y0+.06,Y0+.86,new T.Color(0x3a5160),bDepth-.03)
+          for(const u of [L0,(L0+R0)*.5,R0])panel(metal,u-.03,u+.03,Y0,Y0+.88,railingCol,bDepth-.01)
+         }else if(bStyle==='concrete_slotted'){
+          // Build genuine 3D slotted piers with a recessed backing plane (zero coplanar z-fighting).
+          const slotShade=new T.Color(0x4b5358)
+          const slots=Math.max(2,Math.min(6,Math.floor((R0-L0)/.58)))
+          const bayW=(R0-L0)/slots
+          panel(plaster,L0,R0,Y0,Y0+.22,ivory,bDepth)
+          panel(plaster,L0,R0,Y0+.64,Y0+.82,ivory,bDepth)
+          panel(plaster,L0-.02,R0+.02,Y0+.82,Y0+.92,accentCol,bDepth+.02)
+          panel(walls,L0,R0,Y0+.22,Y0+.64,slotShade,Math.max(.08,bDepth-.07))
+          for(let si=0;si<=slots;si++){
+           const px0=si===0?L0:L0+si*bayW-bayW*.24
+           const px1=si===slots?R0:L0+si*bayW+bayW*.24
+           panel(plaster,px0,px1,Y0+.22,Y0+.64,ivory,bDepth)
+          }
+         }else if(bStyle==='wood_rail'){
+          panel(walls,L0,R0,Y0+.84,Y0+.92,timber,bDepth-.01)
+          panel(walls,L0,R0,Y0+.08,Y0+.14,timber,bDepth-.01)
+          const pickets=Math.max(3,Math.min(8,Math.floor((R0-L0)/.42)))
+          for(let pi=0;pi<=pickets;pi++){
+           const pu=L0+(R0-L0)*pi/pickets
+           panel(walls,pu-.03,pu+.03,Y0,Y0+.86,timber,bDepth-.02)
+          }
+         }else{
+          panel(metal,L0,R0,Y0+.85,Y0+.92,railingCol,bDepth-.01)
+          const pickets=Math.max(3,Math.min(9,Math.floor((R0-L0)/.38)))
+          for(let pi=0;pi<=pickets;pi++){
+           const pu=L0+(R0-L0)*pi/pickets
+           panel(metal,pu-.025,pu+.025,Y0,Y0+.86,railingCol,bDepth-.02)
+          }
+         }
+        }
        }
-       if((a===front||roadside)&&!shop&&!tower&&!isDoor&&!balcony&&width*(r-l)>2.7&&j<3){
-        // Rain hood over the window.
-        const L=width*(l+.17*(r-l)),R=width*(l+.83*(r-l))
-        const Y=bottom+(end-bottom)*.79
-        plaster.quad(spot(L,Y,0),spot(R,Y,0),spot(R,Y-.072,.36),spot(L,Y-.072,.36),ivory,(R-L)/3,.13)
-        panel(plaster,L,R,Y-.148,Y-.072,timber,.36)
-        panel(plaster,L,R,bottom+.41,bottom+.5,ivory,.11)
+       if(isFrontOrRoad&&!shop&&!tower&&!isDoor&&!balcony&&width*(r-l)>2.7&&j<3&&(!customHouse||variant.facade.chajjaStyle!=='none')){
+        // Rain hood over the window matching the house's chajja style.
+        const cStyle=customHouse?variant.facade.chajjaStyle:'sloped_slab'
+        const cDepth=Math.min(customHouse?variant.facade.chajjaDepth:.36,setback)
+        const L0=width*(l+.17*(r-l)),R0=width*(l+.83*(r-l))
+        const Y0=bottom+(end-bottom)*.79
+        if(cDepth>=.20){
+         if(cStyle==='bracketed_tile'&&!irregular&&!f[6]){
+          roofs.quad(spot(L0,Y0,0),spot(R0,Y0,0),spot(R0,Y0-.16,cDepth),spot(L0,Y0-.16,cDepth),roofPaint??roofColDefault,(R0-L0)/2.6,.25)
+          panel(walls,L0,R0,Y0-.23,Y0-.16,timber,cDepth)
+          for(const bu of [L0+.10,R0-.10])panel(walls,bu-.04,bu+.04,Y0-.32,Y0-.14,timber,cDepth*.7)
+         }else if(cStyle==='flat_modern'){
+          plaster.quad(spot(L0,Y0,0),spot(R0,Y0,0),spot(R0,Y0,cDepth),spot(L0,Y0,cDepth),accentCol,(R0-L0)/3,.15)
+          panel(plaster,L0,R0,Y0-.11,Y0,ivory,cDepth)
+         }else if(cStyle==='deep_box'){
+          plaster.quad(spot(L0,Y0,0),spot(R0,Y0,0),spot(R0,Y0,cDepth),spot(L0,Y0,cDepth),ivory,(R0-L0)/3,.15)
+          panel(plaster,L0,R0,Y0-.11,Y0,accentCol,cDepth)
+          for(const fu of [L0,R0])plaster.quad(spot(fu,sill,0),spot(fu,sill,cDepth*.65),spot(fu,Y0,cDepth*.65),spot(fu,Y0,0),accentCol,.15,(Y0-sill)/3)
+         }else{
+          plaster.quad(spot(L0,Y0,0),spot(R0,Y0,0),spot(R0,Y0-.072,cDepth),spot(L0,Y0-.072,cDepth),ivory,(R0-L0)/3,.13)
+          panel(plaster,L0,R0,Y0-.148,Y0-.072,timber,cDepth)
+         }
+        }
+        panel(plaster,L0,R0,bottom+.41,bottom+.5,ivory,.11)
        }
       }
      }
-     if(detailed&&a===front&&!shop&&!tower&&width>3.6&&tall<11){
+     if(detailed&&a===front&&!shop&&!tower&&width>3.6&&tall<11&&(!customHouse||variant.facade.hasPorchSitout)){
       // A shaded sit-out, sized from the frontage and clipped to the yard.
       const half=Math.min(width*.29,2.15),center=clamp(door?entrance*width:centre,half+.1,width-half-.1)
       const l=center-half,r=center+half,y=ground+Math.min(2.7,top-ground-.39)
+      const pDepth=Math.min(customHouse?variant.facade.porchDepth:1.25,setback)
       const clear=(u:number)=>{
-       const v=spot(u,h,1.25),x=v[0]+ox,z=v[2]+oz
+       const v=spot(u,h,pDepth),x=v[0]+ox,z=v[2]+oz
        return map.road(x,z).edge>.4&&!map.water(x,z)&&!map.blocked(x,z)&&Math.abs(map.surface(x,z,-Infinity)-h)<.9
       }
-      if(setback>=1.25&&clear(l)&&clear(r)&&clear(center)){
-       const gable=pitched&&!sheet&&!irregular&&half>1.36
-       walls.quad(spot(l,ground+.08),spot(r,ground+.08),spot(r,ground+.08,1.25),spot(l,ground+.08,1.25),curb,half,.65)
+      if(pDepth>=.95&&clear(l)&&clear(r)&&clear(center)){
+       const gable=pitched&&!sheet&&!irregular&&half>1.36&&(!customHouse||variant.roof.form!=='flat_parapet'&&variant.roof.form!=='split_level')
+       const colStyle=customHouse?variant.facade.columnStyle:'square'
+       walls.quad(spot(l,ground+.08),spot(r,ground+.08),spot(r,ground+.08,pDepth),spot(l,ground+.08,pDepth),plinthCol,half,.65)
        if(gable){
         // Mukhappu. Sloped clay courses above a timber gable with a
         // recessed triangular attic vent and two bargeboards.
         const peak=y+half*.48
-        plaster.quad(spot(l,y,1.17),spot(r,y,1.17),spot(center,peak,1.17),spot(center,peak,1.17),timber,half,.44)
+        plaster.quad(spot(l,y,pDepth-.08),spot(r,y,pDepth-.08),spot(center,peak,pDepth-.08),spot(center,peak,pDepth-.08),timber,half,.44)
         for(const u of [l,r]){
-         roofs.quad(spot(u,y,0),spot(u,y,1.25),spot(center,peak,1.25),spot(center,peak,0),roofPaint??white,.53,half*.45)
-         plaster.quad(spot(u,y-.06,1.25),spot(center,peak-.06,1.25),spot(center,peak+.06,1.25),spot(u,y+.06,1.25),ivory,half,.05)
+         roofs.quad(spot(u,y,0),spot(u,y,pDepth),spot(center,peak,pDepth),spot(center,peak,0),roofPaint??roofColDefault,.53,half*.45)
+         plaster.quad(spot(u,y-.06,pDepth),spot(center,peak-.06,pDepth),spot(center,peak+.06,pDepth),spot(u,y+.06,pDepth),ivory,half,.05)
         }
         for(let j=0;j<3;j++){
          const v=y+.11+j*half*.1,w=half*(.56-j*.16)
-         panel(plaster,center-w,center+w,v,v+.07,black,1.19)
+         panel(plaster,center-w,center+w,v,v+.07,black,pDepth-.06)
         }
        }else{
-        plaster.quad(spot(l,y+.18),spot(r,y+.18),spot(r,y,1.25),spot(l,y,1.25),color,half,.65)
+        plaster.quad(spot(l,y+.18),spot(r,y+.18),spot(r,y,pDepth),spot(l,y,pDepth),customHouse?accentCol:color,half,.65)
+        if(customHouse&&(variant.archetype==='tropical_modern'||variant.archetype==='courtyard_terrace')){
+         // Slatted timber pergola shade strips along the porch edge.
+         for(let sIdx=0;sIdx<4;sIdx++){
+          const su=l+.22+(r-l-.44)*sIdx/3
+          walls.quad(spot(su-.04,y-.03,.05),spot(su+.04,y-.03,.05),spot(su+.04,y-.03,pDepth-.05),spot(su-.04,y-.03,pDepth-.05),timber,.05,.4)
+         }
+        }
        }
-       panel(plaster,l,r,y-.17,y,timber,1.25)
-       panel(walls,l,r,ground-1,ground+.08,curb,1.25)
+       panel(plaster,l,r,y-.17,y,gable?timber:ivory,pDepth)
+       panel(walls,l,r,ground-1,ground+.08,plinthCol,pDepth)
+       // Porch entrance steps when setback allows.
+       const stepCount=customHouse?variant.facade.porchSteps:2
+       if(setback>=pDepth+.62&&stepCount>=1){
+        for(let st=0;st<Math.min(3,stepCount);st++){
+         const sd=pDepth+.24*(st+1),sy=ground+.08-.12*(st+1)
+         const sw=Math.min(half*.75,1.05)+st*.08
+         walls.quad(spot(center-sw,sy,sd-.24),spot(center+sw,sy,sd-.24),spot(center+sw,sy,sd),spot(center-sw,sy,sd),curb,sw,.15)
+         panel(walls,center-sw,center+sw,sy-.28,sy,plinthCol,sd)
+        }
+       }
        for(const u of [l+.12,r-.12]){
-        const base=spot(u,ground,1.09)
-        post(base,0,y-ground,.09,gable?timber:color,plaster)
-        panel(plaster,u-.15,u+.15,y-.33,y-.16,ivory,1.21)
-        panel(plaster,u-.15,u+.15,ground+.08,ground+.42,timber,1.21)
+        const base=spot(u,ground,pDepth-.16)
+        const wx=base[0]+ox,wz=base[2]+oz
+        if(colStyle==='round'){
+         emitCylinder(plaster,wx,wz,ground,y,.10,6,ivory)
+        }else if(colStyle==='tapered'){
+         post(base,0,(y-ground)*.45,.115,plinthCol,walls,false)
+         post(base,(y-ground)*.45,y-ground,.078,ivory,plaster,false)
+        }else if(colStyle==='paired'){
+         for(const off of [-.095,.095]){
+          const bp=spot(u+off,ground,pDepth-.16)
+          post(bp,0,y-ground,.055,ivory,plaster,false)
+         }
+        }else{
+         post(base,0,y-ground,.09,gable?timber:color,plaster)
+        }
+        panel(plaster,u-.15,u+.15,y-.33,y-.16,ivory,pDepth-.04)
+        panel(walls,u-.15,u+.15,ground+.08,ground+.42,plinthCol,pDepth-.04)
         if(half<1.55)continue
         // Charupadi seats flank the opening, with slanted backrests.
         const L=u<center?u+.09:center+.72,R=u<center?center-.72:u-.09
-        plaster.quad(spot(L,ground+.49,.75),spot(R,ground+.49,.75),spot(R,ground+.49,1.11),spot(L,ground+.49,1.11),timber,.5,.16)
-        panel(plaster,L,R,ground+.08,ground+.49,color,1.11)
-        panel(plaster,L,R,ground+.86,ground+.95,timber,1.23)
+        plaster.quad(spot(L,ground+.49,.75),spot(R,ground+.49,.75),spot(R,ground+.49,pDepth-.14),spot(L,ground+.49,pDepth-.14),timber,.5,.16)
+        panel(plaster,L,R,ground+.08,ground+.49,color,pDepth-.14)
+        panel(plaster,L,R,ground+.86,ground+.95,timber,pDepth-.02)
         for(let j=0;j<3;j++){
          const v=L+(R-L)*(.5+j)/3
-         plaster.quad(spot(v-.039,ground+.49,1.11),spot(v+.039,ground+.49,1.11),spot(v+.039,ground+.89,1.23),spot(v-.039,ground+.89,1.23),timber,.05,.16)
+         plaster.quad(spot(v-.039,ground+.49,pDepth-.14),spot(v+.039,ground+.49,pDepth-.14),spot(v+.039,ground+.89,pDepth-.02),spot(v-.039,ground+.89,pDepth-.02),timber,.05,.16)
         }
+       }
+      }
+     }
+     // Guarded low front compound wall with gate piers on detached houses
+     // set well back from the road (never blocks roads, water, neighbors or OSM walls).
+     if(customHouse&&detailed&&a===front&&variant.site.compoundWallHint&&!shop&&!tower&&!special&&paths.length===1&&setback>=3.2&&width>=6.0){
+      const nearRoad=map.frontage((m.x+n.x)*.5,(m.y+n.y)*.5,36)
+      const reqSetback=nearRoad?buildingSetback(nearRoad.s.road[1],nearRoad.s.road[2],false):variant.site.minSetbackM
+      const wallDist=Math.min(2.0,setback-1.35)
+      const gateHalf=1.6,cwH=variant.site.compoundWallHeight
+      const midW=width*.5
+      const cwClear=(u:number)=>{
+       const pt=spot(u,h,wallDist),wx=pt[0]+ox,wz=pt[2]+oz
+       if(map.road(wx,wz,-Infinity).edge<Math.max(1.4,reqSetback*.42)||map.water(wx,wz)||map.blocked(wx,wz))return false
+       return spacing.queryRadius(wx,wz,2.5).every(o=>o.kind==='building'||(o.x-wx)**2+(o.z-wz)**2>=(o.radius+.65)**2)
+      }
+      const mappedWalls=map.boundaries[i+'_'+j]??[]
+      const midPt=spot(midW,h,wallDist),mwx=midPt[0]+ox,mwz=midPt[2]+oz
+      const nearMapped=mappedWalls.some(([,,wp])=>{
+       for(let wi=0;wi<wp.length;wi+=2)if((wp[wi]-mwx)**2+(wp[wi+1]-mwz)**2<36)return true
+       return false
+      })
+      if(!nearMapped&&wallDist>=1.6&&cwClear(.2)&&cwClear(midW-gateHalf)&&cwClear(midW+gateHalf)&&cwClear(width-.2)){
+       const cwBatch=variant.site.compoundWallStyle==='plaster_cap'?plaster:walls
+       const cwCol=variant.site.compoundWallStyle==='brick'?new T.Color(0x9e593e):variant.site.compoundWallStyle==='laterite'?plinthCol:color
+       for(const [u0,u1] of [[.1,midW-gateHalf],[midW+gateHalf,width-.1]] as const){
+        if(u1-u0<.55)continue
+        panel(cwBatch,u0,u1,ground-.35,ground+cwH,cwCol,wallDist)
+        panel(cwBatch,u0,u1,ground-.35,ground+cwH,cwCol,wallDist-.14)
+        plaster.quad(spot(u0,ground+cwH,wallDist-.18),spot(u1,ground+cwH,wallDist-.18),spot(u1,ground+cwH,wallDist+.04),spot(u0,ground+cwH,wallDist+.04),ivory,(u1-u0)/3,.12)
+       }
+       for(const pu of [midW-gateHalf,midW+gateHalf]){
+        const pr=spot(pu,ground,wallDist-.07)
+        emitBox(cwBatch,pr[0]+ox,pr[2]+oz,ground-.4,ground+cwH+.25,.24,.24,(n.x-m.x)/width,(n.y-m.y)/width,cwCol,ground)
+        emitBox(plaster,pr[0]+ox,pr[2]+oz,ground+cwH+.25,ground+cwH+.36,.29,.29,(n.x-m.x)/width,(n.y-m.y)/width,ivory,ground)
        }
       }
      }
      if(detailed&&!store&&width>2.5){
       const eave=shop?ground+3.05:top-.23
       const side=T.ShapeUtils.isClockWise(points)?1:-1
+      const overhang=Math.min(shop?1.5:pitched&&customHouse?variant.roof.overhang:.48,setback)
       const away=(t:number,y:number):V=>{
-       const v=wall(t,y),overhang=Math.min(shop?1.5:.48,setback)
+       const v=wall(t,y)
        v[0]-=side*(n.y-m.y)/width*overhang;v[2]+=side*(n.x-m.x)/width*overhang
        return v
       }
-      const lip=shop?new T.Color(style()<.5?0x883425:0x1f635e):color
+      const lip=shop?canopyCol:customHouse&&pitched?timber:color
       walls.quad(wall(0,eave+.15),wall(1,eave+.15),away(1,eave),away(0,eave),lip)
       walls.quad(away(0,eave),away(1,eave),away(1,eave-.14),away(0,eave-.14),lip)
      }
     }
     if(pitched){
-     const roof=fort?new T.Color(0x968471):roofPaint??new T.Color(special?.kind==='vadakkekara'?0xffe2ce:style()<.5?0xfff5dd:0xc8b8a7)
+     const roof=fort?new T.Color(0x968471):roofPaint??roofColDefault
      const roofBatch=sheet?metal:roofs
      if(skillion){
       // roof:direction is the compass bearing of the downslope, clockwise
@@ -1548,25 +1934,159 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      const ridge=top+rise
      const cap=(v:T.Vector2):V=>p(v.x,v.y,top)
      const peak=(v:T.Vector2):V=>p(v.x,v.y,ridge)
-     const taper=f[4]==='gabled'?0:f[4]==='pyramidal'?1:Math.min(1,span/Math.max(.1,a.distanceTo(b)))
-     const l=peak(a.clone().lerp(d,.5).lerp(center,taper)),r=taper===1?l:peak(b.clone().lerp(c,.5).lerp(center,taper))
      // Roof courses run parallel to the eave. Project each ridge end
      // separately so the tile pitch stays constant on trapezoids and hips.
-     const face=(a:V,b:V,c:V,d:V)=>{
-      const dx=b[0]-a[0],dz=b[2]-a[2],width=Math.hypot(dx,dz)||1
+     const face=(pa:V,pb:V,pc:V,pd:V)=>{
+      const dx=pb[0]-pa[0],dz=pb[2]-pa[2],width=Math.hypot(dx,dz)||1
       const first=roofBatch.pos.length/3
-      for(const v of [a,b,c,d]){
-       const t=v[0]-a[0],s=v[2]-a[2]
+      for(const v of [pa,pb,pc,pd]){
+       const t=v[0]-pa[0],s=v[2]-pa[2]
        roofBatch.point(v,(t*dx+s*dz)/width/2.6,Math.hypot((s*dx-t*dz)/width,v[1]-top)/2.6,roof)
       }
       roofBatch.idx.push(first,first+1,first+2)
-      if(c!==d)roofBatch.idx.push(first,first+2,first+3)
+      if(pc!==pd)roofBatch.idx.push(first,first+2,first+3)
      }
+     if(dualTier){
+      // Nalukettu / heritage stepped roof: lower skirt flares out around
+      // a recessed clerestory band, crowned by a pitched upper tier.
+      const midY=top+rise*.42,clerestoryTop=midY+.56
+      const shrink=(v:T.Vector2,t:number)=>v.clone().lerp(center,t)
+      const inPts=[a,b,c,d].map(v=>shrink(v,.32))
+      const upPts=[a,b,c,d].map(v=>shrink(v,.29))
+      const skirt=(i0:number,i1:number)=>{
+       const q0=cap([a,b,c,d][i0]),q1=cap([a,b,c,d][i1])
+       const u0=p(inPts[i0].x,inPts[i0].y,midY),u1=p(inPts[i1].x,inPts[i1].y,midY)
+       face(q0,q1,u1,u0)
+       plaster.quad(u0,u1,p(inPts[i1].x,inPts[i1].y,clerestoryTop),p(inPts[i0].x,inPts[i0].y,clerestoryTop),ivory,2,.25)
+       walls.quad(p(inPts[i0].x,inPts[i0].y,midY+.15),p(inPts[i1].x,inPts[i1].y,midY+.15),
+        p(inPts[i1].x,inPts[i1].y,clerestoryTop-.12),p(inPts[i0].x,inPts[i0].y,clerestoryTop-.12),timber,2,.12)
+      }
+      for(let s=0;s<4;s++)skirt(s,(s+1)%4)
+      const [ua,ub,uc,ud]=upPts
+      const upPeak=clerestoryTop+rise*.68
+      const utaper=Math.min(1,ua.distanceTo(ud)/Math.max(.1,ua.distanceTo(ub)))*.7
+      const ulPt=ua.clone().lerp(ud,.5).lerp(center,utaper)
+      const urPt=ub.clone().lerp(uc,.5).lerp(center,utaper)
+      const ul=p(ulPt.x,ulPt.y,upPeak)
+      const ur=p(urPt.x,urPt.y,upPeak)
+      const ucap=(v:T.Vector2):V=>p(v.x,v.y,clerestoryTop)
+      face(ucap(ua),ucap(ub),ur,ul);face(ucap(uc),ucap(ud),ul,ur)
+      face(ucap(ub),ucap(uc),ur,ur);face(ucap(ud),ucap(ua),ul,ul)
+      continue
+     }
+     const isGabled=effectiveForm==='gabled'
+     const isPyramid=effectiveForm==='pyramidal'
+     const taper=isGabled?0:isPyramid?1:Math.min(1,span/Math.max(.1,a.distanceTo(b)))
+     const l=peak(a.clone().lerp(d,.5).lerp(center,taper)),r=taper===1?l:peak(b.clone().lerp(c,.5).lerp(center,taper))
      face(cap(a),cap(b),r,l);face(cap(c),cap(d),l,r)
-     if(f[4]==='gabled'){
+     if(isGabled){
       walls.quad(cap(b),cap(c),r,r,color)
       walls.quad(cap(d),cap(a),l,l,color)
+      // Bargeboard fascia & triangular attic louver vents on gable ends.
+      if(customHouse&&detailed&&!f[6]){
+       if(variant.roof.hasBargeboard){
+        const bc=b.clone().lerp(c,.5),da=d.clone().lerp(a,.5)
+        for(const [e0,e1,pk] of [[b,c,bc],[d,a,da]] as const){
+         const dirX=pk.x-e0.x,dirZ=pk.y-e0.y,el=Math.hypot(dirX,dirZ)||1
+         const ux=dirX/el,uz=dirZ/el
+         const outX=(e0===b?(b.x-a.x):(a.x-b.x)),outZ=(e0===b?(b.y-a.y):(a.y-b.y)),ol=Math.hypot(outX,outZ)||1
+         const nx=outX/ol*.09,nz=outZ/ol*.09
+         for(const s of [e0,e1])
+          plaster.quad(p(s.x+nx,s.y+nz,top-.08),p(pk.x+nx,pk.y+nz,ridge-.08),p(pk.x+nx,pk.y+nz,ridge+.08),p(s.x+nx,s.y+nz,top+.08),ivory,el/3,.06)
+         if(variant.roof.hasAtticVent&&rise>=.9){
+          for(let lv=0;lv<3;lv++){
+           const vy=top+.24+lv*.20,vw=Math.max(.18,(.7-lv*.18))
+           walls.quad(p(pk.x+nx*1.2-ux*vw,pk.y+nz*1.2-uz*vw,vy),p(pk.x+nx*1.2+ux*vw,pk.y+nz*1.2+uz*vw,vy),
+            p(pk.x+nx*1.2+ux*vw,pk.y+nz*1.2+uz*vw,vy+.08),p(pk.x+nx*1.2-ux*vw,pk.y+nz*1.2-uz*vw,vy+.08),black,.5,.05)
+          }
+         }
+        }
+       }
+      }
      }else{face(cap(b),cap(c),r,r);face(cap(d),cap(a),l,l)}
+     // Optional ridge cap, dormer window, chimney or solar heater on pitched roofs.
+     if(customHouse&&detailed&&!f[6]){
+      if(taper<1)plaster.quad(l,r,[r[0],r[1]+.11,r[2]],[l[0],l[1]+.11,l[2]],timber,2,.08)
+      const ab=b.clone().sub(a),abL=ab.length()||1,ux=ab.x/abL,uz=ab.y/abL
+      if(variant.roof.hasChimneyOrVent){
+       const ch=a.clone().lerp(b,.3).lerp(center,.45)
+       emitBox(walls,ch.x,ch.y,top+.3,ridge+.35,.22,.22,ux,uz,plinthCol,ground)
+      }
+      if(variant.roof.hasDormer&&abL>=8&&span>=6){
+       const dm=a.clone().lerp(b,.5).lerp(center,.45)
+       emitBox(plaster,dm.x,dm.y,top+.25,top+rise*.82,.85,.7,ux,uz,color,ground)
+       emitBox(glass,dm.x,dm.y,top+.55,top+rise*.72,.52,.72,ux,uz,grey,ground)
+      }
+      if(variant.roof.hasWaterTank){
+       const tx=center.x+(b.x-center.x)*.45,tz=center.y+(b.y-center.y)*.45
+       emitCylinder(plaster,tx,tz,top+.05,top+.92,.44,8,new T.Color(variant.roof.waterTankColor))
+      }
+     }
+     continue
+    }
+    // Flat concrete/parapet & split-level modern Kerala rooftops (supports rectangular & multi-vertex footprints).
+    if(flatParapet&&points.length>=4&&customHouse&&detailed){
+     const targetFlat=sheet?metal:observed||roofPaint?plaster:walls
+     const roofCol=roofPaint??new T.Color(variant.roofHex)
+     addPolyShape(targetFlat,points,top,roofCol,10)
+     const ph=Math.max(.52,variant.roof.parapetHeight)
+     if(ph>0.1){
+      for(let eIdx=0;eIdx<points.length;eIdx++){
+       const e0=points[eIdx],e1=points[(eIdx+1)%points.length],ew=e0.distanceTo(e1)
+       if(ew<.3)continue
+       const dx=(e1.x-e0.x)/ew,dz=(e1.y-e0.y)/ew,nx=-winding*dz,nz=winding*dx
+       plaster.quad(p(e0.x,e0.y,top),p(e1.x,e1.y,top),p(e1.x,e1.y,top+ph),p(e0.x,e0.y,top+ph),color,ew/3,ph/3)
+       plaster.quad(p(e1.x-nx*.18,e1.y-nz*.18,top),p(e0.x-nx*.18,e0.y-nz*.18,top),p(e0.x-nx*.18,e0.y-nz*.18,top+ph),p(e1.x-nx*.18,e1.y-nz*.18,top+ph),accentCol,ew/3,ph/3)
+       if(variant.roof.hasParapetCoping)
+        plaster.quad(p(e0.x,e0.y,top+ph),p(e1.x,e1.y,top+ph),p(e1.x-nx*.22,e1.y-nz*.22,top+ph),p(e0.x-nx*.22,e0.y-nz*.22,top+ph),ivory,ew/3,.09)
+      }
+     }
+     if(points.length===4){
+      const e01=points[1].clone().sub(points[0]),l01=e01.length()||1,ux=e01.x/l01,uz=e01.y/l01
+      const e03=points[3].clone().sub(points[0]),l03=e03.length()||1
+      const cPt=points[0].clone().add(points[1]).add(points[2]).add(points[3]).multiplyScalar(.25)
+      if(splitLevel){
+       const sh=1.05,mx=points[0].x+e01.x*.28+e03.x*.5,mz=points[0].y+e01.y*.28+e03.y*.5
+       emitBox(plaster,mx,mz,top,top+sh,l01*.24,l03*.44,ux,uz,accentCol,ground)
+       emitBox(plaster,mx,mz,top+sh,top+sh+.12,l01*.26,l03*.46,ux,uz,ivory,ground)
+      }
+      if(variant.roof.hasStairTower&&l01>=5&&l03>=5){
+       const stx=points[0].x+e01.x*.74+e03.x*.30,stz=points[0].y+e01.y*.74+e03.y*.30
+       emitBox(plaster,stx,stz,top,top+2.25,1.25,1.45,ux,uz,color,ground)
+       emitBox(plaster,stx,stz,top+2.25,top+2.42,1.38,1.58,ux,uz,ivory,ground)
+       emitBox(walls,stx+ux*1.26,stz+uz*1.26,top+.05,top+1.95,.05,.45,ux,uz,timber,ground)
+      }
+      if(variant.roof.hasPergola&&l01>=6&&l03>=6){
+       const px0=cPt.x-ux*1.8,pz0=cPt.y-uz*1.8
+       const slats=variant.roof.pergolaSlats
+       for(let sIdx=0;sIdx<slats;sIdx++){
+        const off=(sIdx/(slats-1)-.5)*2.4
+        emitBox(walls,px0-uz*off,pz0+ux*off,top+ph+.22,top+ph+.36,1.6,.07,ux,uz,timber,ground)
+       }
+       for(const end of [-1.4,1.4])emitBox(plaster,px0+ux*end,pz0+uz*end,top,top+ph+.22,.12,1.3,ux,uz,accentCol,ground)
+      }
+      if(variant.roof.hasWaterTank){
+       const [tu,tv]=variant.roof.waterTankOffset
+       const tx=points[0].x+e01.x*tu+e03.x*tv,tz=points[0].y+e01.y*tu+e03.y*tv
+       emitBox(walls,tx,tz,top,top+.45,.52,.52,ux,uz,curb,ground)
+       emitCylinder(plaster,tx,tz,top+.45,top+1.45,.52,8,new T.Color(variant.roof.waterTankColor))
+      }
+      if(variant.roof.hasSolarHeater){
+       const sx=points[0].x+e01.x*.30+e03.x*.74,sz=points[0].y+e01.y*.30+e03.y*.74
+       emitCylinder(metal,sx,sz,top+.95,top+1.45,.28,6,new T.Color(0xd8dfe6))
+       const vx=-uz,vz=ux
+       metal.quad(p(sx-ux*.85+vx*.2,sz-uz*.85+vz*.2,top+.25),p(sx+ux*.85+vx*.2,sz+uz*.85+vz*.2,top+.25),
+        p(sx+ux*.85+vx*.95,sz+uz*.85+vz*.95,top+1.05),p(sx-ux*.85+vx*.95,sz-uz*.85+vz*.95,top+1.05),new T.Color(0x1f364d),1.2,.8)
+      }
+      if(variant.roof.hasDishAntenna){
+       const dx=points[0].x+e01.x*.18+e03.x*.20,dz=points[0].y+e01.y*.18+e03.y*.20
+       emitCylinder(metal,dx,dz,top,top+1.15,.04,4,grey)
+       emitCylinder(metal,dx+.08,dz+.08,top+1.15,top+1.32,.34,6,new T.Color(0xd6dadd))
+      }
+     }else if(variant.roof.hasWaterTank&&stats){
+      // Place tank at canonical centroid inside convex/simple multi-vertex flat roofs if inside polygon.
+      emitCylinder(plaster,stats.cx,stats.cz,top,top+1.15,.52,8,new T.Color(variant.roof.waterTankColor))
+     }
      continue
     }
    }
@@ -1596,7 +2116,9 @@ export function* buildTile(map:Atlas,i:number,j:number,list:Feature[]){
      const x=v.x+v.nx*reach/norm,z=v.z+v.nz*reach/norm
      return [x,Math.min(v.y,map.surface(x+ox,z+oz,-Infinity))-drop,z]
     }
-    const outer=at(v.reach,.095),base=at(v.reach+1.08,.53)
+    const outer=at(v.reach,.095)
+    const bankDrop=.53+.12*(1-smoothEmbankmentFactor(v.reach,.45,1.25))
+    const base=at(v.reach+1.08,bankDrop)
     const bottom:V=[base[0],Math.min(base[1]-2,map.height(base[0]+ox,base[2]+oz)-3),base[2]]
     const top:V=[v.x,v.y,v.z]
     return {top,outer,base,bottom,at}

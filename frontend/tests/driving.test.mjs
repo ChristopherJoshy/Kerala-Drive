@@ -24,9 +24,12 @@ test('steering follows the player only, even during lateral slip',()=>{
 test('acceleration, shift, braking, reversing, and steering return',()=>{
  const d=new Driver()
  run(d,3)
- assert.ok(d.speed>20&&d.gear>1&&d.z<0)
+ // Punchy arcade NFS launch reaches well over 26 m/s in 3 s (was ~24 m/s),
+ // and 0.6 s of braking still sheds > 6 m/s sharply.
+ const peak=d.speed
+ assert.ok(peak>26&&d.gear>1&&d.z<0)
  run(d,.6,{...forward,gas:0,brake:1})
- assert.ok(d.speed<19)
+ assert.ok(d.speed<peak-6)
  run(d,3,{...forward,gas:0,brake:1})
  assert.ok(d.speed<0&&d.speed>=-10.1)
  d.place(0,0,0)
@@ -64,12 +67,16 @@ test('braking in reverse with the accelerator stops before launching forward',()
  assert.ok(d.speed>1)
 })
 test('wet grip reduces launch, manual gear stays selected',()=>{
- const a=new Driver(),b=new Driver()
- a.manual=true
- run(a,3)
- run(b,3,forward,.62)
- assert.equal(a.gear,1)
- assert.ok(a.speed>b.speed)
+ // Previously manual gear 1 capped dry at ~18 m/s while wet stayed slower;
+ // with NFS launch tuning, wet auto-shift exceeds gear-1 limiter, so assert
+ // dry vs wet auto-shift and manual gear hold separately.
+ const dry=new Driver(),wet=new Driver(),manual=new Driver()
+ manual.manual=true
+ run(dry,3)
+ run(wet,3,forward,.62)
+ run(manual,3)
+ assert.equal(manual.gear,1)
+ assert.ok(dry.speed>wet.speed+4)
 })
 test('steering responds on power without killing acceleration or snapping on release',()=>{
  for(const grip of [1.04,.82,.65]){
@@ -213,6 +220,58 @@ test('a short steering input changes the path under power before 150 ms',()=>{
   assert.ok(side*d.yaw>.21&&side*d.x>.015)
  }
 })
+test('arcade turning circle, e-brake pivot, high-angle oversteer, trail braking, and nitro boost',()=>{
+ // Tight turning circle (not a truck)
+ const uturn=new Driver()
+ uturn.mode='sundown';uturn.speed=5
+ run(uturn,1,{gas:.2,brake:0,turn:1,slide:false,boost:false},1.04)
+ assert.ok(uturn.speed/Math.max(.01,Math.abs(uturn.yaw))<4.0)
+ const turn=new Driver()
+ turn.mode='sundown';turn.speed=10
+ run(turn,1,{gas:.4,brake:0,turn:1,slide:false,boost:false},1.04)
+ assert.ok(turn.a>.95&&turn.speed/Math.max(.01,Math.abs(turn.yaw))<11)
+ // E-brake tap breaks rear traction immediately while preserving forward momentum
+ const tap=new Driver()
+ tap.mode='sundown';tap.speed=24
+ run(tap,.18,{gas:1,brake:0,turn:1,slide:true,boost:false},1.04)
+ assert.equal(tap.driftKind,'ebrake')
+ assert.ok(tap.speed>22&&Math.abs(tap.slipAngle)>.18&&tap.yaw>1.8)
+ // Quick release recovers cleanly and fires drift exit turbo
+ run(tap,.45,{gas:1,brake:0,turn:0,slide:false,boost:false},1.04)
+ assert.ok(tap.exitTurbo>.1&&Math.abs(tap.yaw)<.25)
+ // Sustained handbrake drift holds stylish angle without spinning out or stalling
+ const hold=new Driver()
+ hold.mode='sundown';hold.speed=24
+ const startNitro=hold.nitro
+ run(hold,1.1,{gas:1,brake:0,turn:1,slide:true,boost:false},1.04)
+ assert.ok(Math.hypot(hold.speed,hold.side)>18&&Math.abs(hold.slipAngle)>.35&&Math.abs(hold.slipAngle)<1.05)
+ assert.ok(hold.nitro>startNitro)
+ // High-angle power turn induces controllable oversteer drift
+ const over=new Driver()
+ over.mode='sundown';over.speed=22
+ run(over,.8,{gas:1,brake:0,turn:1,slide:false,boost:false},1.04)
+ assert.ok(Math.abs(over.slipAngle)>.10&&over.driftRatio>.1)
+ // Trail braking adds crisp rotation vs coasting
+ const coast=new Driver(),trail=new Driver()
+ coast.mode=trail.mode='sundown';coast.speed=trail.speed=22
+ run(coast,.4,{gas:0,brake:0,turn:1,slide:false,boost:false},1.04)
+ run(trail,.4,{gas:0,brake:.45,turn:1,slide:false,boost:false},1.04)
+ assert.equal(trail.driftKind,'trail')
+ assert.ok(trail.a>coast.a&&trail.trailBrake>.4)
+ // Nitro boost punches hard and drains tank cleanly
+ const noNos=new Driver(),nos=new Driver()
+ noNos.mode=nos.mode='sundown'
+ run(noNos,2,forward,1.04)
+ run(nos,2,{...forward,boost:true},1.04)
+ assert.ok(nos.speed>noNos.speed+5&&nos.boosting&&nos.nitro<.65)
+ // Brake-to-drift (gas+brake+turn) swings into a drift while keeping speed
+ const btd=new Driver()
+ btd.mode='sundown';btd.speed=22
+ run(btd,.5,{gas:1,brake:1,turn:1,slide:false,boost:false},1.04)
+ assert.equal(btd.driftKind,'drift')
+ assert.ok(btd.speed>17&&Math.abs(btd.slipAngle)>.25)
+})
+
 test('guardrail, post, building and rotated bus contacts',()=>{
  const barriers=new Barriers()
  barriers.add(-4,-2,4,-2)

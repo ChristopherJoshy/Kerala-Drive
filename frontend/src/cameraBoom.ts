@@ -5,7 +5,10 @@ import {clamp} from './map.ts'
 export class CameraBoom{
  distance=Infinity
  height=0
- reset(){this.distance=Infinity;this.height=0}
+ fovBoost=0
+ driftSwing=0
+ squat=0
+ reset(){this.distance=Infinity;this.height=0;this.fovBoost=0;this.driftSwing=0;this.squat=0}
  update(x:number,y:number,z:number,dx:number,dz:number,length:number,rise:number,dt:number,
   surface:(x:number,z:number)=>number,blocked:(x:number,z:number,r:number,y:number)=>boolean){
   const pitch=(rise-1.25)/length
@@ -29,6 +32,19 @@ export class CameraBoom{
   this.height=Math.max(desired,this.height+(desired-this.height)*(1-Math.exp(-dt*11)))
   return this.distance
  }
+ // Dynamic NFS chase feel: drift yaw swing (shows side profile around corners),
+ // speed/nitro FOV kick, and gentle acceleration squat / braking dive.
+ feel(dt:number,slipAngle:number,driftRatio:number,weight:number,boosting:boolean,exitTurbo:number){
+  const targetSwing=clamp(slipAngle*.46*Math.min(1,driftRatio*1.35),-.30,.30)
+  this.driftSwing+=(targetSwing-this.driftSwing)*(1-Math.exp(-dt*(Math.abs(targetSwing)>Math.abs(this.driftSwing)?5.5:4.2)))
+  const targetFov=(boosting?11:0)+exitTurbo*4.2+driftRatio*2.4
+  this.fovBoost+=(targetFov-this.fovBoost)*(1-Math.exp(-dt*(boosting?7.5:4.8)))
+  const targetSquat=clamp(-weight*.014,-.24,.22)
+  this.squat+=(targetSquat-this.squat)*(1-Math.exp(-dt*7))
+ }
+}
+export function chaseFov(base:number,speed:number,fovBoost=0){
+ return clamp(base+speed*.27+fovBoost,52,92)
 }
 export function releaseOrbit(value:number,seconds:number){
  const next=value*Math.exp(-seconds*4.8)

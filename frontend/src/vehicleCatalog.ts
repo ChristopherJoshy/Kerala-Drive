@@ -42,3 +42,36 @@ const oldCars:Readonly<Record<string,PlayerCarId>>={gt:'sundown',coast:'coconut'
 export function selectedCar(id:string){
  return byId.get(id)??byId.get(oldCars[id])
 }
+export type CarHandling={steering:number,road:number,loose:number,roll:number,accel:number,driftBias:number}
+const baseHandling:Record<Exclude<PlayerCarId,(typeof regional)[number]['id']>|'bus',CarHandling>={
+ sundown:  {steering:1.10,road:1.07,loose:1.18,roll:.92,accel:1.08,driftBias:1.14},
+ lagoon:   {steering:1.15,road:1.08,loose:1.00,roll:.82,accel:1.10,driftBias:1.20},
+ kaveri:   {steering:1.04,road:1.09,loose:1.00,roll:.88,accel:1.14,driftBias:1.06},
+ monsoon:  {steering:1.04,road:1.02,loose:1.28,roll:1.14,accel:1.04,driftBias:1.10},
+ scarlet:  {steering:1.14,road:1.16,loose:.96, roll:.66,accel:1.30,driftBias:1.02},
+ pepper:   {steering:1.14,road:1.01,loose:1.10,roll:1.10,accel:.94, driftBias:1.08},
+ coconut:  {steering:.97, road:1.00,loose:1.06,roll:1.16,accel:.86, driftBias:.92},
+ backwater:{steering:1.00,road:1.03,loose:1.02,roll:1.12,accel:.98, driftBias:1.04},
+ neelam:   {steering:1.07,road:1.09,loose:1.02,roll:.86,accel:1.20,driftBias:1.06},
+ firefly:  {steering:1.14,road:1.09,loose:1.02,roll:.78,accel:1.22,driftBias:1.28},
+ thumba:   {steering:1.16,road:1.04,loose:1.04,roll:.98,accel:1.00,driftBias:1.05},
+ ponmudi:  {steering:1.05,road:1.07,loose:1.14,roll:.92,accel:1.14,driftBias:1.12},
+ periyar:  {steering:1.02,road:1.03,loose:1.24,roll:1.08,accel:1.05,driftBias:1.12},
+ anila:    {steering:1.14,road:1.12,loose:.99, roll:.74,accel:1.24,driftBias:1.22},
+ kadal:    {steering:1.07,road:1.12,loose:1.02,roll:.80,accel:1.28,driftBias:1.08},
+ nilgiri:  {steering:1.16,road:1.20,loose:.95, roll:.56,accel:1.36,driftBias:.98},
+ bus:      {steering:.95, road:.96, loose:.98, roll:1.28,accel:.76, driftBias:.78},
+}
+const regionalHandling=new Map(regional.map(v=>[v.id,{
+ steering:Math.min(1.16,2.72/v.base),
+ road:1.10-.09*(v.height-1.4),
+ loose:v.body==='trail'?1.26:1.05,
+ roll:v.height/v.width*1.04,
+ accel:.86+(v.topSpeed-130)/180,
+ driftBias:v.body==='trail'?1.14:v.id==='swiftlet'?1.18:1.00,
+}]))
+export function carHandling(id:string):CarHandling{
+ const spec=selectedCar(id)
+ if(spec&&'base' in spec)return regionalHandling.get(spec.id)!
+ return baseHandling[id==='bus'?'bus':(spec?.id??'sundown') as Exclude<PlayerCarId,(typeof regional)[number]['id']>|'bus']
+}

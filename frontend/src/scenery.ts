@@ -213,6 +213,7 @@ function soil(distant=false,rural=false,compact=false){
  const reliefScale=vec2(.28).add(hard.mul(.36)).mul(far.oneMinus()).mul(water.oneMinus())
  m.normalNode=normalMap(reliefMap.xyz.add(vec3(bankNormal,0)),reliefScale)
  m.roughnessNode=mix(mix(drySoil,arm.g.sub(moisture.mul(.23)),detail).max(.32),.09,water)
+ m.metalnessNode=float(0)
  return m
 }
 // Expanding capillary waves from individual raindrops. Screen derivatives
@@ -269,6 +270,7 @@ function waves(){
  const body=mix(tint,blue,openSea).mul(cloudLight)
  sea.colorNode=mix(body,vec3(.76,.96,.94),foam)
  sea.roughnessNode=riffle.mul(.077).add(.084).add(openSea.mul(.052)).add(rainfall.mul(.11)).add(foam.mul(.42))
+ sea.metalnessNode=float(0)
  sea.normalNode=normalView.add(cameraViewMatrix.mul(vec4(slope.x,0,slope.y,0)).xyz).normalize()
  // Match only the actual body at this elevation. Other planes keep sky
  // reflections from the environment. The probe supplies the near-normal
@@ -293,6 +295,7 @@ function whitewater(){
  const mist=smoothstep(.52,.82,rush.mul(.41).add(roll.mul(.59)))
  foam.colorNode=mix(vec3(.023,.111,.112),vec3(.64,.83,.86),mist)
  foam.roughnessNode=mist.mul(.42).add(.17).add(roll.mul(.085))
+ foam.metalnessNode=float(0)
  foam.normalNode=normalView.add(vec3(rush.sub(.5),roll.sub(.5),0).mul(.19)).normalize()
  return foam
 }
@@ -353,11 +356,12 @@ export class Scenery{
  }
  woodland=new Map<string,T.Group>()
  grasses=new Map<string,T.Group>()
- signs=new T.MeshStandardMaterial({map:signTexture(),roughness:.49,roughnessMap:finishes.paint.roughnessMap,emissive:0xffffff})
- detail=surface('concrete_wall_004')
- plaster=surface('concrete_wall_004')
- steel=new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,metalness:.78,roughness:.46,
-  ...finishes.metal,normalScale:new T.Vector2(.12,.12)})
+ signs=new T.MeshStandardMaterial({map:signTexture(),roughness:.39,metalness:.06,
+  roughnessMap:finishes.paint.roughnessMap,normalMap:finishes.paint.normalMap,
+  normalScale:new T.Vector2(.045,.045),emissive:0xffffff})
+ detail=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+ plaster=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
+ steel=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide})
  glazing=new T.MeshStandardNodeMaterial({vertexColors:true,side:T.DoubleSide,roughness:.12,
   ...finishes.glass,normalScale:new T.Vector2(.026,.026),envMapIntensity:2.1})
  lamps=[0,1].map(()=>[0xff2520,0xffaf19,0x27f799].map(color=>new T.MeshStandardMaterial({
@@ -392,8 +396,8 @@ export class Scenery{
   const blindShade=smoothstep(.015,.12,fwidth(parallax.y)).oneMinus()
   const slats=mix(float(1),blinds,blindShade.mul(smoothstep(.55,.76,shade)))
   const reveal=smoothstep(.03,.48,uv().y.mul(3)).mul(.54).add(.46)
-  const inside=mix(vec3(.11,.18,.26),vec3(.29,.46,.56),shade)
-  const drape=mix(vec3(.45,.38,.29),vec3(1.06,.86,.61),shade).mul(ripple)
+  const inside=mix(vec3(.09,.16,.25),vec3(.27,.45,.57),shade)
+  const drape=mix(vec3(.44,.36,.27),vec3(1.08,.86,.58),shade).mul(ripple)
   const interior=mix(inside,drape,curtain).mul(slats).mul(reveal)
   // A room has a single lamp temperature. A recessed lintel and the
   // lower panes stay dimmer, while gaps between curtains reveal the lamp.
@@ -401,19 +405,99 @@ export class Scenery{
   const patch=parallax.x.mul(.51).add(lamp).fract().sub(.5).abs()
   const spill=smoothstep(.04,.48,patch).oneMinus().mul(.67).add(.56)
   const light=smoothstep(.42,.67,shade).mul(lightsOn).mul(slats).mul(spill)
-  const warmth=mix(vec3(1.54,.67,.21),vec3(.61,.89,1.15),smoothstep(.48,.71,lamp))
+  const warmth=mix(vec3(1.62,.69,.21),vec3(.58,.89,1.18),smoothstep(.48,.71,lamp))
   const cloth=mix(vec3(1),vec3(.54,.39,.24).mul(ripple),curtain)
   const grille=smoothstep(.013,.029,fract(uv().x.mul(3)).sub(.5).abs())
   const frame=mix(float(1),grille,smoothstep(.031,.085,fwidth(uv().x)).oneMinus().mul(.75))
   this.glazing.colorNode=interior
   this.glazing.emissiveNode=warmth.mul(cloth).mul(light).mul(reveal).mul(frame)
-  this.glazing.envMapIntensity=1.28
-  this.plaster.color.setRGB(4.43,4.72,6.18)
-  this.plaster.normalScale.setScalar(.24)
-  this.roof.color.setRGB(1.39,1.19,1.05)
-  this.detail.color.setScalar(2.15)
-  this.detail.normalScale.setScalar(.26)
-  this.rock.normalScale.setScalar(.72)
+  this.glazing.envMapIntensity=1.42
+  this.glazing.metalnessNode=float(0)
+  // Upgrade architectural & road PBR surfaces using shared procedural ARM/normal
+  // maps paired with the scanned KTX2/JPG textures (<= 5 samplers per material).
+  // All dielectrics explicitly clamp metalness to 0 even when wet.
+  const vCol=attribute('color','vec3')
+  const wallBaseMap=materialMap('concrete_wall_004_Diffuse',true)
+  const wallScanN=materialMap('concrete_wall_004_nor_gl')
+  const wallScanArm=materialMap('concrete_wall_004_arm')
+  // World-space vertical monsoon rain streaks & subtle macro weathering (origin-safe).
+  const streakXZ=worldXZ.mul(vec2(.09,.09))
+  const macroPatch=sample(fieldMap,worldXZ.mul(1/128)).r
+  const rainStreak=sample(fieldMap,vec2(streakXZ.x.add(streakXZ.y),uv().y.mul(.12))).r
+  const dampStreak=smoothstep(.58,.92,rainStreak).mul(smoothstep(.82,.15,normalWorld.y.abs()))
+  const stuccoUV=uv().mul(2.15)
+  const stuccoN=sample(finishes.stucco.normalMap,stuccoUV)
+  const stuccoArm=sample(finishes.stucco.roughnessMap,stuccoUV)
+  const wallAlb=sample(wallBaseMap,uv()).rgb
+  const wallNeutral=wallAlb.mul(vec3(4.55,4.78,5.95))
+  const wallStain=float(1).sub(dampStreak.mul(.12)).mul(macroPatch.mul(.09).add(.95))
+  this.plaster.colorNode=mix(wallNeutral,vec3(.99,.98,.95),float(.58)).mul(vCol).mul(wallStain).mul(float(1).sub(moisture.mul(.2)))
+  this.plaster.normalNode=normalMap(mix(sample(wallScanN,uv()).xyz,stuccoN.xyz,float(.76)),vec2(.32,.32))
+  this.plaster.aoNode=stuccoArm.r.mul(sample(wallScanArm,uv()).r.mul(.32).add(.68)).mul(float(1).sub(dampStreak.mul(.1)))
+  this.plaster.roughnessNode=mix(stuccoArm.g.mul(.88).add(.08).sub(dampStreak.mul(.12)),float(.54),moisture.mul(.62)).clamp(.38,.98)
+  this.plaster.metalnessNode=float(0)
+  // Detail bucket: bridges, kerbs, retaining walls, plinths, and legacy house walls.
+  // Warm reddish vertex colors engage porous Kerala laterite relief without crushing dark plinths.
+  const latMask=smoothstep(.04,.16,vCol.r.sub(vCol.g.max(vCol.b))).mul(smoothstep(.15,.45,vCol.r))
+  const latUV=uv().mul(1.85)
+  const latN=sample(finishes.laterite.normalMap,latUV)
+  const latArm=sample(finishes.laterite.roughnessMap,latUV)
+  const detScanN=sample(wallScanN,uv())
+  const detScanArm=sample(wallScanArm,uv())
+  const detAlb=wallAlb.mul(vec3(3.15,3.22,3.45)).mul(wallStain).mul(vCol)
+  const detPore=mix(detAlb,detAlb.mul(latArm.r.mul(.22).add(.8)),latMask)
+  this.detail.colorNode=detPore.mul(float(1).sub(moisture.mul(.22)))
+  this.detail.normalNode=normalMap(mix(mix(detScanN.xyz,stuccoN.xyz,float(.45)),latN.xyz,latMask.mul(.78)),mix(vec2(.30),vec2(.56),latMask))
+  this.detail.aoNode=mix(detScanArm.r.mul(.38).add(stuccoArm.r.mul(.38)).add(.24),latArm.r.mul(.48).add(.52),latMask)
+  this.detail.roughnessNode=mix(mix(detScanArm.g.mul(.5).add(stuccoArm.g.mul(.5)),latArm.g,latMask).max(.35),float(.44),moisture.mul(.55))
+  this.detail.metalnessNode=float(0)
+  // Clay Mangalore roofs: preserve rich terracotta on warm/white vertex colors,
+  // normalize base chroma when tinted blue/green/slate so painted tiles never turn muddy.
+  const roofScan=sample(materialMap('clay_roof_tiles_02_Diffuse',true),uv()).rgb
+  const roofN=sample(materialMap('clay_roof_tiles_02_nor_gl'),uv())
+  const roofArm=sample(materialMap('clay_roof_tiles_02_arm'),uv())
+  const mangN=sample(finishes.mangalore.normalMap,uv().mul(2.4))
+  const mangArm=sample(finishes.mangalore.roughnessMap,uv().mul(2.4))
+  const roofLum=roofScan.dot(vec3(.299,.587,.114)).mul(1.85).add(.04)
+  const coolRoof=smoothstep(-.02,.18,vCol.b.max(vCol.g).sub(vCol.r)).max(smoothstep(.16,.02,vCol.r.sub(vCol.g).abs().add(vCol.r.sub(vCol.b).abs())))
+  const roofMoss=smoothstep(.64,.94,macroPatch).mul(float(.28))
+  const warmRoof=roofScan.mul(vec3(1.38,1.19,1.06)).mul(vCol)
+  const neutralRoof=vec3(roofLum).mul(vCol)
+  const weatheredRoof=mix(mix(warmRoof,neutralRoof,coolRoof.mul(.82)),vec3(.13,.16,.09),roofMoss)
+  this.roof.colorNode=weatheredRoof.mul(float(1).sub(moisture.mul(.32)))
+  this.roof.normalNode=normalMap(mix(roofN.xyz,mangN.xyz,float(.42)),vec2(.74,.74))
+  this.roof.aoNode=roofArm.r.mul(mangArm.r.mul(.38).add(.62))
+  this.roof.roughnessNode=mix(roofArm.g.mul(.65).add(mangArm.g.mul(.35)).add(roofMoss.mul(.35)),float(.24),moisture.mul(.78)).clamp(.2,.98)
+  this.roof.metalnessNode=float(0)
+  // Brushed/galvanized steel for guard rails, gates, railings & shelters
+  // (avoids loud diagonal corrugated zebra chevrons on narrow highway beams).
+  const steelUV=uv().mul(.85)
+  const metalN=sample(finishes.metal.normalMap,steelUV)
+  const metalArm=sample(finishes.metal.roughnessMap,steelUV)
+  const steelBase=vCol.mul(macroPatch.mul(.1).add(.95)).mul(float(1).sub(moisture.mul(.1)))
+  this.steel.colorNode=steelBase
+  this.steel.normalNode=normalMap(metalN.xyz,vec2(.09,.09))
+  this.steel.aoNode=metalArm.r.mul(.25).add(.75)
+  this.steel.roughnessNode=mix(metalArm.g.mul(.42).add(.26),float(.18),moisture.mul(.68)).clamp(.16,.68)
+  this.steel.metalnessNode=float(.74)
+  // Rock cuts & laterite gravel shoulders stay strictly dielectric.
+  const rockScan=sample(materialMap('rock_face_03_Diffuse',true),uv()).rgb
+  const rockArm=sample(materialMap('rock_face_03_arm'),uv())
+  const rockN=sample(materialMap('rock_face_03_nor_gl'),uv())
+  this.rock.colorNode=rockScan.mul(vCol).mul(float(1).sub(moisture.mul(.36)))
+  this.rock.normalNode=normalMap(rockN.xyz,vec2(.82,.82))
+  this.rock.aoNode=rockArm.r
+  this.rock.roughnessNode=mix(rockArm.g.max(.36),float(.32),moisture.mul(.72))
+  this.rock.metalnessNode=float(0)
+  const gravelScan=sample(materialMap('gravel_road',true),uv()).rgb
+  const gravelArm=sample(materialMap('gravel_road_arm'),uv())
+  const gravelRough=sample(materialMap('gravel_road_Rough'),uv()).g
+  const gravelN=sample(materialMap('gravel_road_nor_gl'),uv())
+  this.gravel.colorNode=gravelScan.mul(vec3(1.06,1.02,.96)).mul(vCol).mul(float(1).sub(moisture.mul(.42)))
+  this.gravel.normalNode=normalMap(gravelN.xyz,vec2(.68,.68))
+  this.gravel.aoNode=gravelArm.r
+  this.gravel.roughnessNode=mix(gravelRough.max(.42),float(.36),moisture.mul(.68))
+  this.gravel.metalnessNode=float(0)
   const asphalt=this.asphalt
   const tar=materialMap('asphalt_02',true)
   const normal=materialMap('asphalt_02_nor_gl')
@@ -423,9 +507,10 @@ export class Scenery{
   const asphaltArm=sample(materialMap('asphalt_02_arm'),roadUV)
   const paintUV=worldXZ.mul(.25)
   const chips=sample(tar,paintUV).r.mul(1.86).add(.35)
-  this.marking.colorNode=vec3(chips.mul(float(.91).sub(moisture.mul(.28))))
+  this.marking.colorNode=vec3(chips.mul(float(.93).sub(moisture.mul(.28))))
   this.marking.normalNode=normalMap(sample(normal,paintUV),vec2(.36))
-  this.marking.roughnessNode=sample(materialMap('asphalt_02_arm'),paintUV).g.mul(float(1).sub(moisture.mul(.66)))
+  this.marking.roughnessNode=mix(sample(materialMap('asphalt_02_arm'),paintUV).g.clamp(.38,.88),float(.14),moisture.mul(.82))
+  this.marking.metalnessNode=float(0)
   const n=sample(normal,roadUV)
   const road=sample(tar,roadUV)
   const repairs=sample(tar,worldXZ.mul(19/128)).rgb
@@ -453,28 +538,33 @@ export class Scenery{
   // A clipped internal edge isn't a gravel shoulder. Only weather the
   // outside of a marked verge, not cuts between abutting streets.
   const grit=smoothstep(-.46,.13,lateral.sub(strip).add(scuff.sub(.5).mul(.58))).mul(side.min(1))
-  const track=smoothstep(.09,.46,lateral.sub(strip.mul(.5)).abs().sub(.79).abs()).oneMinus()
-  const wear=float(.88).add(scuff.mul(.31)).add(basins.sub(.5).mul(.49)).sub(track.mul(.099))
-  const stained=mix(patched,vec3(.189,.165,.137).mul(scuff.add(.64)),grit.mul(.38))
+  const track=smoothstep(.08,.44,lateral.sub(strip.mul(.5)).abs().sub(.79).abs()).oneMinus()
+  const oilBand=smoothstep(.04,.32,lateral.sub(strip.mul(.5)).abs()).oneMinus().mul(.14)
+  const wear=float(.86).add(scuff.mul(.31)).add(basins.sub(.5).mul(.52)).sub(track.mul(.14)).sub(oilBand)
+  const stained=mix(patched,vec3(.215,.168,.132).mul(scuff.add(.62)),grit.mul(.44))
   const grade=normalWorld.xz.length().div(normalWorld.y.abs().max(.01))
   const standing=pooling.mul(float(1).sub(smoothstep(.018,.096,grade).mul(.88)))
+  const puddleEdge=smoothstep(.06,.34,standing).mul(smoothstep(.65,.95,standing).oneMinus())
   const film=moisture.mul(.34).add(standing.mul(.66))
-  const aggregate=stained.mul(wear).mul(vec3(.47,.5,.61)).add(vec3(.021,.024,.039)).mul(float(1).sub(film.mul(.59)))
-  const pigment=vec3(1,.98,.88).mul(road.r.mul(1.35).add(.56)).mul(float(1).sub(film.mul(.29)))
+  const aggregate=stained.mul(wear).mul(vec3(.45,.49,.59)).add(vec3(.021,.025,.04)).mul(float(1).sub(film.mul(.64).add(puddleEdge.mul(.12))))
+  const pigment=vec3(1,.98,.86).mul(road.r.mul(1.35).add(.56)).mul(float(1).sub(film.mul(.26)))
   const cavity=smoothstep(.885,1,basins)
   const rim=smoothstep(.866,.91,basins).mul(cavity.oneMinus())
-  const chipsAtRim=repairs.mul(vec3(.83,.69,.52)).mul(rim.mul(.78))
+  const chipsAtRim=repairs.mul(vec3(.84,.69,.51)).mul(rim.mul(.82))
   asphalt.colorNode=mix(aggregate,pigment,paint).mul(cavity.mul(-.81).add(1)).add(chipsAtRim).mul(cloudLight)
-  const drops=rainRipples().mul(film).mul(.48)
+  const drops=rainRipples().mul(film).mul(.54)
   const wave=cameraViewMatrix.mul(vec4(drops.x,0,drops.y,0)).xyz
-  asphalt.normalNode=normalMap(n,vec2(.49,.49).mul(float(1).sub(film.mul(.96)))).add(wave).normalize()
-  asphalt.aoNode=asphaltArm.r.mul(cavity.mul(-.47).add(1))
-  asphalt.roughnessNode=mix(asphaltArm.g.mul(.88).add(.13).sub(track.mul(.057)).sub(paint.mul(.15)),.083,film)
-  asphalt.metalnessNode=asphaltArm.b
-  const micro=n.xy.sub(.5).mul(float(.064).sub(standing.mul(.054)))
+  asphalt.normalNode=normalMap(n,vec2(.54,.54).mul(float(1).sub(standing.mul(.97)).sub(moisture.mul(.35))).max(.02)).add(wave).normalize()
+  asphalt.aoNode=asphaltArm.r.mul(cavity.mul(-.49).add(1))
+  // Dramatic dielectric roughness contrast: dry aggregate (~0.84) vs damp sheen (~0.16)
+  // vs standing puddle mirror (~0.035), keeping metalness strictly 0.
+  const dryRough=asphaltArm.g.mul(.92).add(.14).sub(track.mul(.09)).sub(oilBand.mul(.38)).sub(paint.mul(.16))
+  asphalt.roughnessNode=mix(mix(dryRough,float(.16),moisture.mul(.82)),float(.035),standing).clamp(.03,1)
+  asphalt.metalnessNode=float(0)
+  const micro=n.xy.sub(.5).mul(float(.064).sub(standing.mul(.058)))
   const eye=cameraPosition.sub(positionWorld).normalize()
-  const fresnel=float(1).sub(eye.dot(normalWorld).abs()).pow(5).mul(.69).add(.07)
-  const nearby=smoothstep(46,112,positionWorld.xz.sub(viewer.xz).length()).oneMinus()
+  const fresnel=float(1).sub(eye.dot(normalWorld).abs()).pow(4.6).mul(.76).add(.09)
+  const nearby=smoothstep(50,126,positionWorld.xz.sub(viewer.xz).length()).oneMinus()
   // A cached road reflection is an image from an earlier camera. Project
   // the pavement into that view so the texture tracks the road between
   // refreshes. Fade newly exposed edges instead of stretching a border.
@@ -482,7 +572,7 @@ export class Scenery{
   const previous=clip.xy.div(clip.w.max(.001)).mul(-.5).add(.5)
   const border=previous.sub(.5).abs()
   const valid=smoothstep(.458,.499,border.x.max(border.y)).oneMinus()
-  asphalt.emissiveNode=this.reflection.rgb.mul(film.mul(film)).mul(fresnel).mul(nearby).mul(this.reflected).mul(valid)
+  asphalt.emissiveNode=this.reflection.rgb.mul(film.mul(film).max(standing.mul(.92))).mul(fresnel).mul(nearby).mul(this.reflected).mul(valid)
   this.reflection.uvNode=previous.add(wave.xz.mul(.11)).add(micro).clamp(.002,.998)
   const oceanKind=new T.Float32BufferAttribute(new Float32Array(this.ocean.geometry.attributes.position.count*3),3)
   for(let i=0;i<oceanKind.count;i++)oceanKind.setX(i,1)
@@ -518,17 +608,10 @@ export class Scenery{
    this.lamps[axis].forEach((mat,index)=>mat.emissiveIntensity=lit===index?3:.035)
   }
   moisture.value=wet;runoff.value=pools
-  this.gravel.roughness=1-.41*wet
-  this.detail.roughness=1-.34*wet
-  this.plaster.roughness=.93-.23*wet
-  this.steel.roughness=.46-.21*wet
-  this.rock.roughness=1-.54*wet
-  this.roof.roughness=1-.48*wet
-  this.gravel.color.setRGB(.98-.42*wet,1.11-.55*wet,1.17-.62*wet)
   const s=this.atlas.road(x,z,pos.y).s
   const target=this.reflection.target
   this.water.mirror.reflector.resolutionScale=this.reflection.reflector.resolutionScale=mirrorScale
-  const roadWet=Math.max(wet,pools)>.1&&!!s
+  const roadWet=Math.max(wet,pools)>.22&&!!s
   const waterY=this.visibleWater(x,z,forward)
   const useWater=waterY!==undefined&&(!roadWet||!!(s.road[2]&4)||this.atlas.road(x,z).edge>0)
   const mirror=this.water.mirror.target
@@ -706,15 +789,15 @@ export class Scenery{
   // intervening frames, but invalidate on a turn, plane change or travel.
   const active=this.reflected.value>0?this.reflection:this.water.mirror
   const road=active===this.reflection
-  const interval=road?(pressured?.126:1/30):(pressured?1/13:1/24)
-  const travel=road?(pressured?3.1:.96):(pressured?.65:.37)
+  const interval=road?(pressured?.18:.075):(pressured?.095:.05)
+  const travel=road?(pressured?5.2:2.4):(pressured?.85:.48)
   const reuse=adaptive&&mirror&&active===this.lastMirror&&active.reflector.hasOutput&&time-this.mirrorTime<interval&&
    this.mirrorEye.distanceToSquared(camera.position)<travel*travel&&
-   Math.abs(this.mirrorRotation.dot(camera.quaternion))>(road?.99984:pressured?.999986:.999996)&&
+   Math.abs(this.mirrorRotation.dot(camera.quaternion))>(road?.9992:pressured?.99996:.99999)&&
    // Compare the new point against the plane actually captured. Comparing
    // two plane constants amplifies tiny grade changes far from the origin.
-   this.capturedNormal.dot(n)>(pressured?.9996:.99994)&&
-   Math.abs(this.capturedNormal.dot(surface.position)-this.capturedPlane)<(pressured?.21:.12)
+   this.capturedNormal.dot(n)>(pressured?.999:.99985)&&
+   Math.abs(this.capturedNormal.dot(surface.position)-this.capturedPlane)<(pressured?.28:.16)
   this.refreshMirror=mirror&&!reuse?active:undefined
   this.lastMirror=mirror?active:undefined
   if(!reuse){

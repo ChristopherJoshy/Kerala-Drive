@@ -29,8 +29,8 @@ export function daylight(seconds:number){
  const angle=progress<.68?progress*Math.PI/.68:Math.PI+(progress-.68)*Math.PI/.32
  const phase=(day/lunarDays%1)*tau
  const sun=direction(angle),moon=direction(angle-phase)
- const light=smooth(-.16,.18,sun.y)
- const warm=smooth(-.16,.035,sun.y)*(1-smooth(.05,.51,sun.y))
+ const light=smooth(-.16,.17,sun.y)
+ const warm=smooth(-.16,.04,sun.y)*(1-smooth(.06,.54,sun.y))
  const night=1-smooth(-.13,.15,sun.y)
  const moonlight=(1-Math.cos(phase))*.5*smooth(0,.42,moon.y)
  // Keep the shadow caster on the visible disc, including the last few
@@ -42,6 +42,6 @@ export function daylight(seconds:number){
 // Forward scattering grows along the longer path near the horizon. A
 // dense rain curtain blocks the direct beam even when the air is bright.
 export function shaftStrength(elevation:number,rain:number,mist:number){
- const lowSun=1-smooth(.07,.64,elevation)
- return smooth(0,.105,elevation)*(.29+.67*lowSun+.25*mist)*(1-smooth(.12,.88,rain))
+ const lowSun=1-smooth(.07,.66,elevation)
+ return smooth(0,.105,elevation)*(.32+.76*lowSun+.28*mist)*(1-smooth(.12,.88,rain))
 }

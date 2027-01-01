@@ -1,13 +1,12 @@
 import * as T from 'three/webgpu'
 import {buildingKind,openShelter,project,type Atlas,type House,type Point as Focus} from './map.ts'
 import {landmark} from './landmarkFronts.ts'
+import {computeFootprintStats,selectHouseVariant} from './houseVariants.ts'
 import type {Chunk} from './worldGeometry.ts'
 
 type Pane={x:number,z:number,lo:number,hi:number,dx:number,dz:number}
 type Point=[number,number,number]
 const bin=(x:number,z:number)=>Math.floor(x/12)*10000+Math.floor(z/12)
-const accents=[0x116160,0xad4931,0x245378,0xab7329,0x834253,0x38694b].map(c=>new T.Color(c))
-const lime=new T.Color(0xffefd0),stone=new T.Color(0xb98465),rust=new T.Color(0x96452c)
 const green=new T.Color(0x42863b),tips=new T.Color(0x98b335)
 
 // Add to an existing concrete batch before its first upload. Both the
@@ -48,6 +47,8 @@ function* append(g:T.BufferGeometry,positions:Float32Array,colors:Float32Array,u
 
 // Use the measured glazing quads so reveals follow shifted entrances,
 // irregular bay widths and the actual number of storeys in either mesh.
+// Palette, hood style, planter presence and plinth masonry come from the
+// same deterministic houseVariants profile as buildTile.
 export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chunk,focus:Focus){
  const glazing=chunk.parts.get('glazing'),g=chunk.parts.get('detail')
  if(!glazing||!g?.index)return
@@ -85,13 +86,14 @@ export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chun
  }
  const positions=new Float32Array(budget*12),colors=new Float32Array(budget*12),uv=new Float32Array(budget*8)
  let used=0
- const quad=(a:Point,b:Point,c:Point,d:Point,col:T.Color)=>{
-  const len=(v:Point)=>Math.hypot(v[0]-a[0],v[1]-a[1],v[2]-a[2])*.45
+ const quad=(a:Point,b:Point,c:Point,d:Point,col:T.Color,vBase=0)=>{
+  const len=(v:Point)=>Math.hypot(v[0]-a[0],v[1]-a[1],v[2]-a[2])/3
   const x=len(b),y=len(d)
   if(x<.001||y<.001||used>=budget)return
   let k=used*12
   positions.set(a,k);positions.set(b,k+3);positions.set(c,k+6);positions.set(d,k+9)
-  uv.set([0,0,x,0,x,y,0,y],used*8)
+  const v0=vBase/3
+  uv.set([0,v0,x,v0,x,v0+y,0,v0+y],used*8)
   for(let i=0;i<4;i++){colors[k++]=col.r;colors[k++]=col.g;colors[k++]=col.b}
   used++
  }
@@ -99,8 +101,33 @@ export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chun
   if(used>=budget)break
   if(++tick%3===0)yield
   const path=h[2],base=map.foundation(h)-.1
-  const seed=Math.abs(Math.floor(path[0]*31+path[1]*73))
-  const paint=accents[seed%accents.length]
+  const stats=computeFootprintStats(path,h[8])
+  const urban=map.landuse(stats.cx,stats.cz)==='u'
+  const coastal=map.coastDistance(stats.cx,stats.cz)<8500
+  const tall=h[1]||6.6
+  const variant=selectHouseVariant({
+   ring:path,
+   holes:h[8],
+   area:stats.area,
+   floors:Math.max(1,Math.round(tall/3.35)),
+   height:tall,
+   elevation:base,
+   urban,
+   coastal,
+   shop,
+   tower:h[3]==='apartments'||h[3]==='hotel'||h[3]==='office',
+   useTag:h[3],
+   explicitRoofShape:h[4],
+   explicitWallColour:!!h[5],
+   explicitRoofColour:!!h[6],
+  })
+  const seed=variant.seed
+  const paint=new T.Color(variant.canopyHex)
+  const trim=new T.Color(variant.trimHex)
+  const plinth=new T.Color(variant.plinthHex)
+  const shutter=new T.Color(variant.shutterHex)
+  const accent=new T.Color(variant.accentHex)
+  const hoodStyle=variant.facade.chajjaStyle
   let area=0
   for(let i=0,j=path.length-2;i<path.length;j=i,i+=2)area+=path[j]*path[i+1]-path[i]*path[j+1]
   const side=area<0?1:-1
@@ -116,7 +143,7 @@ export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chun
     const street=s?project(s,x,z):shop?map.frontage(x,z,36):undefined
     if(!street||nx*(street.x-x)+nz*(street.z-z)<street.d*.38)continue
    }
-   const depth=Math.min(shop?1.03:.78,map.facadeDepth(ax,az,bx,bz))
+   const depth=Math.min(shop?1.03:variant.facade.chajjaDepth+.22,map.facadeDepth(ax,az,bx,bz))
    if(depth<.26||map.blocked(x+nx*depth,z+nz*depth))continue
    const panes:{l:number,r:number,lo:number,hi:number}[]=[]
    for(let a=Math.floor((Math.min(ax,bx)-ox-.2)/12);a<=Math.floor((Math.max(ax,bx)-ox+.2)/12);a++)
@@ -136,38 +163,54 @@ export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chun
    if(panes.length>12)yield
    const at=(u:number,y:number,d:number):Point=>[ax-ox+dx*u+nx*d,y,az-oz+dz*u+nz*d]
    const band=(l:number,r:number,y:number,h:number,d:number,c:T.Color)=>
-    quad(at(l,y,d),at(r,y,d),at(r,y+h,d),at(l,y+h,d),c)
+    quad(at(l,y,d),at(r,y,d),at(r,y+h,d),at(l,y+h,d),c,y-base)
    const fin=(u:number,y:number,h:number,d:number,c:T.Color)=>
-    quad(at(u,y,.01),at(u,y,d),at(u,y+h,d),at(u,y+h,.01),c)
-   const slab=(l:number,r:number,y:number,d:number,fall:number,c:T.Color)=>{
-    quad(at(l,y,.01),at(r,y,.01),at(r,y-fall,d),at(l,y-fall,d),c)
-    band(l,r,y-fall-.14,.14,d,c)
+    quad(at(u,y,.01),at(u,y,d),at(u,y+h,d),at(u,y+h,.01),c,y-base)
+   const slab=(l:number,r:number,y:number,d:number,fall:number,c:T.Color,thick=.14)=>{
+    quad(at(l,y,.01),at(r,y,.01),at(r,y-fall,d),at(l,y-fall,d),c,y-base)
+    band(l,r,y-fall-thick,thick,d,c)
    }
    let roof=base
    for(const {l,r,lo,hi} of panes){
     roof=Math.max(roof,hi)
     const a=Math.max(.035,l-.25),b=Math.min(width-.035,r+.25)
     const hood=hi+.25
-    slab(a,b,hood,depth,shop?.062:.16,shop?paint:rust)
     if(shop){
+     // Keep upper shop sunshades aligned at hi+.25-.062 = hi+.188.
+     slab(a,b,hood,depth,.062,paint)
      const stop=lo-.13,reach=depth*.65
-     fin(a,stop,hood-stop,reach,lime)
-     fin(b,stop,hood-stop,reach,lime)
+     fin(a,stop,hood-stop,reach,trim)
+     fin(b,stop,hood-stop,reach,trim)
      slab(a,b,stop+.11,reach,0,paint)
      if(seed%3===0)fin(a+.11,stop,hood-stop,reach*.89,paint)
+    }else if(hoodStyle==='flat_modern'){
+     slab(a,b,hood,Math.min(depth,.68),0,accent,.13)
+     band(a,b,hood-.13,.04,Math.min(depth,.68)+.01,trim)
+    }else if(hoodStyle==='deep_box'){
+     slab(a,b,hood,depth,.04,trim,.15)
+     const stop=lo-.14,reach=depth*.72
+     fin(a,stop,hood-stop,reach,accent)
+     fin(b,stop,hood-stop,reach,accent)
+     slab(a,b,stop+.10,reach,0,trim,.10)
+    }else if(hoodStyle==='bracketed_tile'){
+     slab(a,b,hood,depth,.20,new T.Color(variant.roofHex),.11)
+     for(const u of [a+.10,b-.10])fin(u,hi-.24,.36,depth*.72,shutter)
     }else{
-     for(const u of [a+.09,b-.09])fin(u,hi-.22,.33,depth*.72,stone)
+     slab(a,b,hood,depth,.16,plinth)
+     for(const u of [a+.09,b-.09])fin(u,hi-.22,.33,depth*.72,trim)
     }
     // Small projecting planter, with individual folded leaves, below
     // the glazing. Leave doors, displays and shop lettering untouched.
-    if(depth>.56&&(seed+Math.floor(l*11+lo*7))%4===0){
+    const wantBox=variant.facade.hasFlowerBox||(seed+Math.floor(l*11+lo*7))%4===0
+    if(depth>.56&&wantBox&&(seed+Math.floor(l*13+lo*5))%3!==0){
      const mid=(l+r)*.5
-     quad(at(mid-.55,lo-.29,.02),at(mid+.55,lo-.29,.02),at(mid+.55,lo-.29,.46),at(mid-.55,lo-.29,.46),stone)
-     band(mid-.55,mid+.55,lo-.29,.24,.46,rust)
-     for(const u of [mid-.55,mid+.55])fin(u,lo-.29,.24,.46,stone)
+     const boxColor=(seed&1)?plinth:accent
+     quad(at(mid-.55,lo-.29,.02),at(mid+.55,lo-.29,.02),at(mid+.55,lo-.29,.46),at(mid-.55,lo-.29,.46),trim,lo-base)
+     band(mid-.55,mid+.55,lo-.29,.24,.46,boxColor)
+     for(const u of [mid-.55,mid+.55])fin(u,lo-.29,.24,.46,trim)
      for(let k=0;k<7;k++){
       const u=mid-.43+k*.14,h=lo+.12+Math.sin(k*4)*.13
-      quad(at(u,lo-.12,.27),at(u+.11,lo-.12,.26),at(u+.18,h,.53),at(u+.12,h+.06,.48),k%3?green:tips)
+      quad(at(u,lo-.12,.27),at(u+.11,lo-.12,.26),at(u+.18,h,.53),at(u+.12,h+.06,.48),k%3?green:tips,lo-base)
      }
     }
    }
@@ -175,10 +218,10 @@ export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chun
     const bottom=base+3.04,cap=roof+.36
     for(const u of [.03,width-.23]){
      const d=depth*.73
-     band(u,u+.20,bottom,cap-bottom,d,lime)
+     band(u,u+.20,bottom,cap-bottom,d,trim)
      fin(u,bottom,cap-bottom,d,paint);fin(u+.20,bottom,cap-bottom,d,paint)
     }
-    slab(.02,width-.02,cap,depth*.87,.02,lime)
+    slab(.02,width-.02,cap,depth*.87,.02,trim)
    }
    if(hillside){
     // Stone courses step down the exposed plinth, using the same road
@@ -188,11 +231,12 @@ export function* dressFronts(map:Atlas,key:string,ox:number,oz:number,chunk:Chun
      const a=k*width/steps,b=(k+1)*width/steps,u=(a+b)/2
      const floor=map.surface(ax+dx*u+nx*.19,az+dz*u+nz*.19,-Infinity)-.38
      if(floor>base-.31)continue
-     band(a,b,base-.25,.21,.16,stone)
-     band(a,a+.19,floor,base-.25-floor,.15,stone)
-     fin(a,floor,base-.25-floor,.15,rust)
-     fin(a+.19,floor,base-.25-floor,.15,rust)
-     for(let y=base-.9;y>Math.max(floor+.12,base-5);y-=.71)band(a+.19,b,y,.069,.04,stone)
+     band(a,b,base-.25,.21,.16,trim)
+     band(a,a+.19,floor,base-.25-floor,.15,plinth)
+     fin(a,floor,base-.25-floor,.15,plinth)
+     fin(a+.19,floor,base-.25-floor,.15,plinth)
+     for(let y=base-.9;y>Math.max(floor+.12,base-5);y-=.71)
+      band(a+.19,b,y,.069,.04,Math.round(y*2)%2?plinth:trim)
     }
    }
   }

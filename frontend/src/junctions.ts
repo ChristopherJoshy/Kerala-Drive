@@ -1,4 +1,5 @@
 import {project,roadWidth,type Atlas,type Road,type Segment,type Stream,type Edge} from './map.ts'
+import {clampWidthTaper,filletCorners,getRoadSpec,junctionPriority,polylineStations} from './roadConstraints.ts'
 
 type Vertex={x:number,y:number,z:number,u:number,v:number,width:number}
 type Pavement={pos:number[],uv:number[],idx:number[],colors:number[],roadProfile:number[]}
@@ -18,7 +19,10 @@ function* shoulders(g:Pavement,ground:Uint8Array,map:Atlas,ox:number,oz:number,e
   const key=Math.round(x*10000)+':'+Math.round(y*1000)+':'+Math.round(z*10000)
   let v=vertices.get(key)
   if(!v){
-   v={id:i,x,y,z,nx:0,nz:0,reach:g.roadProfile[i*4]>=4.5?1.05:.52}
+   const halfW=g.roadProfile[i*4]
+   const spec=getRoadSpec(halfW*2,halfW>=4.5?1:0)
+   const reach=halfW>=4.5?Math.max(1.05,spec.drainWidth):spec.shoulderWidth
+   v={id:i,x,y,z,nx:0,nz:0,reach}
    vertices.set(key,v)
   }
   return cache[i]=v
@@ -42,12 +46,30 @@ function* shoulders(g:Pavement,ground:Uint8Array,map:Atlas,ox:number,oz:number,e
   const x=(a.x+b.x)/2+ox,z=(a.z+b.z)/2+oz
   // Skip end caps at tile boundaries, bridge joins and continuations.
   // A narrow crescent on the outside of a bend still needs a verge.
-  if(map.road(x,z,-Infinity).edge<-.5){edges.delete(key);continue}
-  const dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz)||1
+  if(map.road(x,z,-Infinity).edge<-.25){edges.delete(key);continue}
+  const dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz)
+  if(d<1e-4){edges.delete(key);continue}
   for(const v of [a,b]){v.nx-=dz/d;v.nz+=dx/d}
+ }
+ // Keep outer shoulder skirts from invading opposing carriageways inside
+ // acute Y-fork gore wedges while leaving the pavement lip vertex untouched.
+ const interior=new Set<Rim>()
+ for(const v of vertices.values()){
+  const norm=Math.hypot(v.nx,v.nz)
+  if(norm<1e-4)continue
+  const nx=v.nx/norm,nz=v.nz/norm
+  if(map.road(v.x+ox+nx*0.35,v.z+oz+nz*0.35,-Infinity).edge<-0.08)interior.add(v)
+  const px=v.x+ox+nx*v.reach,pz=v.z+oz+nz*v.reach
+  const probe=map.road(px,pz,-Infinity).edge
+  if(probe<0.15)v.reach=Math.max(0.05,v.reach+probe-0.15)
  }
  for(const [a,b] of edges.values()){
   if(++n%96===0)yield
+  if(interior.has(a)&&interior.has(b))continue
+  // Skip clipped apex edges whose outward shoulder normal points straight across another lane.
+  const dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz)||1
+  const mx=(a.x+b.x)*0.5+ox-(dz/d)*0.35,mz=(a.z+b.z)*0.5+oz+(dx/d)*0.35
+  if(map.road(mx,mz,-Infinity).edge<-0.15)continue
   emit(a,b)
  }
 }
@@ -111,7 +133,7 @@ export function trimGravel(map:Atlas,x:number,z:number,reach:number,quad:()=>Ver
  for(const s of map.at(x,z).roads){
   const {road,index}=s
   // The bounded miter extends at most sqrt(2/.8) half widths.
-  if(road[2]&14||project(s,x,z).d>road[1]*.8+reach)continue
+  if(road[2]&14||project(s,x,z).d>road[1]*.8+reach+.6)continue
   if(!source){source=quad();rings=[source]}
   const a=roadOffset(map,road,s,index,-1),b=roadOffset(map,road,s,index+2,1)
   const corner=(end:number,side:number)=>{
@@ -125,7 +147,20 @@ export function trimGravel(map:Atlas,x:number,z:number,reach:number,quad:()=>Ver
   if(!rings.length)return rings
  }
  if(!source||rings.length===1&&rings[0]===source)return
- for(const ring of rings)for(const p of ring)if(!source.includes(p))p.y=map.surface(p.x,p.z,-Infinity)
+ for(const ring of rings)for(const p of ring){
+  const h=map.surface(p.x,p.z,-Infinity)
+  let y=!source.includes(p)?h:p.y
+  for(const s of map.at(p.x,p.z).roads){
+   if(s.road[2]&14)continue
+   const q=project(s,p.x,p.z)
+   const e=q.d-roadWidth(s.road,s.index,q.t/s.length)*.5
+   if(e<0.5){
+    const ph=map.roadHeight(s,p.x,p.z),drop=e<0?0.12:0.02
+    if(y>ph-drop&&y-ph<1.65)y=ph-drop
+   }
+  }
+  p.y=y
+ }
  return rings
 }
 // A cut can end in the middle of another triangle's edge. Make the mesh
@@ -199,6 +234,31 @@ function* weld(g:Pavement,ground:Uint8Array){
  g.idx=triangles
 }
 
+export function cornerFilletRadius(aWidth:number,aFlags:number,bWidth:number,bFlags:number){
+ const a=getRoadSpec(aWidth,aFlags),b=getRoadSpec(bWidth,bFlags)
+ return Math.min(a.cornerFilletRadius,b.cornerFilletRadius)
+}
+
+export function filletJunctionPath(points:readonly number[],width:number,flags:number,pinnedIndices?:ReadonlySet<number>,name=''){
+ if(flags&4)return points.slice()
+ const spec=getRoadSpec(width,flags,name)
+ return filletCorners(points,spec.cornerFilletRadius,{
+  pinnedIndices,
+  steps:4,
+  maxTrimFraction:0.42,
+  maxDeviation:Math.min(1.15,spec.shoulderWidth*0.8+0.4),
+ })
+}
+
+export function taperedApproachWidths(road:Road){
+ const path=road[5],count=path.length>>1
+ if(!road.widths||count<=1)return new Array<number>(count).fill(road[1])
+ const raw=new Array<number>(count)
+ for(let i=0;i<count;i++)raw[i]=road.widths.get(i*2)??road[1]
+ const spec=getRoadSpec(road[1],road[2],road[3])
+ return clampWidthTaper(raw,polylineStations(path),spec.maxTaperRate)
+}
+
 // Solve intersections in the actual paving mesh, after applying road
 // widths, bends and miters. This works for T, Y and skew joins, including
 // two carriageways that have become wide enough to meet at their edges.
@@ -207,10 +267,11 @@ export class Junctions{
  private strips:Strip[]=[]
  add(g:Pavement,road:Road,apron=false){
   const first=g.pos.length/3-4
-  const strip:Strip={first,road,priority:(road[2]&1)*20+road[1]-(apron?100:0),
+  const strip:Strip={first,road,priority:junctionPriority(road[1],road[2],apron,road[3]),
    minX:Infinity,maxX:-Infinity,minZ:Infinity,maxZ:-Infinity}
   for(let i=first;i<first+4;i++){
    const x=g.pos[i*3],z=g.pos[i*3+2]
+   if(!Number.isFinite(x)||!Number.isFinite(z)||!Number.isFinite(g.pos[i*3+1]))return
    strip.minX=Math.min(strip.minX,x);strip.maxX=Math.max(strip.maxX,x)
    strip.minZ=Math.min(strip.minZ,z);strip.maxZ=Math.max(strip.maxZ,z)
   }
@@ -307,7 +368,9 @@ export function stopRoad(map:Atlas,x:number,z:number){
  for(const s of map.at(x,z).roads){
   if(s.road[2]&40)continue
   const q=project(s,x,z)
-  if(q.d>roadWidth(s.road,s.index,q.t/s.length)*.5+4)continue
+  const spec=getRoadSpec(s.road[1],s.road[2],s.road[3])
+  const margin=Math.min(5.5,Math.max(4,spec.shoulderWidth+2.8))
+  if(q.d>roadWidth(s.road,s.index,q.t/s.length)*.5+margin)continue
   const score=q.d+(s.road[2]&1?0:.12)+(s.road[2]&16&&q.t<.02?.1:0)
   if(score<cost){cost=score;best=s}
  }

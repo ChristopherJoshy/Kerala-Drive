@@ -29,15 +29,18 @@ export function environment(hdr:T.DataTexture){
  return pmremTexture(hdr).mul(tint)
 }
 export function skyTint(day:number,warm:number,rain:number){
- const amber=warm*(1-rain),blue=(1-day)*.44+rain*.23
- tint.value.set(1+.35*amber-blue,1-.11*amber-.32*blue,1-.46*amber+.39*blue)
+ const amber=warm*(1-rain),blue=(1-day)*.46+rain*.26
+ tint.value.set(1+.42*amber-blue,1-.09*amber-.28*blue,1-.48*amber+.44*blue)
 }
 
 // Diffuse irradiance of the panorama, integrated once for each pole. The
 // cosine weights include the solid angle of an equirectangular pixel.
 // Rough leaves and distant slopes need no per-fragment cube-map lookup.
+// Blend a subtle warm tropical ground bounce against cool zenith fill.
+const vec3Warm=uniform(new T.Vector3(1.06,1.01,.93))
+const vec3Cool=uniform(new T.Vector3(.95,1.01,1.09))
 const sky=uniform(new T.Vector3()),ground=uniform(new T.Vector3())
-export const roughSky=mix(ground,sky,normalWorldGeometry.y.mul(.5).add(.5)).mul(tint)
+export const roughSky=mix(ground.mul(vec3Warm),sky.mul(vec3Cool),normalWorldGeometry.y.mul(.5).add(.5)).mul(tint)
 export function prepareSky(hdr:T.DataTexture,low:boolean){
  const {width,height,data}=hdr.image
  if(!data||hdr.type!==T.HalfFloatType)throw Error('Expected decoded half-float sky')
